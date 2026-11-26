@@ -3,9 +3,7 @@ HTTP request handler: static files + /api/ routes.
 """
 
 import asyncio
-import hmac
 import json
-import secrets
 import ssl
 import socket
 import subprocess
@@ -199,28 +197,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         self._json({"error": "Printer not found"}, 404)
         return False
 
-    def _camera_token_ok(self) -> bool:
-        """The external camera token (?token=...) grants GET access to the
-        camera and snapshot endpoints only — image URLs for Home Assistant,
-        where no browser session exists. An empty configured token means the
-        feature is off. Wrong tokens count toward the API-key brute-force
-        lockout; the token is the whole grant (LAN-local, revocable by
-        regenerating), so per-user printer visibility does not apply."""
-        if self.command != "GET":
-            return False
-        expected = config.get("camera.external_token")
-        if not expected:
-            return False
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        token = (q.get("token") or [""])[0]
-        if api_tokens.is_blocked(self.client_address[0]):
-            return False
-        if token and hmac.compare_digest(expected, token):
-            return True
-        if token:
-            api_tokens.record_failure(self.client_address[0])
-        return False
-
     def _session_cookie(self, token: str, clear: bool = False) -> str:
         is_secure = SECURE_COOKIES or getattr(self.server, "_is_https", False)
         if clear:
@@ -368,21 +344,18 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
             return
         # Camera endpoints sit above the session gate: they carry their own
         # guards — per-user visibility (with the session check the global gate
-        # would have done), or the external camera token for Home Assistant
-        # image URLs (see _camera_token_ok). Under the token the snapshot URL
-        # is the LIVE CAMERA STILL (Home Assistant's still_image_url carries a
-        # printer id, which the print-history handler could never serve);
-        # the signed-in browser keeps using it for print-history pictures.
+        # would have done). The snapshot URL is the LIVE CAMERA STILL (it
+        # carries a printer id, which the print-history handler could never
+        # serve); the signed-in browser keeps using it for print-history
+        # pictures. Home Assistant gets the camera through MQTT instead.
         if self.path.startswith("/api/snapshot/"):
             pid = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
-            if self._camera_token_ok():
-                self._camera_still(pid)
-            elif self._check_auth() and self._require_printer(pid):
+            if self._check_auth() and self._require_printer(pid):
                 self._handle_snapshot()
             return
         if self.path.startswith("/api/camera/"):
             pid = urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])
-            if self._camera_token_ok() or (self._check_auth() and self._require_printer(pid)):
+            if self._check_auth() and self._require_printer(pid):
                 self._proxy_camera()
             return
         # Auth-exempt routes
@@ -805,11 +778,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         elif self.path == "/api/api-tokens":
             if self._require("apitokens.manage"):
                 self._handle_create_api_token()
-        elif self.path == "/api/camera-token":
-            if self._require("apitokens.manage"):
-                token = secrets.token_urlsafe(32)
-                config.set("camera.external_token", token)
-                self._json({"token": token})
         elif self.path.startswith("/api/spoolman-ledger/") and self.path.endswith("/retry"):
             if self._require("filament.manage"):
                 self._handle_ledger_action("retry")
