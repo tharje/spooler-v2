@@ -260,6 +260,7 @@ def on_change(key: str, callback) -> None:
     _on_change_callbacks.setdefault(key, []).append(callback)
 
 
+
 def requires_feature(key: str):
     """Decorator for SPHandler (http_handler.py) methods: reject with 403
     {"error": "feature_disabled", "feature": key} when the feature is off,
