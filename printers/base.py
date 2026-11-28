@@ -50,6 +50,10 @@ PRINT_PICTURE_DELAY_S = 6.0
 # down for hours must not log its attempt lines every 5 s. Identical messages
 # re-log at most once per heartbeat (see PrinterConnection._plog).
 _PLOG_HEARTBEAT_S = 600.0
+# The hot-nozzle warning stays silent this long after a print ends: the
+# nozzle is SUPPOSED to be hot right then, and the cooled event tells the
+# rest of the story. Still hot after the grace: warn as usual.
+HOT_IDLE_AFTER_PRINT_END_S = 15 * 60
 
 
 def classify_print_transition(prev_status, cur_status) -> str | None:
@@ -319,7 +323,9 @@ class PrinterConnection:
             "last_status":      None,
             "nozzle_idle_fired": False,
             "nozzle_hot_seen":  False,
+            "nozzle_cool_latched": False,
             "bed_hot_seen":     False,
+            "bed_cool_latched": False,
             "layer_fired":      False,
             "layer_seen":       None,
             "nozzle_hot_fired": False,
@@ -851,7 +857,9 @@ class PrinterConnection:
 
         if is_idle and wanted("nozzle_idle"):
             thr = s.get("nozzle_idle", {}).get("threshold", 50)
-            if nozzle > thr and not ns["nozzle_idle_fired"]:
+            ended_at = ns.get("print_ended_at") or 0
+            just_ended = time.time() - ended_at < HOT_IDLE_AFTER_PRINT_END_S
+            if nozzle > thr and not ns["nozzle_idle_fired"] and not just_ended:
                 state.publish("nozzle_hot_idle", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle})
                 ns["nozzle_idle_fired"] = True
             elif nozzle <= thr - 5:          # a few degrees of margin so a reading hovering at the limit can't repeat it
@@ -868,19 +876,23 @@ class PrinterConnection:
         # printer would announce "cooled down" at boot.
         if wanted("nozzle_cooled"):
             cthr = s.get("nozzle_cooled", {}).get("threshold", 50)
-            if is_idle:
-                if nozzle > cthr:
-                    ns["nozzle_hot_seen"] = True
-                elif nozzle <= cthr and ns.get("nozzle_hot_seen"):
-                    # Fires AT the threshold the user set — a crossing event,
-                    # not a sustained-state warning; the oscillation case is
-                    # bounded by the notification spam guard and re-arming
-                    # needs a hot reading first. (The hot-idle warning above
-                    # keeps its own re-arm margin: repeating a warning while
-                    # hovering at the limit is its failure mode, missing a
-                    # crossing is not.)
-                    state.publish("nozzle_cooled", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle})
-                    ns["nozzle_hot_seen"] = False
+            if nozzle > cthr + 5:
+                # Meaningfully hot: a fresh crossing may fire. Inside the band
+                # (threshold < temp <= threshold + 5) a crossing stays spent —
+                # the bed hovered at 30.0/30.5 and double-fired live.
+                ns["nozzle_hot_seen"] = True
+                ns["nozzle_cool_latched"] = False
+            elif nozzle > cthr:
+                ns["nozzle_hot_seen"] = True
+            elif is_idle and nozzle <= cthr and ns.get("nozzle_hot_seen") and not ns.get("nozzle_cool_latched"):
+                # Fires AT the threshold the user set — a crossing event, not
+                # a sustained-state warning. The latch + band handle the
+                # hover; the hot-idle warning above keeps its own margins
+                # (repeating a warning while hovering is its failure mode,
+                # missing a crossing is not).
+                state.publish("nozzle_cooled", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle})
+                ns["nozzle_hot_seen"] = False
+                ns["nozzle_cool_latched"] = True
             elif not is_printing and nozzle <= cthr:
                 # A cold crossing off-idle (preparing, busy) isn't news either.
                 ns["nozzle_hot_seen"] = False
@@ -891,11 +903,16 @@ class PrinterConnection:
         bed = self.status.get("TempOfHotbed") or self.status.get("BedTemp") or 0
         if wanted("bed_cooled"):
             bthr = s.get("bed_cooled", {}).get("threshold", 40)
-            if bed > bthr:
+            if bed > bthr + 5:
                 ns["bed_hot_seen"] = True
-            elif bed <= bthr and ns.get("bed_hot_seen") and not is_printing and status not in PAUSED_STATUSES:
+                ns["bed_cool_latched"] = False
+            elif bed > bthr:
+                ns["bed_hot_seen"] = True
+            elif bed <= bthr and ns.get("bed_hot_seen") and not ns.get("bed_cool_latched") \
+                    and not is_printing and status not in PAUSED_STATUSES:
                 state.publish("bed_cooled", printer_id=self.id, printer=self.to_dict(), data={"temp": bed})
                 ns["bed_hot_seen"] = False
+                ns["bed_cool_latched"] = True
 
         # Once per print: a busy or paused status in between, or a layer reading that
         # dips, must not announce the same layer again. The flag resets when the print ends.
@@ -1140,6 +1157,11 @@ class PrinterConnection:
             self._observe_extrusion()
 
         if event == "end":
+            # The hot-idle warning stays silent right after a print: the
+            # nozzle is SUPPOSED to be hot then, and the cooled event tells
+            # the rest of the story (observed live 2026-11-28: "Nozzle is
+            # 224°C while idle" 5 s after print_complete).
+            self._notif_state["print_ended_at"] = time.time()
             filament_mm = pi.get("TotalExtrusion", 0) or 0
             filename    = pi.get("Filename", "")
             print_time  = pi.get("PrintTime", 0) or 0

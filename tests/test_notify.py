@@ -605,6 +605,80 @@ def test_bed_cooled_fires_once_when_the_bed_crosses_below_the_threshold():
     assert p.emitted.count("bed_cooled") == 1   # once
 
 
+def test_bed_cooled_does_not_refire_while_hovering_at_the_threshold():
+    """Tonight's live finding: the bed hovered at the threshold and each dip
+    re-fired (10.5 min apart — past the spam guard). After a fire, re-arming
+    needs a meaningfully hot reading (threshold + 5), not 0.5° above it."""
+    push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 30}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, bed):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfHotbed": bed}
+        p._check_notifications()
+
+    at(3, 60)           # printing, bed hot: armed
+    at(0, 30)           # crossing AT the threshold: fire
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 31)           # hovering just above: must not re-arm
+    at(0, 30)           # dipping again: no refire
+    at(0, 30)
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 36)           # meaningfully hot: a new crossing is allowed
+    at(0, 30)
+    assert p.emitted.count("bed_cooled") == 2
+
+
+def test_nozzle_cooled_does_not_refire_while_hovering_at_the_threshold():
+    push.save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(3, 210)          # printing, nozzle hot: armed
+    at(0, 50)           # crossing AT the threshold: fire
+    assert p.emitted.count("nozzle_cooled") == 1
+    at(0, 52); at(0, 50); at(0, 50)
+    assert p.emitted.count("nozzle_cooled") == 1    # hover: no refire
+    at(0, 56)           # meaningfully hot: re-arm
+    at(0, 50)
+    assert p.emitted.count("nozzle_cooled") == 2
+
+
+async def test_hot_idle_warning_stays_silent_right_after_a_print_ends(monkeypatch):
+    """Tonight's live finding: "Nozzle is 224°C while idle" arrived 5 s after
+    print_complete — the nozzle is SUPPOSED to be hot then, and the cooled
+    event tells the rest of the story. The hot-idle warning stays silent for
+    a grace window after a print ends, then warns if it is still hot."""
+    import printers.base as base_mod
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    t = [1000.0]
+    monkeypatch.setattr(base_mod.time, "time", lambda: t[0])
+
+    async def drive(status):
+        p.status = {"PrintInfo": {"Status": status, "Filename": "a.gcode"}, "TempOfNozzle": 224}
+        await p._check_print_transition()
+        p._check_notifications()
+        await asyncio.sleep(0)          # let the bus's dispatch tasks record
+
+    t[0] += 1
+    await drive(3)      # start
+    await drive(9)      # complete: the end is recorded
+    await drive(0)      # idle + hot seconds later: suppressed
+    assert p.emitted.count("nozzle_hot_idle") == 0
+    t[0] += 901         # past the grace window: still hot, warn
+    await drive(0)
+    assert p.emitted.count("nozzle_hot_idle") == 1
+
+
 def test_bed_cooled_does_not_fire_while_still_printing():
     push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 50}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
