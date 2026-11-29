@@ -156,6 +156,7 @@ def test_webhook_payload(sent):
 
 @pytest.mark.parametrize("channel,keys", [
     ("ntfy", {}), ("telegram", {"telegram.token": "x"}), ("discord", {}), ("webhook", {}),
+    ("mqtt", {"mqtt.url": "mqtt://192.168.1.60:1883"}),
 ])
 def test_missing_settings_give_readable_error(sent, channel, keys):
     for k, v in keys.items():
@@ -163,6 +164,33 @@ def test_missing_settings_give_readable_error(sent, channel, keys):
     with pytest.raises(notifiers.NotifierError):
         notifiers.send(channel, Notification("x", "p", "T"))
     assert not sent
+
+
+# ── MQTT channel: rides the MQTT integration's broker connection ────────────
+
+def test_mqtt_channel_registered_and_configured_by_the_broker_url():
+    feat, keys, _ = notifiers.CHANNELS["mqtt"]
+    assert feat == "notify_mqtt" and keys == ("mqtt.url",)
+    assert not notifiers.is_configured("mqtt")
+    config.set("mqtt.url", "mqtt://192.168.1.60:1883")
+    assert notifiers.is_configured("mqtt")
+
+
+def test_mqtt_channel_is_not_a_user_channel():
+    """One broker is shared: a per-user MQTT channel would fan the same
+    notification out repeatedly to the same topic."""
+    assert "mqtt" not in notifiers.USER_CHANNELS
+
+
+def test_notify_mqtt_requires_the_mqtt_integration():
+    config.set("mqtt.url", "mqtt://192.168.1.60:1883")
+    assert features.is_enabled("notify_mqtt") is True
+    features.set_enabled("mqtt_integration", False)     # cascades notify_mqtt off
+    assert features.is_enabled("notify_mqtt") is False
+    features.set_enabled("mqtt_integration", True)
+    assert features.is_enabled("notify_mqtt") is False  # dependents are not auto-reenabled
+    features.set_enabled("notify_mqtt", True)
+    assert features.is_enabled("notify_mqtt") is True
 
 
 def test_bad_urls_rejected(sent):
@@ -345,6 +373,55 @@ async def test_offline_notice_comes_after_delay_and_online_after_return(printer,
 
 
 @pytest.mark.asyncio
+async def test_offline_at_startup_arms_the_notice_through_the_connection_loop(printer, monkeypatch):
+    """A printer that is ALREADY offline when Spooler starts sends no status
+    frames, so the offline timer never armed — neither printer_offline nor
+    the later printer_online ever fired. Observed live 2026-11-28: the
+    printer was powered down across a Spooler restart, both notices stayed
+    silent. The connection loop itself must arm the tracker."""
+    import printers.base as base
+    monkeypatch.setattr(notify, "event_settings", lambda event: {"minutes": 5})
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(t):
+        await real_sleep(0)
+
+    monkeypatch.setattr(base.asyncio, "sleep", fast_sleep)
+
+    attempts = 0
+    proceed = asyncio.Event()
+
+    async def connect_seq():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            printer.connected = False
+            await real_sleep(0.06)      # let the armed offline task fire
+        elif attempts == 2:
+            printer.connected = False
+            await proceed.wait()        # hold: the test asserts the offline state first
+        else:
+            printer.connected = True
+
+    printer.connect = connect_seq
+
+    async def runner():
+        try:
+            await printer.start()
+        except asyncio.CancelledError:
+            pass
+
+    task = asyncio.create_task(runner())
+    await real_sleep(0.2)           # two failed attempts: the notice armed and fired
+    assert [n.event for n in printer.captured] == ["printer_offline"]
+    proceed.set()                   # third attempt reconnects
+    await real_sleep(0.1)
+    assert [n.event for n in printer.captured] == ["printer_offline", "printer_online"]
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_quick_reconnect_cancels_offline_notice(printer, monkeypatch):
     monkeypatch.setattr(notify, "event_settings", lambda event: {"minutes": 5})
     printer.connected = False
@@ -432,6 +509,211 @@ def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers():
     at(0, 30)                                   # cooled: armed again
     at(0, 120)
     assert p.emitted.count("nozzle_hot_idle") == 2
+
+
+# ── cooled-down events: the mirror of the hot-idle warning ───────────────────
+
+def test_nozzle_cooled_fires_once_on_the_hot_to_cool_transition():
+    """Fires exactly at the threshold the user set (not 5 degrees below) —
+    armed hot while idle, one fire, silent on re-arm. Independent of the
+    hot-idle warning's switch."""
+    push.save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(0, 40)                                   # never hot: nothing
+    assert p.emitted.count("nozzle_cooled") == 0
+    at(0, 120)                                  # hot while idle: armed
+    at(0, 51)                                   # hovering above the threshold
+    at(0, 50)                                   # crossing AT the threshold: fire
+    assert p.emitted.count("nozzle_cooled") == 1
+    assert p.emitted.count("nozzle_hot_idle") == 0   # hot-idle switch is off
+    at(0, 44); at(0, 49)
+    assert p.emitted.count("nozzle_cooled") == 1     # below: no re-arm, no repeat
+    at(0, 120); at(0, 50)                            # re-armed and cooled again
+    assert p.emitted.count("nozzle_cooled") == 2
+
+
+def test_nozzle_cooled_tracks_through_a_print_that_starts_while_hot():
+    """The hot flag survives a print starting while hot (no idle reading in
+    between), so the cooled event still announces the end of the whole hot
+    stretch — but it never fires while the printer is busy mid-print."""
+    push.save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(0, 120)          # idle hot: armed
+    at(3, 210)          # print starts, still hot
+    at(15, 170)         # busy flicker mid-print
+    at(0, 44)           # print over, first idle reading is already cooled
+    assert p.emitted.count("nozzle_cooled") == 1
+
+
+def test_nozzle_cooled_threshold_is_independent_of_the_hot_warning():
+    """Own block, own temperature: the hot warning may re-arm while the cooled
+    event is still waiting for its own, lower threshold."""
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 40},
+                              "nozzle_cooled": {"enabled": True, "threshold": 25}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(0, 60)           # hot above both thresholds: warning fires
+    assert p.emitted.count("nozzle_hot_idle") == 1
+    assert p.emitted.count("nozzle_cooled") == 0
+    at(0, 30)           # below the hot threshold - 5 (re-arm), above the cooled one
+    assert p.emitted.count("nozzle_cooled") == 0
+    at(0, 19)           # below the cooled threshold - 5: fire
+    assert p.emitted.count("nozzle_cooled") == 1
+
+
+def test_bed_cooled_fires_once_when_the_bed_crosses_below_the_threshold():
+    """The bed cools far slower than the nozzle and holds the part: its own
+    threshold block, armed hot (any state), fired exactly at the threshold —
+    once the printer is no longer printing."""
+    push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, bed):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfHotbed": bed}
+        p._check_notifications()
+
+    at(0, 30)           # cold start: nothing
+    assert p.emitted.count("bed_cooled") == 0
+    at(3, 60)           # printing, bed hot: armed
+    at(0, 55)           # done, still hot
+    at(0, 51)           # hovering above the threshold
+    at(0, 50)           # crossing AT the threshold: fire
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 44)
+    assert p.emitted.count("bed_cooled") == 1   # once
+
+
+def test_bed_cooled_does_not_refire_while_hovering_at_the_threshold():
+    """Tonight's live finding: the bed hovered at the threshold and each dip
+    re-fired (10.5 min apart — past the spam guard). After a fire, re-arming
+    needs a meaningfully hot reading (threshold + 5), not 0.5° above it."""
+    push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 30}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, bed):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfHotbed": bed}
+        p._check_notifications()
+
+    at(3, 60)           # printing, bed hot: armed
+    at(0, 30)           # crossing AT the threshold: fire
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 31)           # hovering just above: must not re-arm
+    at(0, 30)           # dipping again: no refire
+    at(0, 30)
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 36)           # meaningfully hot: a new crossing is allowed
+    at(0, 30)
+    assert p.emitted.count("bed_cooled") == 2
+
+
+def test_nozzle_cooled_does_not_refire_while_hovering_at_the_threshold():
+    push.save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(3, 210)          # printing, nozzle hot: armed
+    at(0, 50)           # crossing AT the threshold: fire
+    assert p.emitted.count("nozzle_cooled") == 1
+    at(0, 52); at(0, 50); at(0, 50)
+    assert p.emitted.count("nozzle_cooled") == 1    # hover: no refire
+    at(0, 56)           # meaningfully hot: re-arm
+    at(0, 50)
+    assert p.emitted.count("nozzle_cooled") == 2
+
+
+async def test_hot_idle_warning_stays_silent_right_after_a_print_ends(monkeypatch):
+    """Tonight's live finding: "Nozzle is 224°C while idle" arrived 5 s after
+    print_complete — the nozzle is SUPPOSED to be hot then, and the cooled
+    event tells the rest of the story. The hot-idle warning stays silent for
+    a grace window after a print ends, then warns if it is still hot."""
+    import printers.base as base_mod
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    t = [1000.0]
+    monkeypatch.setattr(base_mod.time, "time", lambda: t[0])
+
+    async def drive(status):
+        p.status = {"PrintInfo": {"Status": status, "Filename": "a.gcode"}, "TempOfNozzle": 224}
+        await p._check_print_transition()
+        p._check_notifications()
+        await asyncio.sleep(0)          # let the bus's dispatch tasks record
+
+    t[0] += 1
+    await drive(3)      # start
+    await drive(9)      # complete: the end is recorded
+    await drive(0)      # idle + hot seconds later: suppressed
+    assert p.emitted.count("nozzle_hot_idle") == 0
+    t[0] += 901         # past the grace window: still hot, warn
+    await drive(0)
+    assert p.emitted.count("nozzle_hot_idle") == 1
+
+
+def test_bed_cooled_does_not_fire_while_still_printing():
+    push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, bed):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfHotbed": bed}
+        p._check_notifications()
+
+    at(3, 60)           # printing, bed hot: armed
+    at(3, 44)           # bed falls below threshold - 5 mid-print: not news
+    assert p.emitted.count("bed_cooled") == 0
+    at(0, 44)           # idle again
+    assert p.emitted.count("bed_cooled") == 1
+
+
+def test_the_cooled_events_are_switched_by_their_own_settings():
+    """Both cooled events are their own blocks: enabled switches them, the
+    hot-idle warning's switch has no say, and vice versa."""
+    push.save_notif_settings({"nozzle_idle": {"enabled": True},
+                              "nozzle_cooled": {"enabled": False},
+                              "bed_cooled": {"enabled": False}})
+    assert notify.is_event_on("nozzle_hot_idle")
+    assert not notify.is_event_on("nozzle_cooled")
+    assert not notify.shared_on("nozzle_cooled")
+    assert not notify.shared_on("bed_cooled")
+
+    push.save_notif_settings({"nozzle_idle": {"enabled": False},
+                              "nozzle_cooled": {"enabled": True},
+                              "bed_cooled": {"enabled": True}})
+    assert not notify.is_event_on("nozzle_hot_idle")
+    assert notify.is_event_on("nozzle_cooled")
+    assert notify.shared_on("nozzle_cooled")
+    assert notify.shared_on("bed_cooled")
 
 
 def test_print_complete_is_announced_even_if_the_printer_is_busy_just_before_it_goes_idle():
@@ -556,6 +838,8 @@ RENDER_CASES = [
     ("printer_offline", "Bench", {"minutes": 7.5},
      ("Bench — Printer offline", "No contact with the printer for 7.5 minutes.")),
     ("nozzle_hot_idle", "Bench", {"temp": 60.4}, ("Bench — Nozzle hot", "Nozzle is 60°C while idle.")),
+    ("nozzle_cooled", "Bench", {"temp": 47.2}, ("Bench — Nozzle cooled down", "Nozzle is down to 47°C.")),
+    ("bed_cooled", "Bench", {"temp": 38.6}, ("Bench — Bed cooled down", "Bed is down to 39°C.")),
     ("nozzle_overheat", "Bench", {"temp": 270.5}, ("Bench — Nozzle overheat", "Nozzle is 270°C during print.")),
     ("layer_reached", "Bench", {"layer": 12, "target": 10}, ("Bench — Layer 10 reached", "Currently on layer 12.")),
     ("firmware_changed", "Bench", {"from": "1.0", "to": "1.1", "tested": True},

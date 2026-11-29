@@ -22,6 +22,7 @@ import stat
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from persistence import DATA_DIR, _atomic_write
@@ -93,6 +94,31 @@ FIELDS: dict = {
     "telegram.thread_id": Field(key="telegram.thread_id", label="Telegram topic number (optional, for groups with topics)", type="text", default=""),
     "discord.webhook": Field(key="discord.webhook", label="Discord webhook address", type="secret", default=""),
     "webhook.url": Field(key="webhook.url", label="Webhook address", type="secret", default=""),
+    "mqtt.url": Field(
+        key="mqtt.url", label="MQTT broker address", type="url",
+        env="MQTT_URL", default="", schemes=("mqtt", "mqtts"),
+    ),
+    "mqtt.tls_ca": Field(
+        key="mqtt.tls_ca", label="TLS CA bundle file (optional, mqtts:// only)",
+        type="path", env="MQTT_TLS_CA", default="",
+    ),
+    "mqtt.home_assistant": Field(
+        key="mqtt.home_assistant", label="Publish Home Assistant discovery entities",
+        type="bool", default=True,
+    ),
+    "mqtt.camera_interval": Field(
+        key="mqtt.camera_interval",
+        label="Camera snapshot cadence while printing (seconds)",
+        type="int", env="MQTT_CAMERA_INTERVAL", default=10,
+    ),
+    "mqtt.username": Field(
+        key="mqtt.username", label="MQTT username (optional)", type="text", default="",
+        env="MQTT_USERNAME",
+    ),
+    "mqtt.password": Field(
+        key="mqtt.password", label="MQTT password (optional)", type="secret", default="",
+        env="MQTT_PASSWORD",
+    ),
     "spaghetti.url": Field(
         key="spaghetti.url", label="Detector address (Obico ML API)", type="url", default="",
         schemes=("http", "https"),
@@ -265,13 +291,21 @@ def _dispatch(key: str, value) -> None:
                 print(f"[Config] on_change callback for {key!r} failed: {e}")
 
 
-def on_change(prefix: str, callback) -> None:
+def on_change(prefix: str, callback) -> Callable[[], None]:
     """Register callback(key, value) invoked whenever a field whose key
     starts with `prefix` changes via set() or clear() -- e.g. prefix
     "spoolman." for anything Spoolman-related. Lets a service with a
     persistent connection (a future MQTT client, say) reconnect immediately
-    instead of needing a restart."""
+    instead of needing a restart. Returns a remover, so the registrant
+    (e.g. channels.wire) can take its listener back when re-wired."""
     _on_change.append((prefix, callback))
+
+    def remove() -> None:
+        try:
+            _on_change.remove((prefix, callback))
+        except ValueError:
+            pass
+    return remove
 
 
 def describe_all() -> list:

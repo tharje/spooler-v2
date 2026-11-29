@@ -46,6 +46,14 @@ _END_STATUSES     = {9, 8, 14, 0}
 # shot. A guess, not measured against real hardware -- raise it if the
 # picture still shows the toolhead blocking the model.
 PRINT_PICTURE_DELAY_S = 6.0
+# Printer-lifecycle log rate limit: a printer that is deliberately powered
+# down for hours must not log its attempt lines every 5 s. Identical messages
+# re-log at most once per heartbeat (see PrinterConnection._plog).
+_PLOG_HEARTBEAT_S = 600.0
+# The hot-nozzle warning stays silent this long after a print ends: the
+# nozzle is SUPPOSED to be hot right then, and the cooled event tells the
+# rest of the story. Still hot after the grace: warn as usual.
+HOT_IDLE_AFTER_PRINT_END_S = 15 * 60
 
 
 def classify_print_transition(prev_status, cur_status) -> str | None:
@@ -159,6 +167,42 @@ def _speed_factor(status: dict, pi: dict):
     return 100 if sf is None else sf
 
 
+def _canonical_canvas(ci) -> dict | None:
+    """The raw canvas blob both adapters pass through as status["canvas_info"]
+    (CC1 CMD_CANVAS, CC2 method 2005) mapped once to canonical keys.
+    Verified live 2026-11-24 (CC2_INTEGRATION.md §4b): the printer reports
+    exactly nine per-tray fields — filament_code is protocol noise and is
+    dropped; tray status 0/1/2 is dynamic state (0 empty, 1 loaded/idle,
+    2 active); active_tray_id -1 is transient (between prints / at start).
+    Canonical keeps the numbers; presentation decides how to render them.
+    The browser keeps reading status["canvas_info"] unchanged."""
+    if not isinstance(ci, dict):
+        return None
+    trays = []
+    for c in ci.get("canvas_list") or []:
+        if not isinstance(c, dict):
+            continue
+        for t in c.get("tray_list") or []:
+            if not isinstance(t, dict) or "tray_id" not in t:
+                continue
+            trays.append({
+                "id":       t.get("tray_id"),
+                "status":   t.get("status"),
+                "material": t.get("filament_type"),
+                "name":     t.get("filament_name"),
+                "brand":    t.get("brand"),
+                "color":    t.get("filament_color"),
+                "min_temp": t.get("min_nozzle_temp"),
+                "max_temp": t.get("max_nozzle_temp"),
+            })
+    if not trays:
+        return None
+    return {
+        "active_tray": ci.get("active_tray_id", -1),
+        "trays":       trays,
+    }
+
+
 def classify_display_state(connected: bool, status_code, busy_between_prints: bool = False) -> str:
     """Map (connected, raw status code) to one of: offline, idle, preparing,
     printing, pausing, paused, stopping, complete, cancelled, error, unknown.
@@ -266,6 +310,8 @@ class PrinterConnection:
         self._acct: PrintAccounting | None = None
         self._acct_saved_at = 0.0
         self._acct_saved_mm = 0.0
+        # Per-message outage-log rate limiting (see _plog).
+        self._plog_seen: dict[str, float] = {}
         # Highest layer count seen during the print in progress -- some
         # protocols reset TotalLayer/CurrentLayer to 0 on the very status
         # update that reports the print as finished, so the "end" event's own
@@ -276,6 +322,10 @@ class PrinterConnection:
         self._notif_state: dict = {
             "last_status":      None,
             "nozzle_idle_fired": False,
+            "nozzle_hot_seen":  False,
+            "nozzle_cool_latched": False,
+            "bed_hot_seen":     False,
+            "bed_cool_latched": False,
             "layer_fired":      False,
             "layer_seen":       None,
             "nozzle_hot_fired": False,
@@ -365,6 +415,10 @@ class PrinterConnection:
         # An offline printer's status dict is its last reading — history, not
         # a measurement. The canonical temps zero out like the card does.
         temps = status if self.connected else {}
+        # Fan percents (CC1/CC2 put them into status['FanSpeed'] under the
+        # spooler names). Same offline rule as the temps; consumers gate fan
+        # entities on capabilities, not values — a printer without fans reads 0.
+        fans = (status.get("FanSpeed") or {}) if self.connected else {}
         return {
             "id":              self.id,
             "ip":              self.ip,
@@ -412,11 +466,19 @@ class PrinterConnection:
             "bed_target":      _first_num(temps, "TempTargetHotbed", "BedTempTarget", default=0),
             "chamber_temp":    _first_num(temps, "TempOfBox", "ChamberTemp", default=0),
             "chamber_target":  _first_num(temps, "TempTargetBox", default=0),
+            "fan_part":        _first_num(fans, "part", default=0),
+            "fan_aux":         _first_num(fans, "aux", default=0),
+            "fan_chamber":     _first_num(fans, "chamber", default=0),
             "progress":        _progress_percent(pi),
             "layer":           pi.get("CurrentLayer") or 0,
             "total_layer":     pi.get("TotalLayer") or 0,
             "time_remaining":  pi.get("RemainTime") or 0,
+            "time_elapsed":    pi.get("PrintTime") or 0,
             "speed_factor":    _speed_factor(status, pi),
+            # Canonical Canvas: protocol key differences end here, same rule
+            # as the numeric keys above. None when the printer reports no
+            # tray data at all.
+            "canvas":          _canonical_canvas(self.status.get("canvas_info")),
         }
 
     def save_accounting_now(self) -> None:
@@ -437,11 +499,27 @@ class PrinterConnection:
         try:
             while True:
                 await self.connect()
+                # The status-frame path arms the offline timer too, but a
+                # printer that is already down sends no frames: without this,
+                # printer_offline/printer_online stay silent around a
+                # Spooler restart (observed live 2026-11-28).
+                self._track_connection_for_notifications()
                 if not self.connected:
-                    print(f"[Printer {self.name}] Retrying in 5 s …")
+                    self._plog("Retrying in 5 s …")
                 await asyncio.sleep(5)
         except asyncio.CancelledError:
             pass
+
+    def _plog(self, msg: str) -> None:
+        """Log a printer-lifecycle line, but at most once per heartbeat while
+        the same message repeats: a deliberately powered-down printer used to
+        write three lines every 5 s for as long as it stayed off. A changed
+        message (reconnect, a new error) logs immediately."""
+        seen = self._plog_seen.get(msg)
+        now = time.monotonic()
+        if seen is None or now - seen >= _PLOG_HEARTBEAT_S:
+            print(f"[Printer {self.name}] {msg}")
+            self._plog_seen[msg] = now
 
     # ── Subclass contract ──────────────────────────────────────────────────────
 
@@ -779,7 +857,9 @@ class PrinterConnection:
 
         if is_idle and wanted("nozzle_idle"):
             thr = s.get("nozzle_idle", {}).get("threshold", 50)
-            if nozzle > thr and not ns["nozzle_idle_fired"]:
+            ended_at = ns.get("print_ended_at") or 0
+            just_ended = time.time() - ended_at < HOT_IDLE_AFTER_PRINT_END_S
+            if nozzle > thr and not ns["nozzle_idle_fired"] and not just_ended:
                 state.publish("nozzle_hot_idle", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle})
                 ns["nozzle_idle_fired"] = True
             elif nozzle <= thr - 5:          # a few degrees of margin so a reading hovering at the limit can't repeat it
@@ -788,6 +868,51 @@ class PrinterConnection:
             # Re-arm only when a print starts or the nozzle has cooled: a status that
             # flickers away from idle for a moment (preparing, busy) must not repeat the warning.
             ns["nozzle_idle_fired"] = False
+
+        # Nozzle cooled: its own block and threshold. Armed hot while idle,
+        # fires exactly once on the crossing below. The flag survives a print
+        # that starts while hot — the whole hot stretch ends with one cooled
+        # event. The physical dependency is deliberate: without it, every cold
+        # printer would announce "cooled down" at boot.
+        if wanted("nozzle_cooled"):
+            cthr = s.get("nozzle_cooled", {}).get("threshold", 50)
+            if nozzle > cthr + 5:
+                # Meaningfully hot: a fresh crossing may fire. Inside the band
+                # (threshold < temp <= threshold + 5) a crossing stays spent —
+                # the bed hovered at 30.0/30.5 and double-fired live.
+                ns["nozzle_hot_seen"] = True
+                ns["nozzle_cool_latched"] = False
+            elif nozzle > cthr:
+                ns["nozzle_hot_seen"] = True
+            elif is_idle and nozzle <= cthr and ns.get("nozzle_hot_seen") and not ns.get("nozzle_cool_latched"):
+                # Fires AT the threshold the user set — a crossing event, not
+                # a sustained-state warning. The latch + band handle the
+                # hover; the hot-idle warning above keeps its own margins
+                # (repeating a warning while hovering is its failure mode,
+                # missing a crossing is not).
+                state.publish("nozzle_cooled", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle})
+                ns["nozzle_hot_seen"] = False
+                ns["nozzle_cool_latched"] = True
+            elif not is_printing and nozzle <= cthr:
+                # A cold crossing off-idle (preparing, busy) isn't news either.
+                ns["nozzle_hot_seen"] = False
+
+        # Bed cooled: the bed cools far slower than the nozzle and holds the
+        # part — its own threshold block, armed hot in any state, fired once
+        # below threshold - 5 once the printer is no longer printing.
+        bed = self.status.get("TempOfHotbed") or self.status.get("BedTemp") or 0
+        if wanted("bed_cooled"):
+            bthr = s.get("bed_cooled", {}).get("threshold", 40)
+            if bed > bthr + 5:
+                ns["bed_hot_seen"] = True
+                ns["bed_cool_latched"] = False
+            elif bed > bthr:
+                ns["bed_hot_seen"] = True
+            elif bed <= bthr and ns.get("bed_hot_seen") and not ns.get("bed_cool_latched") \
+                    and not is_printing and status not in PAUSED_STATUSES:
+                state.publish("bed_cooled", printer_id=self.id, printer=self.to_dict(), data={"temp": bed})
+                ns["bed_hot_seen"] = False
+                ns["bed_cool_latched"] = True
 
         # Once per print: a busy or paused status in between, or a layer reading that
         # dips, must not announce the same layer again. The flag resets when the print ends.
@@ -856,9 +981,11 @@ class PrinterConnection:
         # printer. Protocols call _mark_seen() where they actually hear from it.
         self._check_notifications()
         self._track_connection_for_notifications()
+        d = self.to_dict()
+        state.publish("status_update", printer_id=self.id, printer=d)
         await state.broadcast_to_browsers({
             "type":    "printer_update",
-            "printer": self.to_dict(),
+            "printer": d,
         })
 
     def _finish_current_pause(self) -> None:
@@ -1030,6 +1157,11 @@ class PrinterConnection:
             self._observe_extrusion()
 
         if event == "end":
+            # The hot-idle warning stays silent right after a print: the
+            # nozzle is SUPPOSED to be hot then, and the cooled event tells
+            # the rest of the story (observed live 2026-11-28: "Nozzle is
+            # 224°C while idle" 5 s after print_complete).
+            self._notif_state["print_ended_at"] = time.time()
             filament_mm = pi.get("TotalExtrusion", 0) or 0
             filename    = pi.get("Filename", "")
             print_time  = pi.get("PrintTime", 0) or 0

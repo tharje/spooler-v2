@@ -29,7 +29,12 @@ class ProxyMixin:
         # (see camera_hub.py); each viewer gets its own multipart framing.
         sub = camera_hub.hubs.subscribe(p.camera_url)
         try:
-            first = sub.next(timeout=10)
+            try:
+                first = sub.next(timeout=10)
+            except Exception as e:
+                print(f"[Camera] {p.name}: could not start the camera stream ({type(e).__name__}: {e})")
+                self._json({"error": "camera unavailable"}, 503)   # before headers: still answerable
+                return
             if first is None:
                 print(f"[Camera] {p.name}: the printer's camera gave no picture")
                 self._json({"error": "camera returned no picture"}, 503)
@@ -47,6 +52,7 @@ class ProxyMixin:
         except (ConnectionResetError, BrokenPipeError):
             pass    # the browser closed the picture
         except Exception as e:
+            # headers are already out — nothing better to answer with; log it
             print(f"[Camera] {p.name}: could not serve the camera ({type(e).__name__}: {e})")
         finally:
             sub.close()
