@@ -202,7 +202,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         if clear:
             value = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
         else:
-            value = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"
+            # Persistent cookie so an installed PWA / mobile browser keeps the
+            # session across process restarts (no Max-Age = session cookie, lost
+            # when the OS kills the app). Match the server-side SESSION_TTL.
+            value = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={auth.SESSION_TTL}"
         if is_secure:
             value += "; Secure"
         return value
