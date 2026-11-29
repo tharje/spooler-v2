@@ -35,6 +35,8 @@ EVENT_SETTING = {
     "printer_online":  "offline",
     "firmware_changed": "firmware",
     "nozzle_hot_idle": "nozzle_idle",
+    "nozzle_cooled":   "nozzle_cooled",
+    "bed_cooled":      "bed_cooled",
     "nozzle_overheat": "nozzle_printing",
     "layer_reached":   "layer",
     "spool_low":       "spool_low",
@@ -102,6 +104,10 @@ MESSAGES: dict[str, _Message] = {
                         "body": "No contact with the printer for {minutes:g} minutes."},
     "nozzle_hot_idle": {"title": "{printer} — Nozzle hot",
                         "body": lambda d: f"Nozzle is {round(d['temp'])}°C while idle."},
+    "nozzle_cooled":   {"title": "{printer} — Nozzle cooled down",
+                        "body": lambda d: f"Nozzle is down to {round(d['temp'])}°C."},
+    "bed_cooled":      {"title": "{printer} — Bed cooled down",
+                        "body": lambda d: f"Bed is down to {round(d['temp'])}°C."},
     "nozzle_overheat": {"title": "{printer} — Nozzle overheat",
                         "body": lambda d: f"Nozzle is {round(d['temp'])}°C during print."},
     "layer_reached":   {"title": "{printer} — Layer {target} reached",
@@ -188,7 +194,7 @@ def event_settings(event: str) -> dict:
 
 def shared_on(event: str) -> bool:
     """Switched on in the shared settings, which drive the shared channels
-    (ntfy, Telegram, Discord, webhook) and devices of users without own choices."""
+    (ntfy, Telegram, Discord, webhook, MQTT) and devices of users without own choices."""
     return bool(event_settings(event).get("enabled"))
 
 

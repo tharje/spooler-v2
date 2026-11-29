@@ -342,6 +342,22 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         if self.path.startswith("/api/external/"):
             self._handle_external("GET")
             return
+        # Camera endpoints sit above the session gate: they carry their own
+        # guards — per-user visibility (with the session check the global gate
+        # would have done). The snapshot URL is the LIVE CAMERA STILL (it
+        # carries a printer id, which the print-history handler could never
+        # serve); the signed-in browser keeps using it for print-history
+        # pictures. Home Assistant gets the camera through MQTT instead.
+        if self.path.startswith("/api/snapshot/"):
+            pid = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
+            if self._check_auth() and self._require_printer(pid):
+                self._handle_snapshot()
+            return
+        if self.path.startswith("/api/camera/"):
+            pid = urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])
+            if self._check_auth() and self._require_printer(pid):
+                self._proxy_camera()
+            return
         # Auth-exempt routes
         if self.path == "/cert.pem":
             data = CERT_FILE.read_bytes() if CERT_FILE.exists() else b""
@@ -534,12 +550,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
             self._handle_stats()
         elif self.path.split("?")[0] == "/api/history.csv":
             self._handle_history_csv()
-        elif self.path.startswith("/api/snapshot/"):
-            if self._require_printer(urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])):
-                self._handle_snapshot()
-        elif self.path.startswith("/api/camera/"):
-            if self._require_printer(urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])):
-                self._proxy_camera()
         elif self.path.startswith("/api/thumbnail/"):
             self._proxy_thumbnail()
         elif self.path == "/api/printers":
