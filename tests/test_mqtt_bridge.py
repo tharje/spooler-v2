@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+import config
 import fake_mqtt
 import mqtt_bridge
 import state
@@ -295,7 +296,6 @@ async def test_state_transition_pushes_a_fresh_camera_frame(broker, monkeypatch)
     # finish): the frame must arrive with the transition, not one cadence behind.
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 60.0)      # cadence silent
-    monkeypatch.setattr(mb, "IDLE_CAMERA_INTERVAL_S", 60.0)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     pr = _register_printer(monkeypatch)
     pr.connected = True
@@ -324,7 +324,6 @@ async def test_state_transition_with_discovery_republish_still_frames(broker, mo
     # return used to skip the frame entirely.
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 60.0)
-    monkeypatch.setattr(mb, "IDLE_CAMERA_INTERVAL_S", 60.0)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     monkeypatch.setattr(mb, "_sync_discovery", lambda pid, d: _true())
     pr = _register_printer(monkeypatch)
@@ -348,7 +347,6 @@ async def _true():
 async def test_numeric_update_pushes_no_camera_frame(broker, monkeypatch):
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 60.0)
-    monkeypatch.setattr(mb, "IDLE_CAMERA_INTERVAL_S", 60.0)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     pr = _register_printer(monkeypatch, TempOfNozzle=210)
     pr.connected = True
@@ -364,6 +362,64 @@ async def test_numeric_update_pushes_no_camera_frame(broker, monkeypatch):
     state.publish("status_update", printer_id="p1", printer=pr.to_dict())
     await asyncio.sleep(0.1)
     assert len(broker.payloads("spooler/p1/camera/frame")) == n, "no transition, no frame"
+
+
+# ── camera: frames ride events; a printer between prints rests ──────────────
+# The idle camera grabbed every 60 s while camera_hub lingers ~90 s after a
+# grab — the stream never closed, the CC2 camera (#21) streamed around the
+# clock. Now a state transition carries a fresh frame (and a printer already
+# connected when the bridge comes up gets its first frame from the announce),
+# a print on the bed refreshes at a configurable cadence, and an idle printer
+# takes no scheduled frames at all — its camera stream can close.
+
+
+async def test_idle_printer_takes_no_scheduled_camera_frames(broker, monkeypatch):
+    import mqtt_bridge as mb
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.2)
+    monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
+    pr = _register_printer(monkeypatch)
+    pr.connected = True
+    pr.camera_url = "http://192.0.2.5:8080/mjpeg"
+    await mqtt_bridge.sync_lifecycle()
+    await asyncio.wait_for(_first_camera_frame(broker), 10.0)
+    await asyncio.sleep(1.5)                    # announce/first-sight frames settle
+    n = len(broker.payloads("spooler/p1/camera/frame"))
+    await asyncio.sleep(1.0)                    # several 0.2 s ticks
+    assert len(broker.payloads("spooler/p1/camera/frame")) == n, \
+        "an idle printer's camera must rest — frames ride the status events"
+
+
+@pytest.mark.parametrize("status", [2, 6], ids=["printing", "paused"])
+async def test_print_camera_cadence_comes_from_the_config(broker, monkeypatch, status):
+    import mqtt_bridge as mb
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.2)
+    monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
+    config_set("mqtt.camera_interval", 3)
+    try:
+        pr = _register_printer(monkeypatch)
+        pr.connected = True
+        pr.camera_url = "http://192.0.2.5:8080/mjpeg"
+        pr.status["PrintInfo"]["Status"] = status           # a print on the bed
+        await mqtt_bridge.sync_lifecycle()
+        await asyncio.wait_for(_first_camera_frame(broker), 10.0)
+        n = len(broker.payloads("spooler/p1/camera/frame"))
+        await _wait_for_publish_after(broker, "spooler/p1/camera/frame", n, timeout=8.0)
+        assert len(broker.payloads("spooler/p1/camera/frame")) == n + 1, \
+            f"state {status}: the configured cadence must refresh the frame"
+    finally:
+        config.clear("mqtt.camera_interval")    # the stored override would retime other tests
+
+
+def test_camera_interval_config_is_clamped_to_sane_bounds():
+    # 0 ("off") and unparseable values fall back to the default; anything
+    # under 3 s clamps up — the camera is never hammered.
+    config_set("mqtt.camera_interval", 0)
+    assert mqtt_bridge._print_camera_interval() == mqtt_bridge.DEFAULT_CAMERA_INTERVAL_S
+    config_set("mqtt.camera_interval", 1)
+    assert mqtt_bridge._print_camera_interval() == 3.0
+    config_set("mqtt.camera_interval", 30)
+    assert mqtt_bridge._print_camera_interval() == 30.0
+    config.clear("mqtt.camera_interval")
 
 
 # ── Canvas: canonical to_dict["canvas"] projected + discovered ──────────────
@@ -830,31 +886,9 @@ async def test_off_clear_empties_the_camera_frame_topic(broker, monkeypatch):
         features.set_enabled("mqtt_integration", True)
 
 
-async def test_camera_feeds_slowly_while_idle(broker, monkeypatch):
-    # HA's MQTT camera holds no image until the first frame arrives — a
-    # print-gated feed left the entity broken on an idle printer (observed
-    # in real HA 2026-11-26). Idle printers feed at the slow idle cadence.
-    import mqtt_bridge as mb
-    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
-    monkeypatch.setattr(mb, "IDLE_CAMERA_INTERVAL_S", 0.3)
-    grabs = []
-    monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: grabs.append(url) or b"jpeg")
-    _register_printer(monkeypatch)          # connected, but idle — not printing
-    state.printers["p1"].connected = True
-    state.printers["p1"].camera_url = "http://192.0.2.5:8080/mjpeg"
-    await mqtt_bridge.sync_lifecycle()
-
-    await broker.wait_for_publish("spooler/p1/camera/frame")   # first frame promptly
-    await asyncio.sleep(0.15)
-    assert len(grabs) == 1, "inside the idle window the camera rests"
-    await asyncio.sleep(0.3)
-    assert len(grabs) == 2, "past the idle window the camera feeds again"
-
-
 async def test_camera_feeds_nothing_while_offline(broker, monkeypatch):
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
-    monkeypatch.setattr(mb, "IDLE_CAMERA_INTERVAL_S", 0.05)
     grabs = []
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: grabs.append(url) or b"jpeg")
     _register_printer(monkeypatch)          # not connected
@@ -872,12 +906,12 @@ async def test_a_dead_socket_self_heals(broker, monkeypatch):
     # reconnect the flow resumes on the fresh connection.
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
-    monkeypatch.setattr(mb, "IDLE_CAMERA_INTERVAL_S", 0.05)
     monkeypatch.setattr(mb, "PUBLISH_TIMEOUT_S", 0.3, raising=False)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     pr = _register_printer(monkeypatch)
     pr.connected = True
     pr.camera_url = "http://192.0.2.5:8080/mjpeg"
+    pr.status["PrintInfo"]["Status"] = 2        # printing: the cadence keeps streaming frames
     await mqtt_bridge.sync_lifecycle()
     await asyncio.wait_for(_first_camera_frame(broker), 10.0)
     n = len(broker.payloads("spooler/p1/camera/frame"))
@@ -1086,16 +1120,16 @@ def test_status_options_match_the_display_state_contract():
 
 async def test_camera_first_grab_is_due_on_a_fresh_boot(broker, monkeypatch):
     # time.monotonic() counts from HOST boot: a freshly booted print server
-    # can be younger than the idle cadence, and the first grab must still be
+    # can be younger than the print cadence, and the first grab must still be
     # due (CI runners are ephemeral VMs — this flaked exactly there).
     import mqtt_bridge as mb
     import types
     monkeypatch.setattr(mb, "time", types.SimpleNamespace(monotonic=lambda: 30.0))
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 60.0)
-    monkeypatch.setattr(mb, "IDLE_CAMERA_INTERVAL_S", 60.0)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     pr = _register_printer(monkeypatch)
     pr.connected = True
     pr.camera_url = "http://192.0.2.5:8080/mjpeg"
+    pr.status["PrintInfo"]["Status"] = 2                   # printing: the tick cadence applies
     await mqtt_bridge.sync_lifecycle()
     await asyncio.wait_for(_first_camera_frame(broker), 10.0)

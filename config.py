@@ -102,6 +102,11 @@ FIELDS: dict = {
         key="mqtt.home_assistant", label="Publish Home Assistant discovery entities",
         type="bool", default=True,
     ),
+    "mqtt.camera_interval": Field(
+        key="mqtt.camera_interval",
+        label="Camera snapshot cadence while printing (seconds)",
+        type="int", env="MQTT_CAMERA_INTERVAL", default=10,
+    ),
     "mqtt.username": Field(
         key="mqtt.username", label="MQTT username (optional)", type="text", default="",
         env="MQTT_USERNAME",

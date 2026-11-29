@@ -1,12 +1,14 @@
-"""MQTT bridge to Home Assistant (read-only v1) — see docs/adr-mqtt-bridge.md.
+"""MQTT bridge to Home Assistant (read-only v1).
 
 One shared client publishes printer state to the user's own broker with HA
 discovery. The bridge never opens a second connection to any printer: it
 fans out from the status cache (state.printers), which the existing printer
-connections already populate.
+connections already populate. The bridge is a bus subscriber, never a
+call-out from the printer core, and its connection lifecycle is decided by
+exactly one owner task (below).
 
-Lifecycle (v2, single owner): one task owns the connection and every
-lifecycle decision. Callers never start or stop anything — `sync_lifecycle()`
+Lifecycle (single owner): one task owns the connection and every lifecycle
+decision. Callers never start or stop anything — `sync_lifecycle()`
 just pokes the owner, which re-evaluates desired state (feature on AND broker
 URL set → that broker) and reconciles: connect, move (clear old, announce
 new), or tear down and empty every retained payload ("off means off" —
@@ -35,8 +37,10 @@ PUBLISH_TIMEOUT_S = 10.0    # every publish is bounded: a silently-dead socket (
                             # RST — writes never complete, nothing raises) must
                             # surface as an error, not hang the publisher forever
 NOTIFY_ACK_TIMEOUT_S = 25.0  # notification handoff: up to two bounded publishes
-CAMERA_INTERVAL_S = 10.0    # snapshot cadence while a print is running
-IDLE_CAMERA_INTERVAL_S = 60.0   # snapshot cadence while connected but idle
+CAMERA_INTERVAL_S = 10.0    # owner-loop tick: cheap round, the gate decides
+DEFAULT_CAMERA_INTERVAL_S = 10.0   # snapshot cadence while a print is on the bed
+                            # (mqtt.camera_interval); an idle printer takes no
+                            # scheduled snapshots — its frames ride the events
 
 NOTIFY_TOPIC = "spooler/notification"
 NOTIFY_IMAGE_TOPIC = "spooler/notification/image"
@@ -353,23 +357,36 @@ def _broker_params():
 
 def _ha_on() -> bool:
     """Home Assistant discovery is an optional layer on top of the agnostic
-    MQTT core (docs/adr-mqtt-bridge.md §Agnostic core): off, only the generic
-    topics flow — no homeassistant/ config is ever published."""
+    MQTT core: off, only the generic topics flow — no homeassistant/ config
+    is ever published."""
     return bool(config.get("mqtt.home_assistant"))
 
 
+def _print_camera_interval() -> float:
+    """Seconds between snapshot rounds while a print is on the bed. Below 3 s
+    clamps up (the camera is never hammered); a 0 or unparseable value falls
+    back to the default. A printer between prints takes no scheduled
+    snapshots at all — its frames ride the status events instead."""
+    try:
+        value = int(config.get("mqtt.camera_interval"))
+    except (TypeError, ValueError):
+        return DEFAULT_CAMERA_INTERVAL_S
+    return float(max(3, value)) if value else DEFAULT_CAMERA_INTERVAL_S
+
+
 async def _camera_tick(client, wanted) -> None:
-    """One snapshot round for every connected printer with a camera: ~10 s
-    while printing/paused, ~IDLE_CAMERA_INTERVAL_S otherwise, nothing when
-    offline. The idle feed is not a nicety: HA's MQTT camera holds no image
-    until the first frame arrives (MqttCamera._last_image starts None), so
-    a print-gated feed rendered the entity broken on an idle printer —
-    observed in real HA 2026-11-26. Frames are retained — every join shows
-    the latest picture instantly (feature toggle, broker restart, entity
-    reload); the stream-over clear below empties the retained frame so a
-    stale picture never outlives the stream. A lifecycle change ends the
-    round at printer granularity; the in-flight grab (executor, ~5 s) is
-    uncancellable."""
+    """One snapshot round. While a print is on the bed (printing or paused)
+    the camera refreshes every mqtt.camera_interval seconds; otherwise it
+    rests — nothing is scheduled, so the camera's own stream (camera_hub
+    lingers ~90 s after a grab) closes between grabs instead of running
+    around the clock. The frames that keep an idle printer's HA camera
+    entity alive ride the events instead: every state transition, and the
+    announce for a printer already connected when the bridge comes up.
+    Frames are retained — every join shows the latest picture (feature
+    toggle, broker restart, entity reload); the stream-over clear below
+    empties the retained frame so a stale picture never outlives the stream.
+    A lifecycle change ends the round at printer granularity; the in-flight
+    grab (executor, ~5 s) is uncancellable."""
     loop = asyncio.get_running_loop()
     now = time.monotonic()
     for pid, pr in list(state.printers.items()):
@@ -389,12 +406,13 @@ async def _camera_tick(client, wanted) -> None:
                 print(f"[Bridge camera] {pid}: frame cleared (stream over)")
             _camera_last_sent.pop(pid, None)
             continue
-        printing = d.get("state") in ("printing", "paused")
-        interval = CAMERA_INTERVAL_S if printing else IDLE_CAMERA_INTERVAL_S
+        if d.get("state") not in ("printing", "paused"):
+            continue            # between prints the camera rests
+        interval = _print_camera_interval()
         # "never grabbed yet" means DUE NOW: time.monotonic() counts from host
         # boot, and a freshly booted print server (or an ephemeral CI VM) can
-        # be younger than the idle cadence — a 0.0 sentinel would leave the
-        # camera dark until host uptime exceeds the interval.
+        # be younger than the cadence — a 0.0 sentinel would leave the camera
+        # dark until host uptime exceeds the interval.
         last = _camera_last_sent.get(pid)
         if last is not None and now - last < interval:
             continue
@@ -654,7 +672,7 @@ class _Sent:
 
 
 _published: dict = {}       # printer_id -> _Sent (what the topic holds right now)
-_camera_last_sent: dict = {}  # printer_id -> monotonic ts of the last snapshot round (idle cadence gate)
+_camera_last_sent: dict = {}  # printer_id -> monotonic ts of the last snapshot round (print-cadence gate)
 _camera_gate_logged: dict = {}  # printer_id -> last logged (connected, camera_url) gate state
 _camera_frame_out: set = set()   # printer_ids with a retained frame on the broker — the off-clear must empty these
 _discovered: dict = {}      # printer_id -> discovery topics announced (what the off-clear must empty)
@@ -696,6 +714,16 @@ async def on_status(payload: dict) -> None:
         return
     fresh = bridge_state(d)
     sent = _published.setdefault(pid, _Sent())
+    # First sight after (re)connect — also the window where a status_update
+    # races the announce (sent.json still None): publish the state and grab
+    # the first frame, then let the later updates compare against it.
+    if sent.json is None:
+        try:
+            await _publish_state(pid, fresh)
+            _schedule_frame_now(pid, d)
+        except (aiomqtt.MqttError, TimeoutError) as e:
+            print(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
+        return
     changed = {k for k in fresh if fresh[k] != sent.json.get(k)}
     immediate = any(k in _IMMEDIATE for k in changed)
     # A printer gained discoverable extras since the last announce (canvas
@@ -707,9 +735,6 @@ async def on_status(payload: dict) -> None:
             await _publish_state(pid, fresh)
             if immediate:
                 _schedule_frame_now(pid, d)     # the event frame rides every path
-            return
-        if sent.json is None:
-            await _publish_state(pid, fresh)        # first sight after (re)connect
             return
         if changed and (immediate
                         or time.monotonic() - sent.ts >= NUMERIC_THROTTLE_S):
@@ -779,6 +804,13 @@ async def _announce(client) -> None:
         await client.publish(_state_topic(pid), json.dumps(fresh), retain=True)
         sent = _published.setdefault(pid, _Sent())
         sent.json, sent.ts = fresh, time.monotonic()
+        # A printer already connected when the bridge comes up has no state
+        # transition to ride, and the tick never grabs an idle printer: grab
+        # its first frame here, so the HA camera entity never sits broken
+        # (MqttCamera._last_image starts None — observed in real HA
+        # 2026-11-26). Afterwards the entity lives off the retained frames.
+        if d.get("connected") and d.get("camera_url"):
+            _schedule_frame_now(pid, d)
 
 
 async def _clear_records():
