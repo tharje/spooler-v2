@@ -96,7 +96,11 @@ FIELDS: dict = {
     "webhook.url": Field(key="webhook.url", label="Webhook address", type="secret", default=""),
     "mqtt.url": Field(
         key="mqtt.url", label="MQTT broker address", type="url",
-        env="MQTT_URL", default="", schemes=("mqtt",),
+        env="MQTT_URL", default="", schemes=("mqtt", "mqtts"),
+    ),
+    "mqtt.tls_ca": Field(
+        key="mqtt.tls_ca", label="TLS CA bundle file (optional, mqtts:// only)",
+        type="path", env="MQTT_TLS_CA", default="",
     ),
     "mqtt.home_assistant": Field(
         key="mqtt.home_assistant", label="Publish Home Assistant discovery entities",

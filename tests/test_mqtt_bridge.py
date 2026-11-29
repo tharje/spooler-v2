@@ -7,10 +7,13 @@ connect/publish log.
 
 
 import asyncio
+import ipaddress
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import aiomqtt
 import config
 import fake_mqtt
 import mqtt_bridge
@@ -41,6 +44,74 @@ async def broker(monkeypatch):
         t.cancel()
         await asyncio.gather(t, return_exceptions=True)
     await b.stop()
+
+
+# ── mqtts:// — TLS with the system CAs, or a configured CA bundle ────────────
+# The handshake is pinned against real TLS: the fake broker wraps its socket
+# with a self-signed certificate generated in-process (cryptography rides in
+# via pywebpush), and the bridge must present mqtt.tls_ca as its trust
+# anchor and complete the MQTT session over it.
+
+@pytest.fixture
+def tls_cert(tmp_path_factory):
+    """A self-signed server certificate (SAN 127.0.0.1/localhost): the same
+    file is the server's cert+key source and the client's CA bundle."""
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+    except ImportError:     # cryptography is not a direct requirement
+        pytest.skip("cryptography not available")
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.now(UTC) - timedelta(minutes=5))
+            .not_valid_after(datetime.now(UTC) + timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                 x509.DNSName("localhost")]), critical=False)
+            .sign(key, hashes.SHA256()))
+    pem = cert.public_bytes(serialization.Encoding.PEM)
+    keypem = key.private_bytes(serialization.Encoding.PEM,
+                               serialization.PrivateFormat.TraditionalOpenSSL,
+                               serialization.NoEncryption())
+    path = tmp_path_factory.mktemp("tls") / "mqtt-test-server.pem"
+    path.write_bytes(pem + keypem)
+    return path
+
+
+async def test_mqtts_url_connects_over_tls(broker, monkeypatch, tls_cert):
+    await broker.start_tls(tls_cert, tls_cert)      # self-signed: the file is its own CA bundle
+    config_set("mqtt.url", f"mqtts://127.0.0.1:{broker.port}")
+    config_set("mqtt.tls_ca", str(tls_cert))
+    _register_printer(monkeypatch)
+    await mqtt_bridge.sync_lifecycle()
+    # the full session rides the TLS connection: discovery config goes out
+    await broker.wait_for_publish("homeassistant/sensor/p1/nozzle_temp/config")
+
+
+async def test_config_accepts_mqtts_url():
+    config_set("mqtt.url", "mqtts://mosquitto.example:8883")
+    assert config.get("mqtt.url") == "mqtts://mosquitto.example:8883"
+
+
+def test_broker_params_split_scheme_and_default_ports():
+    config_set("mqtt.url", "mqtt://b.example:1234")
+    assert mqtt_bridge._broker_params() == ("mqtt", "b.example", 1234, None, None)
+    config_set("mqtt.url", "mqtts://b.example")
+    assert mqtt_bridge._broker_params() == ("mqtts", "b.example", 8883, None, None)
+    config_set("mqtt.url", "")
+
+
+def test_tls_params_follow_the_scheme_and_ca_bundle():
+    config_set("mqtt.tls_ca", "")
+    assert mqtt_bridge._tls_params("mqtt") is None
+    assert mqtt_bridge._tls_params("mqtts") == aiomqtt.TLSParameters()   # system CAs
+    config_set("mqtt.tls_ca", "/etc/mqtt/ca.pem")
+    assert mqtt_bridge._tls_params("mqtts") == aiomqtt.TLSParameters(ca_certs="/etc/mqtt/ca.pem")
+    config.clear("mqtt.tls_ca")
 
 
 async def _wait_for_publish_after(broker, topic, n, timeout=2.0):

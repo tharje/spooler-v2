@@ -345,14 +345,27 @@ def bridge_state(printer: dict) -> dict:
 
 
 def _broker_params():
-    """Split mqtt://host:port into (hostname, port, username, password)."""
+    """Split mqtt://host:port (or mqtts://) into (scheme, hostname, port,
+    username, password); the default port follows the scheme (1883 / 8883).
+    The scheme rides the tuple so a scheme flip is a real transition (clean
+    disconnect, reconnect — the owner compares these tuples)."""
     u = urllib.parse.urlparse(config.get("mqtt.url"))
+    scheme = "mqtts" if u.scheme == "mqtts" else "mqtt"
     return (
+        scheme,
         u.hostname,
-        u.port or 1883,
+        u.port or (8883 if scheme == "mqtts" else 1883),
         config.get("mqtt.username") or None,
         config.get("mqtt.password") or None,
     )
+
+
+def _tls_params(scheme: str):
+    """TLSParameters for mqtts:// — the configured CA bundle when one is set,
+    otherwise the system's certification authorities. None for plain mqtt://."""
+    if scheme != "mqtts" or aiomqtt is None:
+        return None
+    return aiomqtt.TLSParameters(ca_certs=config.get("mqtt.tls_ca") or None)
 
 
 def _ha_on() -> bool:
@@ -591,16 +604,18 @@ async def _hold(wanted) -> None:
     delay = 1.0
     while _desired_params() == wanted:
         try:
+            scheme, hostname, port, user, password = wanted[:5]
             will = aiomqtt.Will(topic=BRIDGE_AVAILABILITY, payload=b"offline", retain=True)
             async with aiomqtt.Client(
-                hostname=wanted[0], port=wanted[1], identifier=_client_id,
-                username=wanted[2], password=wanted[3], will=will,
+                hostname=hostname, port=port, identifier=_client_id,
+                username=user, password=password, will=will,
+                tls_params=_tls_params(scheme),
             ) as client:
                 _client = client
                 _ledger_broker = wanted
                 delay = 1.0
                 n = sum(1 for p in state.printers.values())
-                print(f"[Bridge] Connected to {wanted[0]}:{wanted[1]} — {n} printer(s) bridged")
+                print(f"[Bridge] Connected to {hostname}:{port} — {n} printer(s) bridged")
                 if _desired_params() != wanted:
                     break
                 await _announce(client)
@@ -827,13 +842,15 @@ async def _clear_records():
         return
     _off_clear_failed = False
     broker = _ledger_broker or _broker_params()
-    if not broker or not broker[0]:
+    if not broker or not broker[1]:
         print("[Bridge] No broker known to clear discovery on — keeping the records")
         return
     try:
+        scheme, hostname, port, user, password = broker[:5]   # _ledger_broker carries the flags too
         async with aiomqtt.Client(
-            hostname=broker[0], port=broker[1], identifier=_client_id,
-            username=broker[2], password=broker[3],
+            hostname=hostname, port=port, identifier=_client_id,
+            username=user, password=password,
+            tls_params=_tls_params(scheme),
         ) as client:
             # QoS-1: publish() then awaits the broker's PUBACK, so a completed
             # sweep is broker-confirmed — the ledger-empty ack below is exact.
