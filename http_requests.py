@@ -1,0 +1,169 @@
+"""HTTP routes for print requests (print_requests.py).
+
+GET    /api/requests                       the board (managers) or your own requests
+POST   /api/requests                       ask for a print {title, link?, note?, colour?, material?, quantity?, notify?}
+PATCH  /api/requests/<id>                  managers: {action, reply?, job_id?} or field changes;
+                                           the requester: field changes while it's new, notify any time
+DELETE /api/requests/<id>                  managers, or the requester while it's new or declined
+POST   /api/requests/<id>/files?name=      a model file or picture as the raw body
+GET    /api/requests/<id>/files/<name>     download one (pictures are shown inline)
+"""
+
+import json
+import mimetypes
+import shutil
+import urllib.parse
+
+import print_requests
+import uploads
+from auth import current_user, has_permission
+from features import requires_feature
+
+MANAGE = "requests.manage"
+REQUEST = "print.request"
+_INLINE_TYPES = {"image/png", "image/jpeg", "image/webp"}
+
+
+class RequestsMixin:
+
+    def _requests_route(self) -> tuple[str, str]:
+        """(request id, rest) from /api/requests/<id>[/rest]."""
+        tail = self.path.split("?")[0][len("/api/requests/"):]
+        req_id, _, rest = tail.partition("/")
+        return urllib.parse.unquote(req_id), rest
+
+    def _request_for(self, req_id: str, *, owner_ok: bool) -> dict | None:
+        """The request, if the signed-in user may touch it: managers always, the
+        requester when owner_ok. Sends 404 (also for someone else's, so ids
+        don't leak) and returns None otherwise."""
+        req = print_requests.get_request(req_id)
+        if req is not None and (has_permission(self, MANAGE)
+                                or (owner_ok and req.get("owner") == current_user(self)
+                                    and has_permission(self, REQUEST))):
+            return req
+        self._json({"error": "Request not found"}, 404)
+        return None
+
+    @requires_feature("print_requests")
+    def _handle_requests_list(self):
+        if has_permission(self, MANAGE):
+            self._json({"requests": print_requests.list_requests(), "manage": True})
+        elif has_permission(self, REQUEST):
+            self._json({"requests": print_requests.list_requests(current_user(self)), "manage": False})
+        else:
+            self._json({"error": "forbidden", "need": REQUEST}, 403)
+
+    @requires_feature("print_requests")
+    def _handle_requests_create(self):
+        if not (has_permission(self, REQUEST) or has_permission(self, MANAGE)):
+            self._json({"error": "forbidden", "need": REQUEST}, 403)
+            return
+        try:
+            body = json.loads(self._read_body() or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except Exception:
+            self._json({"error": "Bad request"}, 400)
+            return
+        try:
+            self._json({"ok": True, "request": print_requests.create(current_user(self), body)})
+        except print_requests.RequestError as e:
+            self._json({"error": str(e)}, 400)
+
+    @requires_feature("print_requests")
+    def _handle_requests_update(self):
+        req_id, _ = self._requests_route()
+        req = self._request_for(req_id, owner_ok=True)
+        if req is None:
+            return
+        try:
+            body = json.loads(self._read_body() or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except Exception:
+            self._json({"error": "Bad request"}, 400)
+            return
+        manage = has_permission(self, MANAGE)
+        try:
+            if "action" in body:
+                if not manage:
+                    self._json({"error": "forbidden", "need": MANAGE}, 403)
+                    return
+                out = print_requests.act(req_id, str(body["action"]), current_user(self),
+                                         reply=body.get("reply") or "", job_id=body.get("job_id"))
+            else:
+                out = print_requests.edit(req_id, body, as_owner=not manage)
+            self._json({"ok": True, "request": out})
+        except print_requests.RequestError as e:
+            self._json({"error": str(e)}, 404 if "not found" in str(e).lower() else 400)
+
+    @requires_feature("print_requests")
+    def _handle_requests_delete(self):
+        req_id, _ = self._requests_route()
+        req = self._request_for(req_id, owner_ok=True)
+        if req is None:
+            return
+        if not has_permission(self, MANAGE) and req.get("stage") not in ("new", "declined"):
+            self._json({"error": "This request is already being handled, so it can't be withdrawn."}, 400)
+            return
+        try:
+            print_requests.delete(req_id)
+            self._json({"ok": True})
+        except print_requests.RequestError as e:
+            self._json({"error": str(e)}, 404)
+
+    @requires_feature("print_requests")
+    def _handle_requests_file_upload(self):
+        req_id, _ = self._requests_route()
+        req = self._request_for(req_id, owner_ok=True)
+        if req is None:
+            return
+        if not has_permission(self, MANAGE) and req.get("stage") != "new":
+            self._json({"error": "This request has already been looked at, so files can't be added."}, 400)
+            return
+        params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        local_path = None
+        try:
+            name = print_requests.clean_filename(params.get("name", [""])[0])
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                local_path = uploads.save_stream(self.rfile, length, name,
+                                                 max_bytes=print_requests.MAX_FILE_BYTES)
+            except uploads.UploadError as e:
+                self.close_connection = True
+                self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
+                return
+            out = print_requests.add_file(req_id, local_path, name)
+            local_path = None
+            self._json({"ok": True, "request": out})
+        except print_requests.RequestError as e:
+            self.close_connection = True
+            self._json({"error": str(e)}, 400)
+        finally:
+            if local_path is not None:
+                local_path.unlink(missing_ok=True)
+
+    @requires_feature("print_requests")
+    def _handle_requests_file_get(self):
+        req_id, rest = self._requests_route()
+        if self._request_for(req_id, owner_ok=True) is None:
+            return
+        name = urllib.parse.unquote(rest[len("files/"):])
+        path = print_requests.file_path(req_id, name)
+        if path is None:
+            self._json({"error": "File not found"}, 404)
+            return
+        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        inline = ctype in _INLINE_TYPES
+        size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", ctype if inline else "application/octet-stream")
+        quoted = urllib.parse.quote(name)
+        self.send_header("Content-Disposition",
+                         f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quoted}")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "private, max-age=300")
+        self.end_headers()
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile)

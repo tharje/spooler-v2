@@ -79,6 +79,13 @@
       <span>Queue</span>
       <span id="queue-badge" class="nav-badge" hidden aria-label="A job is ready to start"></span>
     </button>
+    <button id="btn-requests" class="sidenav-item" title="Print requests" style="display:none">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20.6 6.6a5 5 0 0 0-7.1 0L12 8.1l-1.5-1.5a5 5 0 0 0-7.1 7.1L12 22.3l8.6-8.6a5 5 0 0 0 0-7.1z"/>
+      </svg>
+      <span>Requests</span>
+      <span id="requests-badge" class="nav-badge" hidden aria-label="New print requests"></span>
+    </button>
     <a id="btn-slicer" class="sidenav-item" title="Open slicer" target="_blank" rel="noopener" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
@@ -271,6 +278,15 @@
       </div>
     </div>
     <div class="side-panel-body" id="queue-body"></div>
+  </div>
+
+  <div id="panel-requests" class="side-panel page requests-panel">
+    <div class="side-panel-header">
+      <div class="title-row">
+        <h3>Print requests</h3>
+      </div>
+    </div>
+    <div class="side-panel-body" id="requests-body"></div>
   </div>
 
   <div id="panel-backdrop" class="panel-backdrop"></div>
@@ -990,18 +1006,19 @@
   <script src="/config.js"></script>
   <script src="app-core.js?v=94"></script>
   <script src="app-render.js?v=92"></script>
-  <script src="app-settings.js?v=97"></script>
+  <script src="app-settings.js?v=98"></script>
   <script src="app-files.js?v=91"></script>
-  <script src="app-integrations.js?v=101"></script>
+  <script src="app-integrations.js?v=103"></script>
   <script src="app-stats.js?v=90"></script>
   <script src="app-spools.js?v=86"></script>
   <script src="app-control.js?v=20"></script>
   <script src="app-service.js?v=93"></script>
   <script src="app-queue.js?v=8"></script>
+  <script src="app-requests.js?v=1"></script>
   <script src="app-users.js?v=1"></script>
   <script src="app-me.js?v=2"></script>
-  <script src="app-nav.js?v=2"></script>
-  <script src="app-boot.js?v=89"></script>
+  <script src="app-nav.js?v=3"></script>
+  <script src="app-boot.js?v=90"></script>
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});

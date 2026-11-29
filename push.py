@@ -184,9 +184,10 @@ def any_user_wants(key: str) -> bool:
 
 
 def send_push_all(title: str, body: str, key: str | None = None, printer_id: str = "",
-                  owner: str | None = None) -> None:
+                  owner: str | None = None, audience: str = "") -> None:
     """Push to every subscribed device whose owner wants setting `key` and may
-    see `printer_id`. `owner` limits it to one user's devices (a test)."""
+    see `printer_id`. `owner` limits it to one user's devices (a test, or a
+    message for that user); `audience` to users with that permission."""
     if not is_enabled("notify_webpush") or not WEBPUSH_AVAILABLE or _vapid is None or not _push_subs:
         return
     shared = load_notif_settings()
@@ -194,7 +195,7 @@ def send_push_all(title: str, body: str, key: str | None = None, printer_id: str
 
     def _allowed(who: str) -> bool:
         if who not in allowed:
-            allowed[who] = _may_receive(who, key, printer_id, shared)
+            allowed[who] = _may_receive(who, key, printer_id, shared, audience)
         return allowed[who]
 
     dead = []
@@ -229,7 +230,7 @@ def send_push_all(title: str, body: str, key: str | None = None, printer_id: str
         _save_subs()
 
 
-def _may_receive(who: str, key: str | None, printer_id: str, shared: dict) -> bool:
+def _may_receive(who: str, key: str | None, printer_id: str, shared: dict, audience: str = "") -> bool:
     if not who:
         # Login is off (or the device predates accounts): the shared settings decide.
         return not key or bool((shared.get(key) or {}).get("enabled"))
@@ -237,5 +238,7 @@ def _may_receive(who: str, key: str | None, printer_id: str, shared: dict) -> bo
     if users.get_user(who) is None:
         return False                      # deleted account
     if printer_id and not users.can_see_printer(who, printer_id):
+        return False
+    if audience and not users.has_permission(who, audience):
         return False
     return user_wants(who, key, shared)

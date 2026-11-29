@@ -279,6 +279,8 @@ const _EXTRA_NOTIF_EVENTS = [
   { key: "firmware", group: "status",        label: "Firmware changed", desc: "When a printer reports a different firmware version than before (and whether it is tested with Spooler)" },
   { key: "spaghetti", group: "problems",       label: "Possible print failure", desc: "When the spaghetti detector thinks a print is failing (set up under Services and data)", image: true },
   { key: "service", group: "status",         label: "Service due",      desc: "When a service reminder in the logbook has come due (set under Service)" },
+  { key: "requests", group: "status",        label: "New print request", desc: "When someone asks for a print (only sent to those who handle requests)",
+    perm: "requests.manage" },
   { key: "offline", group: "problems",         label: "Printer offline",  desc: "When a printer has been unreachable for a while, and when it comes back",
     param: { name: "minutes", label: "Minutes offline before notifying", def: 5, min: 1, max: 1440 } },
 ];
@@ -300,10 +302,14 @@ function _notifEventRowHtml(ev, s) {
   `;
 }
 
+// Some events only ever reach users with a permission (new print requests).
+const _notifEventAllowed = ev => !ev.perm || (window.SPOOLER_PERMS || []).includes(ev.perm);
+
 function _renderExtraNotifEvents(s) {
   for (const group of new Set(_EXTRA_NOTIF_EVENTS.map(ev => ev.group))) {
     const host = document.getElementById(`notif-extra-${group}`);
-    if (host) host.innerHTML = _EXTRA_NOTIF_EVENTS.filter(ev => ev.group === group).map(ev => _notifEventRowHtml(ev, s)).join("");
+    if (host) host.innerHTML = _EXTRA_NOTIF_EVENTS.filter(ev => ev.group === group && _notifEventAllowed(ev))
+      .map(ev => _notifEventRowHtml(ev, s)).join("");
   }
 }
 
@@ -320,7 +326,7 @@ document.getElementById("settings-notifications")?.addEventListener("change", _u
 
 function _collectExtraNotifEvents() {
   const out = {};
-  for (const ev of _EXTRA_NOTIF_EVENTS) {
+  for (const ev of _EXTRA_NOTIF_EVENTS.filter(_notifEventAllowed)) {
     const o = { enabled: document.getElementById(`notif-ev-${ev.key}-on`)?.checked ?? false };
     if (ev.image) o.image = document.getElementById(`notif-ev-${ev.key}-image`)?.checked ?? false;
     if (ev.param) o[ev.param.name] = parseFloat(document.getElementById(`notif-ev-${ev.key}-${ev.param.name}`)?.value) || ev.param.def;

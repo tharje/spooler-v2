@@ -334,6 +334,7 @@ function _applyFeatures(list) {
   if (serviceBtn) serviceBtn.style.display = featureEnabled("service_log") ? "" : "none";
   const queueBtn = document.getElementById("btn-queue");
   if (queueBtn) queueBtn.style.display = featureEnabled("job_queue") ? "" : "none";
+  if (typeof updateRequestsNav === "function") updateRequestsNav();
   const spoolsBtn = document.getElementById("btn-spools");
   if (spoolsBtn) spoolsBtn.style.display = featureEnabled("spoolman") ? "" : "none";
 
@@ -359,7 +360,7 @@ const _FEATURE_GROUPS = [
   { title: "Notifications", keys: ["notifications"] },
   { title: "Integrations",  keys: ["mqtt_integration"] },
   { title: "Data",          keys: ["backup", "statistics", "service_log"] },
-  { title: "Printing",      keys: ["job_queue", "advanced_control"] },
+  { title: "Printing",      keys: ["job_queue", "print_requests", "advanced_control"] },
   { title: "Services",      keys: ["spoolman", "update_check"] },
 ];
 

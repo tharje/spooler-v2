@@ -32,6 +32,7 @@ import http_common
 from http_external import ExternalRoutesMixin
 from http_proxy import ProxyMixin
 from http_admin import AdminMixin
+from http_requests import RequestsMixin
 import config
 import control
 import idle_guard
@@ -112,7 +113,7 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
-class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHandler):
+class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
     """Serve static files from ./public and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
@@ -559,6 +560,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
             self._json(load_history())
         elif self.path == "/api/queue":
             self._handle_queue_list()
+        elif self.path == "/api/requests":
+            self._handle_requests_list()
+        elif self.path.startswith("/api/requests/") and "/files/" in self.path:
+            self._handle_requests_file_get()
         elif self.path.startswith("/api/lookup-ean"):
             if not is_enabled("spoolman"):
                 self._json({"error": "feature_disabled", "feature": "spoolman"}, 403)
@@ -670,6 +675,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         if self.path.startswith("/api/queue/"):
             self._handle_queue_update()
             return
+        if self.path.startswith("/api/requests/"):
+            self._handle_requests_update()
+            return
         if proxy_spoolman_enabled() and self.path.startswith("/api/v1/"):
             self._proxy_spoolman_ui("PATCH", self.path, self._read_body())
             return
@@ -704,6 +712,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
             return
         if self.path.startswith("/api/queue/"):
             self._handle_queue_delete()
+            return
+        if self.path.startswith("/api/requests/"):
+            self._handle_requests_delete()
             return
         if self.path.startswith("/api/users/"):
             if self._require("users.manage"):
@@ -817,6 +828,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         elif self.path.startswith("/api/queue/") and self.path.endswith("/confirm"):
             if self._require("print.start"):
                 self._handle_queue_confirm()
+        elif self.path == "/api/requests":
+            self._handle_requests_create()
+        elif self.path.startswith("/api/requests/") and self.path.split("?")[0].endswith("/files"):
+            self._handle_requests_file_upload()
         else:
             self._json({"error": "Not found"}, 404)
 
