@@ -127,6 +127,21 @@ def _render(event: str, printer_name: str, data: dict) -> tuple[str, str]:
 
 # ── bus subscriber: the notification channel reads the events ────────────────
 
+def _details(event: str, data: dict) -> dict:
+    """What receivers see as `details` (schema_version 1: fields may be added,
+    never removed or renamed). The bus carries the whole reason dict as one
+    fact, but the legacy flat keys stay at the top level — existing receivers
+    read details["code"] — with the reason dict alongside as the richer form.
+    A standalone fault has no "initiated_by" (there's no print to attribute)."""
+    reason = data.get("reason")
+    if not isinstance(reason, dict):
+        return data
+    details = {"category": reason.get("category"), "code": reason.get("code")}
+    if event != "printer_fault":
+        details["initiated_by"] = reason.get("initiated_by")
+    return {**details, "reason": reason}
+
+
 async def _on_event(payload: dict) -> None:
     event = payload["event"]
     if not is_enabled("notifications") or not is_event_on(event):
@@ -140,7 +155,7 @@ async def _on_event(payload: dict) -> None:
         image = await pr._camera_picture()
     title, body = _render(event, name, data)
     notify(Notification(event, payload["printer_id"], title, body, image,
-                        data.pop("priority", "default"), name, data))
+                        data.pop("priority", "default"), name, _details(event, data)))
 
 
 def wire() -> None:

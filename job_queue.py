@@ -31,11 +31,11 @@ from pathlib import Path
 import state
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write
+from gcode import first_value, meta_for_file
+from uploads import UploadError, sanitize_filename
 
 if TYPE_CHECKING:
     from printers.base import PrinterConnection
-from gcode import first_value, meta_for_file
-from uploads import UploadError, sanitize_filename
 
 QUEUE_DIR = DATA_DIR / "queue"
 QUEUE_FILE = QUEUE_DIR / "queue.json"
