@@ -518,7 +518,7 @@ class PrinterConnection:
         """Tell the print queue the print here is over, via the bus. Awaited
         (publish_now): the queue must be updated before the history entry
         goes out — the browsers reload the queue when it arrives, and must
-        see the already-closed job (ADR-0002's awaited mode)."""
+        see the already-closed job (the awaited dispatch mode)."""
         end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
         reason = self.state_reason
         message = reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None
@@ -613,7 +613,7 @@ class PrinterConnection:
             if entry_id:
                 await self._save_print_picture(entry_id)
         finally:
-            await self._auto_light(False)   # inline on purpose: sequenced after the end picture (ADR-0002)
+            await self._auto_light(False)   # inline on purpose: sequenced after the end picture, not a channel call
 
     async def upload_file(self, local_path, remote_name: str, start_after: bool = False) -> bool:
         """Send a file already on disk to the printer's storage, optionally
@@ -986,7 +986,7 @@ class PrinterConnection:
                 saved.observe(pi.get("TotalExtrusion", 0) or 0)
             await self._flush_orphaned_accounting(saved)
             await self._queue_print_ended(cur_status)
-            asyncio.create_task(self._auto_light(False))      # light-off is machine sequencing (end choreography), not a channel — ADR-0002
+            asyncio.create_task(self._auto_light(False))      # light-off is machine sequencing (end choreography), not a channel call
         elif first_status and now_active:
             # First thing seen after (re)start is a print in progress: carry on
             # where we left off instead of treating it as a new print.

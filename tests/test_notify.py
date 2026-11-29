@@ -411,7 +411,7 @@ def test_notify_hands_off_to_worker_and_filters(hook, monkeypatch):
 
 def _record_events(p):
     """Record published event names at the bus: the printer publishes now,
-    it no longer calls _emit (ADR-0002)."""
+    it no longer calls _emit (the notification channel subscribes to the bus)."""
     for ev in notify.MESSAGES:
         state.subscribe(ev, lambda payload, ev=ev, p=p: p.emitted.append(ev))
 
@@ -527,8 +527,8 @@ def test_outgoing_requests_do_not_use_the_default_python_user_agent(monkeypatch)
 
 
 # ── message registry: every event renders the exact prose that used to be
-# built inline in printers/base.py (verbatim parity — behavior must not
-# change in the migration, ADR-0002). ─────────────────────────────────────────
+# built inline in printers/base.py (verbatim parity — the prose migration
+# must not change behavior). ──────────────────────────────────────────────────
 
 REASON = {"kind": "error", "category": "filament_runout", "code": 42, "message": "Nozzle thermal runaway",
           "action": "Check the filament sensor", "initiated_by": "printer", "raw": {}, "since": "x"}

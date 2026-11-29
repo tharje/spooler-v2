@@ -1,4 +1,4 @@
-"""state.py's event bus — the machinery contract (ADR-0002).
+"""state.py's event bus — the machinery contract.
 
 Printers publish; channels subscribe. publish() is fire-and-forget with
 per-subscriber error isolation; publish_now() is awaited, sequential and

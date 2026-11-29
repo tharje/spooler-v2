@@ -53,7 +53,7 @@ _last_sent: dict = {}
 _lock = threading.Lock()
 
 
-# ── message registry (ADR-0002) ──────────────────────────────────────────────
+# ── message registry ─────────────────────────────────────────────────────────
 # The only place prose exists for printer events. Templates are data: a
 # future translation is a second dict plus a language selector, nothing
 # else. {printer} is the printer's name; other fields are the event's data
@@ -74,7 +74,7 @@ def _reason_text(reason: dict) -> str:
 
 class _Message(TypedDict):
     """One prose-registry entry: title is a format string, body either a
-    format string or a callable of the event data (ADR-0002)."""
+    format string or a callable of the event data."""
     title: str
     body: "str | Callable[[dict], str]"
 
@@ -125,7 +125,7 @@ def _render(event: str, printer_name: str, data: dict) -> tuple[str, str]:
     return title, body
 
 
-# ── bus subscriber (ADR-0002): the notification channel reads the events ─────
+# ── bus subscriber: the notification channel reads the events ────────────────
 
 async def _on_event(payload: dict) -> None:
     event = payload["event"]

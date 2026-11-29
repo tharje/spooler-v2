@@ -180,7 +180,7 @@ async def main() -> None:
 
     state.tray_map = load_tray_map()
 
-    # Event bus (ADR-0002): record the main loop (publish from threads) and
+    # Event bus: record the main loop (publish from threads) and
     # subscribe the channels. Before any printer task starts, so the very
     # first events have their subscribers.
     state.remember_loop()

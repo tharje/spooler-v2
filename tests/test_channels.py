@@ -1,7 +1,8 @@
 """channels.py — the event-bus wiring.
 
 Each channel attachment is tested through publish → observed side effect,
-never by calling the channel's internals. See docs/adr-event-bus.md.
+never by calling the channel's internals — the core publishes, channels
+subscribe.
 """
 
 import asyncio
@@ -136,7 +137,7 @@ async def test_print_ended_closes_the_queued_job_with_its_end_state(tmp_path, en
 # ── auto-light ───────────────────────────────────────────────────────────────
 # Only the light-ON side migrates: light-off is sequenced with the
 # end-of-print picture inside the machine (it must stay on for the shot),
-# so it stays inline per ADR-0002's principle.
+# so it stays inline in the printer's state machine.
 
 async def test_print_started_turns_the_auto_light_on(monkeypatch):
     from printers.base import PrinterConnection
