@@ -166,7 +166,8 @@ def _webpush_send(n, get=config.get) -> None:
     import notify
     import push
     key = None if n.event == "test" else notify.EVENT_SETTING.get(n.event)
-    push.send_push_all(n.title, n.body, key=key, printer_id=n.printer_id)
+    push.send_push_all(n.title, n.body, key=key, printer_id=n.printer_id,
+                       owner=getattr(n, "only_user", "") or None, audience=getattr(n, "audience", ""))
 
 
 # key -> (feature key, config keys that must be set, sender)

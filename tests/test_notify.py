@@ -577,8 +577,9 @@ def test_registry_renders_the_exact_previous_prose(event, name, data, expected):
 def test_registry_covers_every_event_the_channel_knows():
     # spool_low is excluded: spoolman emits it directly (channel-side, its
     # own Notification) — it never rode printer._emit and never will ride
-    # the bus's printer events.
-    assert set(notify.MESSAGES) == set(notify.EVENT_SETTING) - {"spool_low"}
+    # the bus's printer events. request_new likewise: print_requests.py sends
+    # it itself, it isn't a printer event.
+    assert set(notify.MESSAGES) == set(notify.EVENT_SETTING) - {"spool_low", "request_new"}
 
 
 # ── bus subscriber ───────────────────────────────────────────────────────────

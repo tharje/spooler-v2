@@ -332,6 +332,7 @@ function _applyFeatures(list) {
   if (serviceBtn) serviceBtn.style.display = featureEnabled("service_log") ? "" : "none";
   const queueBtn = document.getElementById("btn-queue");
   if (queueBtn) queueBtn.style.display = featureEnabled("job_queue") ? "" : "none";
+  if (typeof updateRequestsNav === "function") updateRequestsNav();
   const spoolsBtn = document.getElementById("btn-spools");
   if (spoolsBtn) spoolsBtn.style.display = featureEnabled("spoolman") ? "" : "none";
 

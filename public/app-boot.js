@@ -114,6 +114,7 @@ if (new URLSearchParams(location.search).get("demo") === "states") {
       // Printer cards may have rendered before the permissions arrived (advanced-control button).
       if (typeof renderPrinter === "function") Object.values(printers).forEach(p => renderPrinter(p));
       window.SPOOLER_USER = user || "";
+      if (typeof updateRequestsNav === "function") updateRequestsNav();
       if (window.SPOOLER_PERMS.includes("users.manage")) {
         const b = document.getElementById("btn-settings-goto-users");
         if (b) b.style.display = "";
