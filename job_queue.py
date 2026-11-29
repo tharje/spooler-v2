@@ -24,6 +24,7 @@ import json
 import re
 import threading
 import time
+from typing import TYPE_CHECKING
 import uuid
 from pathlib import Path
 
@@ -32,6 +33,9 @@ from features import is_enabled
 from persistence import DATA_DIR, _atomic_write
 from gcode import first_value, meta_for_file
 from uploads import UploadError, sanitize_filename
+
+if TYPE_CHECKING:
+    from printers.base import PrinterConnection
 
 QUEUE_DIR = DATA_DIR / "queue"
 QUEUE_FILE = QUEUE_DIR / "queue.json"
@@ -350,7 +354,7 @@ def _matches(job: dict, printer) -> bool:
     return _model_matches(job["gcode_printer_model"], printer.printer_type)
 
 
-def _best_printer_for(job: dict, available: list) -> object | None:
+def _best_printer_for(job: dict, available: list) -> "PrinterConnection | None":
     candidates = [p for p in available if _matches(job, p)]
     if not candidates:
         return None
@@ -448,10 +452,14 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                 raise QueueError("The queued file is missing.")
             if print_opts is None:
                 ok = await printer.upload_file(path, job["filename"], start_after=True)
+                fail_msg = "Could not upload the file to the printer."
             else:
                 ok = await printer.upload_file(path, job["filename"])
-                ok = ok and await printer.start_print_file(job["filename"], print_opts=print_opts)
-            fail_msg = "Upload succeeded but starting the print failed."
+                if ok:
+                    ok = await printer.start_print_file(job["filename"], print_opts=print_opts)
+                    fail_msg = "Upload succeeded but starting the print failed."
+                else:
+                    fail_msg = "Could not upload the file to the printer."
     except UploadError as e:
         raise QueueError(str(e))
     with _lock:

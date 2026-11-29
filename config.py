@@ -55,7 +55,7 @@ class Field:
     key: str            # "spoolman.url"
     label: str
     type: str            # "url" | "text" | "secret" | "int" | "bool" | "path"
-    env: str = None      # environment variable used as the default value source
+    env: str | None = None  # environment variable used as the default value source
     default: object = None
     schemes: tuple = ()  # allowed URL schemes, e.g. ("http", "https")
 

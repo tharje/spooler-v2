@@ -1,6 +1,7 @@
 """The webhook payload is a public contract (docs/external-api.md, "Webhook payload").
 Fields may be added within a schema_version, never removed, renamed or retyped."""
 
+import asyncio
 import json
 import re
 import uuid
@@ -8,9 +9,12 @@ from datetime import datetime, UTC
 
 import pytest
 
+import channels
 import config
 import notifiers
-from notify import Notification
+import push
+import state
+from notify import Notification, reset_spam_guard
 
 
 @pytest.fixture
@@ -69,3 +73,42 @@ def test_old_fields_still_there(sent):
     # additive change: what 2.2.x/2.3.0-beta receivers already read is unchanged
     notifiers.send("webhook", Notification("x", "p", "T", "B"))
     assert {"event", "printer_id", "printer", "title", "body", "priority", "time", "has_image"} <= set(sent[0])
+
+
+# ── event → details mapping: reason events keep their v1 keys ────────────────
+# The bus carries the full reason dict as one fact; the notification channel
+# must still expose the legacy flat keys at the top level of `details`
+# (schema_version 1: added, never removed), with the reason alongside.
+
+REASON = {"kind": "error", "initiated_by": "printer", "category": "thermal",
+          "code": 103, "message": "Hotend isn't heating", "action": "Check it.",
+          "raw": {}, "since": "2026-11-29T10:00:00"}
+# A standalone fault (base.py: like a reason minus "kind"/"initiated_by",
+# which don't exist without a print to attribute) — code is the string form.
+FAULT = {"category": "leveling", "code": "704", "message": "Bed leveling failed",
+         "action": "", "since": "2026-11-29T10:00:00"}
+
+
+@pytest.fixture(autouse=True)
+def wired():
+    state.reset_subscriptions()
+    channels.wire()
+    yield
+    state.reset_subscriptions()
+    reset_spam_guard()
+
+
+@pytest.mark.parametrize("event,reason,legacy", [
+    ("print_error", REASON, {"category": "thermal", "code": 103, "initiated_by": "printer"}),
+    ("printer_fault", FAULT, {"category": "leveling", "code": "704"}),
+])
+async def test_reason_event_details_keep_the_v1_keys(sent, event, reason, legacy):
+    push.save_notif_settings({"error": {"enabled": True}})
+    state.publish(event, printer_id="p1", printer={"id": "p1", "name": "Bench"},
+                  data={"reason": reason, "priority": "high"})
+
+    async def _arrived():
+        while not sent:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(_arrived(), 2.0)
+    assert sent[0]["details"] == {**legacy, "reason": reason}

@@ -11,11 +11,14 @@ import concurrent.futures
 import threading
 import uuid
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, UTC
+from typing import TypedDict
 
 import notifiers
 import push
+import state
 from features import is_enabled
 from push import load_notif_settings
 
@@ -48,6 +51,118 @@ MIN_INTERVAL_S = 10 * 60
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="notify")
 _last_sent: dict = {}
 _lock = threading.Lock()
+
+
+# ── message registry ─────────────────────────────────────────────────────────
+# The only place prose exists for printer events. Templates are data: a
+# future translation is a second dict plus a language selector, nothing
+# else. {printer} is the printer's name; other fields are the event's data
+# facts. Where the old inline prose had a fallback ("A print has started."
+# when no filename), the entry is a small function — the literals inside it
+# are still translatable strings.
+
+def _reason_text(reason: dict) -> str:
+    parts = []
+    if reason.get("message"):
+        parts.append(reason["message"])
+    if reason.get("code") not in (None, ""):
+        parts.append(f"(code {reason['code']})")
+    if reason.get("action"):
+        parts.append(reason["action"])
+    return " ".join(parts)
+
+
+class _Message(TypedDict):
+    """One prose-registry entry: title is a format string, body either a
+    format string or a callable of the event data."""
+    title: str
+    body: "str | Callable[[dict], str]"
+
+
+MESSAGES: dict[str, _Message] = {
+    "print_started":   {"title": "{printer} — Print started",
+                        "body": lambda d: d.get("filename") or "A print has started."},
+    "print_complete":  {"title": "{printer} — Print complete",
+                        "body": lambda d: (f"{d['filename']} is done." if d.get("filename")
+                                           else "Your print is complete.")},
+    "print_cancelled": {"title": "{printer} — Print cancelled",
+                        "body": lambda d: (f"{d['filename']} was cancelled." if d.get("filename")
+                                           else "Your print was cancelled.")},
+    "print_error":     {"title": "{printer} — Print error",
+                        "body": lambda d: _reason_text(d.get("reason") or {}) or "The printer reported an error."},
+    "print_paused":    {"title": "{printer} — Print paused",
+                        "body": lambda d: _reason_text(d.get("reason") or {}) or "The print was paused."},
+    "filament_runout": {"title": "{printer} — Filament ran out",
+                        "body": lambda d: _reason_text(d.get("reason") or {}) or "Load filament and resume."},
+    "printer_fault":   {"title": "{printer} — Printer fault",
+                        "body": lambda d: _reason_text(d.get("reason") or {}) or "The printer reported a fault."},
+    "printer_online":  {"title": "{printer} — Printer online",
+                        "body": "The printer is connected again."},
+    "printer_offline": {"title": "{printer} — Printer offline",
+                        "body": "No contact with the printer for {minutes:g} minutes."},
+    "nozzle_hot_idle": {"title": "{printer} — Nozzle hot",
+                        "body": lambda d: f"Nozzle is {round(d['temp'])}°C while idle."},
+    "nozzle_overheat": {"title": "{printer} — Nozzle overheat",
+                        "body": lambda d: f"Nozzle is {round(d['temp'])}°C during print."},
+    "layer_reached":   {"title": "{printer} — Layer {target} reached",
+                        "body": "Currently on layer {layer}."},
+    "firmware_changed": {"title": "{printer} — Firmware changed",
+                         "body": lambda d: (f"{d['from']} → {d['to']}."
+                                            + (" It has not been tested with this version of Spooler."
+                                               if d.get("tested") is False else ""))},
+    "service_due":     {"title": "{printer} — Service due: {task}",
+                        "body": "{since:g} {unit} since last time (every {interval} {unit})."},
+    "spaghetti":       {"title": "{printer} — Possible print failure",
+                        "body": "The detector thinks this print may be failing (spaghetti). Check the printer."},
+}
+
+
+def _render(event: str, printer_name: str, data: dict) -> tuple[str, str]:
+    m = MESSAGES[event]
+    fields = {"printer": printer_name, **data}
+    title = m["title"].format(**fields)
+    body = m["body"](data) if callable(m["body"]) else m["body"].format(**fields)
+    return title, body
+
+
+# ── bus subscriber: the notification channel reads the events ────────────────
+
+def _details(event: str, data: dict) -> dict:
+    """What receivers see as `details` (schema_version 1: fields may be added,
+    never removed or renamed). The bus carries the whole reason dict as one
+    fact, but the legacy flat keys stay at the top level — existing receivers
+    read details["code"] — with the reason dict alongside as the richer form.
+    A standalone fault has no "initiated_by" (there's no print to attribute)."""
+    reason = data.get("reason")
+    if not isinstance(reason, dict):
+        return data
+    details = {"category": reason.get("category"), "code": reason.get("code")}
+    if event != "printer_fault":
+        details["initiated_by"] = reason.get("initiated_by")
+    return {**details, "reason": reason}
+
+
+async def _on_event(payload: dict) -> None:
+    event = payload["event"]
+    if not is_enabled("notifications") or not is_event_on(event):
+        return
+    data = dict(payload["data"])
+    pr = state.printers.get(payload["printer_id"])
+    name = (((payload.get("printer") or {}).get("name")) or getattr(pr, "name", "")
+            or payload["printer_id"])
+    image = None
+    if wants_image(event) and pr is not None:
+        image = await pr._camera_picture()
+    title, body = _render(event, name, data)
+    notify(Notification(event, payload["printer_id"], title, body, image,
+                        data.pop("priority", "default"), name, _details(event, data)))
+
+
+def wire() -> None:
+    """Subscribe the notification channel to every event it renders.
+    Called from channels.wire() at startup."""
+    for event in MESSAGES:
+        state.subscribe(event, _on_event)
 
 
 @dataclass
@@ -86,7 +201,7 @@ def is_event_on(event: str) -> bool:
     """Cheap pre-check (before a camera picture is taken): master switch on and
     someone wants this event. Doesn't touch the spam guard."""
     key = EVENT_SETTING.get(event)
-    return is_enabled("notifications") and bool(key) and key_wanted(key)
+    return is_enabled("notifications") and key is not None and key_wanted(key)
 
 
 def wants_image(event: str) -> bool:

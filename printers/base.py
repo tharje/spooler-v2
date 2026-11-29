@@ -22,7 +22,6 @@ import firmware
 import ledger
 import service
 import dataset
-import job_queue
 import spaghetti
 from printaccount import PrintAccounting, clear_active, load_active, save_active
 from spoolman import get_spool_density, last_spool_info
@@ -515,16 +514,16 @@ class PrinterConnection:
             acct.start_spool = info.get("spool_id")
             self._save_accounting(force=True)
 
-    def _queue_print_ended(self, cur_status: int) -> None:
-        """Tell the print queue the print here is over, before the history entry
-        goes out (the browsers reload the queue when it does)."""
+    async def _queue_print_ended(self, cur_status: int | None) -> None:
+        """Tell the print queue the print here is over, via the bus. Awaited
+        (publish_now): the queue must be updated before the history entry
+        goes out — the browsers reload the queue when it arrives, and must
+        see the already-closed job (the awaited dispatch mode)."""
         end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
         reason = self.state_reason
         message = reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None
-        try:
-            job_queue.print_ended(self.id, end_state, message)
-        except Exception as e:
-            print(f"[Printer {self.name}] Could not update the print queue: {type(e).__name__}: {e}")
+        await state.publish_now("print_ended", printer_id=self.id,
+                                data={"end_state": end_state, "error": message})
 
     async def _flush_orphaned_accounting(self, saved: PrintAccounting) -> None:
         """Spooler was down when a print ended. Deduct what it had seen so far,
@@ -614,7 +613,7 @@ class PrinterConnection:
             if entry_id:
                 await self._save_print_picture(entry_id)
         finally:
-            await self._auto_light(False)
+            await self._auto_light(False)   # inline on purpose: sequenced after the end picture, not a channel call
 
     async def upload_file(self, local_path, remote_name: str, start_after: bool = False) -> bool:
         """Send a file already on disk to the printer's storage, optionally
@@ -624,22 +623,6 @@ class PrinterConnection:
         raise UploadError(self.upload_unsupported_reason)
 
     # ── Internal helpers ───────────────────────────────────────────────────────
-
-    # ── Notifications ──────────────────────────────────────────────────────────
-
-    def _emit(self, event: str, title: str, body: str = "", priority: str = "default",
-              extra: dict | None = None) -> None:
-        """Queue a notification for `event` (see notify.EVENT_SETTING). Cheap
-        no-op when the event is off; grabs a camera picture first when the
-        event's setting asks for one. Safe to call from sync code inside the
-        event loop."""
-        if not notifylib.is_event_on(event):
-            return
-        try:
-            asyncio.get_running_loop().create_task(self._emit_async(event, title, body, priority, extra))
-        except RuntimeError:
-            notifylib.notify(notifylib.Notification(event, self.id, title, body, None, priority,
-                                                    self.name, extra or {}))
 
     async def _camera_picture(self, max_age_s: float = 20.0, force: bool = False) -> bytes | None:
         """One JPEG from the camera, or None (no camera, offline, timeout).
@@ -675,16 +658,18 @@ class PrinterConnection:
         back off itself afterward if auto-light wouldn't otherwise do that
         (auto-light is off, or this printer doesn't normally manage the light
         at print end at all)."""
-        we_turned_it_on = False
+        we_tried_the_light = False
         try:
             if not is_enabled("print_snapshot") or not is_enabled("camera"):
                 return
             await asyncio.sleep(PRINT_PICTURE_DELAY_S)
             if self.supports_light and self.connected and self._light_state() is False:
+                we_tried_the_light = True
                 try:
                     await self.set_light(True)
-                    we_turned_it_on = True
                 except Exception as e:
+                    # the command may still have reached the printer (a timeout
+                    # raises after the wire) — the finally's light-off must run
                     print(f"[Printer {self.name}] Could not turn the light on for the picture: {type(e).__name__}")
             jpeg = await self._camera_picture(force=True)
             if not jpeg:
@@ -699,7 +684,7 @@ class PrinterConnection:
         except Exception as e:
             print(f"[Printer {self.name}] Print picture skipped: {type(e).__name__}")
         finally:
-            if we_turned_it_on:
+            if we_tried_the_light:
                 try:
                     await self.set_light(False)
                 except Exception as e:
@@ -711,45 +696,24 @@ class PrinterConnection:
             if not is_enabled("service_log"):
                 return
             for t in service.take_due(self.id):
-                self._emit("service_due", f"{self.name} — Service due: {t['name']}",
-                           f"{t['since']:g} {t['unit']} since last time (every {t['interval']} {t['unit']}).")
+                state.publish("service_due", printer_id=self.id, printer=self.to_dict(),
+                              data={"task": t["name"], "since": t["since"],
+                                    "unit": t["unit"], "interval": t["interval"]})
         except Exception as e:
             print(f"[Printer {self.name}] Service reminder skipped: {type(e).__name__}")
 
-    async def _emit_async(self, event, title, body, priority, extra) -> None:
-        image = None
-        if notifylib.wants_image(event):
-            image = await self._camera_picture()
-        notifylib.notify(notifylib.Notification(event, self.id, title, body, image, priority,
-                                                self.name, extra or {}))
-
-    def _reason_text(self, reason: dict) -> str:
-        parts = []
-        if reason.get("message"):
-            parts.append(reason["message"])
-        if reason.get("code") not in (None, ""):
-            parts.append(f"(code {reason['code']})")
-        if reason.get("action"):
-            parts.append(reason["action"])
-        return " ".join(parts)
-
     def _notify_reason(self, reason: dict) -> None:
-        """A new pause/error reason was just recorded: tell the user, with the
-        cause. Pauses started from Spooler itself aren't news."""
+        """A new pause/error reason was just recorded: publish it, with the
+        cause as facts. Pauses started from Spooler itself aren't news."""
         kind, cat = reason["kind"], reason.get("category")
         if kind == "pause" and reason.get("initiated_by") == "spooler":
             return
-        text = self._reason_text(reason)
-        extra = {"category": cat, "code": reason.get("code"), "initiated_by": reason.get("initiated_by")}
         if cat == "filament_runout" and kind in ("pause", "error"):
-            self._emit("filament_runout", f"{self.name} — Filament ran out", text or "Load filament and resume.",
-                       priority="high", extra=extra)
+            state.publish("filament_runout", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "high"})
         elif kind == "error":
-            self._emit("print_error", f"{self.name} — Print error", text or "The printer reported an error.",
-                       priority="urgent", extra=extra)
+            state.publish("print_error", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "urgent"})
         elif kind == "pause":
-            self._emit("print_paused", f"{self.name} — Print paused", text or "The print was paused.",
-                       priority="high", extra=extra)
+            state.publish("print_paused", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "high"})
 
     def _track_connection_for_notifications(self) -> None:
         """Delayed 'printer offline' and 'printer back online' notices."""
@@ -760,7 +724,7 @@ class PrinterConnection:
                 self._offline_task = None
             if getattr(self, "_offline_notified", False):
                 self._offline_notified = False
-                self._emit("printer_online", f"{self.name} — Printer online", "The printer is connected again.")
+                state.publish("printer_online", printer_id=self.id, printer=self.to_dict())
         elif getattr(self, "_offline_task", None) is None and not getattr(self, "_offline_notified", False):
             try:
                 self._offline_task = asyncio.get_running_loop().create_task(self._offline_after_delay())
@@ -780,8 +744,7 @@ class PrinterConnection:
         self._offline_task = None
         if not self.connected:
             self._offline_notified = True
-            self._emit("printer_offline", f"{self.name} — Printer offline",
-                       f"No contact with the printer for {minutes:g} minutes.", priority="high")
+            state.publish("printer_offline", printer_id=self.id, printer=self.to_dict(), data={"minutes": minutes, "priority": "high"})
 
     def _check_notifications(self) -> None:
         if not is_enabled("notifications"):
@@ -810,16 +773,14 @@ class PrinterConnection:
         if _print_ended and wanted("finished"):
             fname = pi.get("Filename", "")
             if status == 8:
-                self._emit("print_cancelled", f"{self.name} — Print cancelled",
-                           f"{fname} was cancelled." if fname else "Your print was cancelled.")
+                state.publish("print_cancelled", printer_id=self.id, printer=self.to_dict(), data={"filename": fname})
             else:
-                self._emit("print_complete", f"{self.name} — Print complete",
-                           f"{fname} is done." if fname else "Your print is complete.", extra={"filename": fname})
+                state.publish("print_complete", printer_id=self.id, printer=self.to_dict(), data={"filename": fname})
 
         if is_idle and wanted("nozzle_idle"):
             thr = s.get("nozzle_idle", {}).get("threshold", 50)
             if nozzle > thr and not ns["nozzle_idle_fired"]:
-                self._emit("nozzle_hot_idle", f"{self.name} — Nozzle hot", f"Nozzle is {round(nozzle)}°C while idle.")
+                state.publish("nozzle_hot_idle", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle})
                 ns["nozzle_idle_fired"] = True
             elif nozzle <= thr - 5:          # a few degrees of margin so a reading hovering at the limit can't repeat it
                 ns["nozzle_idle_fired"] = False
@@ -838,14 +799,14 @@ class PrinterConnection:
             if layer >= target and not ns["layer_fired"]:
                 # Spooler started in the middle of a print that is already past the layer: too late to announce it.
                 if ns["layer_seen"] is not None or layer <= target:
-                    self._emit("layer_reached", f"{self.name} — Layer {target} reached", f"Currently on layer {layer}.")
+                    state.publish("layer_reached", printer_id=self.id, printer=self.to_dict(), data={"layer": layer, "target": target})
                 ns["layer_fired"] = True
             ns["layer_seen"] = layer
 
         if is_printing and wanted("nozzle_printing"):
             thr = s.get("nozzle_printing", {}).get("threshold", 260)
             if nozzle > thr and not ns["nozzle_hot_fired"]:
-                self._emit("nozzle_overheat", f"{self.name} — Nozzle overheat", f"Nozzle is {round(nozzle)}°C during print.", priority="high")
+                state.publish("nozzle_overheat", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle, "priority": "high"})
                 ns["nozzle_hot_fired"] = True
             elif nozzle <= thr:
                 ns["nozzle_hot_fired"] = False
@@ -881,8 +842,8 @@ class PrinterConnection:
             print(f"[Printer {self.name}] Firmware {version}.{verdict}")
             return
         print(f"[Printer {self.name}] Firmware changed: {previous} -> {version}.{verdict}")
-        self._emit("firmware_changed", f"{self.name} — Firmware changed",
-                   f"{previous} → {version}.{verdict}", extra={"from": previous, "to": version, "tested": tested})
+        state.publish("firmware_changed", printer_id=self.id, printer=self.to_dict(),
+                      data={"from": previous, "to": version, "tested": tested})
 
     def _mark_seen(self) -> None:
         """Record that the printer itself just said something (a message
@@ -986,9 +947,8 @@ class PrinterConnection:
             "action":   hint.get("action") or "",
             "since":    time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
-        text = self._reason_text(self.standalone_fault)
-        self._emit("printer_fault", f"{self.name} — Printer fault", text or "The printer reported a fault.",
-                   priority="high", extra={"category": self.standalone_fault["category"], "code": code})
+        state.publish("printer_fault", printer_id=self.id, printer=self.to_dict(),
+                      data={"reason": self.standalone_fault, "priority": "high"})
 
     async def _check_print_transition(self) -> None:
         pi = self._decoded_printinfo()
@@ -1025,8 +985,8 @@ class PrinterConnection:
             if cur_status == 9 and pi.get("Filename") == saved.filename:
                 saved.observe(pi.get("TotalExtrusion", 0) or 0)
             await self._flush_orphaned_accounting(saved)
-            self._queue_print_ended(cur_status)
-            asyncio.create_task(self._auto_light(False))      # the print is over; the light it turned on may still be on
+            await self._queue_print_ended(cur_status)
+            asyncio.create_task(self._auto_light(False))      # light-off is machine sequencing (end choreography), not a channel call
         elif first_status and now_active:
             # First thing seen after (re)start is a print in progress: carry on
             # where we left off instead of treating it as a new print.
@@ -1060,18 +1020,12 @@ class PrinterConnection:
             # transition, so adapters whose counters reset there would otherwise
             # debit the previous print's figure to this one.
             self._reset_per_print_extrusion()
-            self._emit("print_started", f"{self.name} — Print started",
-                       pi.get("Filename") or "A print has started.")
-            asyncio.create_task(self._auto_light(True))
+            state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
+                          data={"filename": pi.get("Filename") or ""})
             self._acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                          started_at=self._print_start_time)
             self._save_accounting(force=True)
             asyncio.create_task(self._capture_start_spool(self._acct))
-            asyncio.create_task(dataset.capture_before_print(self, pi))
-            try:
-                job_queue.print_started(self.id)
-            except Exception as e:
-                print(f"[Printer {self.name}] Could not update the print queue: {type(e).__name__}: {e}")
         elif self._acct is not None and now_active:
             self._observe_extrusion()
 
@@ -1080,11 +1034,13 @@ class PrinterConnection:
             filename    = pi.get("Filename", "")
             print_time  = pi.get("PrintTime", 0) or 0
             completed   = cur_status == 9
-            self._queue_print_ended(cur_status)
+            await self._queue_print_ended(cur_status)
             # The print may have ended while still paused (rare — most
             # protocols resume before stopping — but cheap to guard against
-            # leaving a pause segment with no "until").
-            if self.state_reason is not None and self.state_reason["kind"] == "pause":
+            # leaving a pause segment with no "until"). The reason by now may
+            # be the stop reason (cancel-while-paused replaces it), so the
+            # condition is an OPEN SEGMENT, not the reason's kind.
+            if any(p["until"] is None for p in self._current_print_pauses):
                 self._finish_current_pause()
             reason = self.state_reason  # kept as-is on the live printer; only copied into history
             # The accounting knows the true total even if the printer's counter
