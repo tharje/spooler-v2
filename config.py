@@ -22,6 +22,7 @@ import stat
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from persistence import DATA_DIR, _atomic_write
@@ -281,7 +282,7 @@ def _dispatch(key: str, value) -> None:
                 print(f"[Config] on_change callback for {key!r} failed: {e}")
 
 
-def on_change(prefix: str, callback) -> None:
+def on_change(prefix: str, callback) -> Callable[[], None]:
     """Register callback(key, value) invoked whenever a field whose key
     starts with `prefix` changes via set() or clear() -- e.g. prefix
     "spoolman." for anything Spoolman-related. Lets a service with a
