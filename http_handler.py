@@ -200,9 +200,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
     def _session_cookie(self, token: str, clear: bool = False) -> str:
         is_secure = SECURE_COOKIES or getattr(self.server, "_is_https", False)
         if clear:
-            value = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+            value = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
         else:
-            value = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"
+            # SameSite=Lax (not Strict) so an installed PWA keeps its session:
+            # Strict withholds the cookie on the PWA's cold-start navigation
+            # (icon tap), so "/" 302s to /login even though the session is still
+            # valid. Lax still blocks CSRF on cross-site POST/fetch. Max-Age
+            # matches the server-side SESSION_TTL so the cookie also survives the
+            # OS killing the app in the background.
+            value = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={auth.SESSION_TTL}"
         if is_secure:
             value += "; Secure"
         return value
