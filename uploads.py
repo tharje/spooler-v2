@@ -16,6 +16,9 @@ from persistence import DATA_DIR
 
 UPLOAD_DIR = DATA_DIR / "uploads"
 CHUNK = 256 * 1024
+# The Centauri Carbon resets the connection on a single multipart POST of a few MB
+# (8.5 MB, 29.11.2026); 1 MB pieces go through.
+CC1_UPLOAD_CHUNK = 1024 * 1024
 MAX_NAME_LEN = 100
 ALLOWED_EXTENSIONS = {".gcode", ".gco", ".bgcode"}
 STALE_AFTER_S = 24 * 3600
@@ -115,9 +118,11 @@ def on_file_uploaded(printer_id: str, local_path: Path, filename: str) -> None:
 
 def post_multipart_file(host: str, port: int, path: str, fields: dict, file_field: str,
                         filename: str, local_path: Path, headers: dict | None = None,
-                        timeout: float = 60.0) -> tuple[int, bytes]:
-    """POST multipart/form-data, streaming the file from disk. `fields` are
-    sent before the file part. Returns (status, response body)."""
+                        timeout: float = 60.0, offset: int = 0,
+                        length: int | None = None) -> tuple[int, bytes]:
+    """POST multipart/form-data, streaming the file (or `length` bytes of it
+    from `offset`) from disk. `fields` are sent before the file part.
+    Returns (status, response body)."""
     boundary = uuid.uuid4().hex
     head = b""
     for k, v in fields.items():
@@ -126,7 +131,7 @@ def post_multipart_file(host: str, port: int, path: str, fields: dict, file_fiel
     head += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; "
              f"filename=\"{safe_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
     tail = f"\r\n--{boundary}--\r\n".encode()
-    size = local_path.stat().st_size
+    size = local_path.stat().st_size - offset if length is None else length
     hdrs = {
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Content-Length": str(len(head) + size + len(tail)),
@@ -140,13 +145,49 @@ def post_multipart_file(host: str, port: int, path: str, fields: dict, file_fiel
         conn.endheaders()
         conn.send(head)
         with open(local_path, "rb") as f:
-            for chunk in iter(lambda: f.read(CHUNK), b""):
+            f.seek(offset)
+            left = size
+            while left > 0:
+                chunk = f.read(min(CHUNK, left))
+                if not chunk:
+                    break
                 conn.send(chunk)
+                left -= len(chunk)
         conn.send(tail)
         resp = conn.getresponse()
         return resp.status, resp.read()
     finally:
         conn.close()
+
+
+def post_multipart_chunked(host: str, port: int, path: str, local_path: Path, remote_name: str,
+                           chunk_size: int = CC1_UPLOAD_CHUNK, timeout: float = 60.0) -> None:
+    """Upload to a Centauri Carbon (SDCP v3) the way it takes big files: one
+    multipart POST per <= 1 MB piece, each with the whole file's S-File-MD5,
+    TotalSize and a shared Uuid, and the piece's Offset. A file of a few MB
+    sent as one piece makes the printer reset the connection. Each reply is
+    JSON like {"code": "000000", "success": true}; raises UploadError if a
+    piece is refused."""
+    import json
+    size = local_path.stat().st_size
+    if size <= 0:
+        raise UploadError("Empty upload.")
+    md5 = file_md5(local_path)
+    upload_id = uuid.uuid4().hex
+    for offset in range(0, size, chunk_size):
+        length = min(chunk_size, size - offset)
+        fields = {"S-File-MD5": md5, "Check": 1, "Offset": offset, "Uuid": upload_id, "TotalSize": size}
+        status, body = post_multipart_file(host, port, path, fields, "File", remote_name, local_path,
+                                           timeout=timeout, offset=offset, length=length)
+        text = body.decode("utf-8", errors="replace")[:300]
+        if status != 200:
+            raise UploadError(f"Printer rejected the upload (HTTP {status}): {text}")
+        try:
+            reply = json.loads(body)
+        except ValueError:
+            reply = None
+        if isinstance(reply, dict) and reply.get("success") is False:
+            raise UploadError(f"Printer rejected the upload at {offset} of {size} bytes: {text}")
 
 
 def put_file(host: str, port: int, path: str, local_path: Path, headers: dict | None = None,
