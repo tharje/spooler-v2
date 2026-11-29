@@ -418,7 +418,15 @@ async def _camera_tick(client, wanted) -> None:
                 _camera_frame_out.discard(pid)
                 print(f"[Bridge camera] {pid}: frame cleared (stream over)")
             _camera_last_sent.pop(pid, None)
+            _event_frame_last.pop(pid, None)
+            _event_frame_pending.discard(pid)
             continue
+        # A storm coalesced during the event-frame cooldown: one trailing
+        # frame for the settled state once the window is over.
+        if pid in _event_frame_pending \
+                and now - _event_frame_last.get(pid, 0.0) >= _EVENT_FRAME_COOLDOWN_S:
+            _event_frame_pending.discard(pid)
+            _schedule_frame_now(pid, d)
         if d.get("state") not in ("printing", "paused"):
             continue            # between prints the camera rests
         interval = _print_camera_interval()
@@ -688,6 +696,12 @@ class _Sent:
 
 _published: dict = {}       # printer_id -> _Sent (what the topic holds right now)
 _camera_last_sent: dict = {}  # printer_id -> monotonic ts of the last snapshot round (print-cadence gate)
+_EVENT_FRAME_COOLDOWN_S = 5.0   # one event frame per printer per this window: the first
+                                # transition frames immediately, the rest coalesce, and one
+                                # trailing frame (the tick, after the window) captures the
+                                # settled state — ≤2 grabs per storm, however long it runs
+_event_frame_last: dict = {}    # printer_id -> monotonic ts of the last event frame's schedule
+_event_frame_pending: set = set()   # printer_ids whose suppressed transitions want the trailing frame
 _camera_gate_logged: dict = {}  # printer_id -> last logged (connected, camera_url) gate state
 _camera_frame_out: set = set()   # printer_ids with a retained frame on the broker — the off-clear must empty these
 _discovered: dict = {}      # printer_id -> discovery topics announced (what the off-clear must empty)
@@ -730,12 +744,12 @@ async def on_status(payload: dict) -> None:
     fresh = bridge_state(d)
     sent = _published.setdefault(pid, _Sent())
     # First sight after (re)connect — also the window where a status_update
-    # races the announce (sent.json still None): publish the state and grab
-    # the first frame, then let the later updates compare against it.
+    # races the announce (sent.json still None): publish the state so later
+    # updates have a baseline. The first frame itself comes from the announce
+    # (it frames every connected printer), so no extra grab is scheduled here.
     if sent.json is None:
         try:
             await _publish_state(pid, fresh)
-            _schedule_frame_now(pid, d)
         except (aiomqtt.MqttError, TimeoutError) as e:
             print(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
         return
@@ -767,9 +781,18 @@ _frame_tasks: set = set()   # strong refs: a GC'd task is a silently dropped fra
 
 def _schedule_frame_now(pid: str, d: dict) -> None:
     """Fire-and-forget the grab: on_status runs in the bus dispatcher, and an
-    executor grab (~5 s worst case) must not delay the other subscribers."""
+    executor grab (~5 s worst case) must not delay the other subscribers.
+    The event-frame cooldown keeps a status storm from hammering the camera
+    and the broker: the first transition grabs, the rest of the window mark
+    "frame wanted" and one trailing grab settles it."""
     if _client is None or not d.get("connected") or not d.get("camera_url"):
         return
+    now = time.monotonic()
+    last = _event_frame_last.get(pid)
+    if last is not None and now - last < _EVENT_FRAME_COOLDOWN_S:
+        _event_frame_pending.add(pid)
+        return
+    _event_frame_last[pid] = now
     t = asyncio.create_task(_push_frame_now(pid, d))
     _frame_tasks.add(t)
     t.add_done_callback(_frame_tasks.discard)
@@ -877,6 +900,8 @@ async def _clear_records():
         return
     _discovered.clear()
     _camera_last_sent.clear()
+    _event_frame_last.clear()
+    _event_frame_pending.clear()
     _camera_gate_logged.clear()
     _camera_frame_out.clear()
     _published.clear()

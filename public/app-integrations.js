@@ -152,7 +152,7 @@ async function loadIntegrations() {
 
 const _INTEGRATION_GROUPS = [
   { title: "MQTT", prefix: "mqtt.", testKey: null,
-    help: "Publishes your printers to your own MQTT broker (mqtt:// for plain connections, mqtts:// for TLS — for example mqtts://mosquitto:8883) — status, temperatures, progress, filament and the snapshot camera, readable by any MQTT consumer. The camera takes a picture on every status change, refreshes at a configurable cadence while a print is running, and rests between prints. Home Assistant discovery is optional (toggle below); notifications can also ride this connection (Notifications → MQTT)." },
+    help: "Publishes your printers to your own MQTT broker (mqtt:// for plain connections, mqtts:// for TLS — for example mqtts://mosquitto:8883) — status, temperatures, progress, filament and the snapshot camera, readable by any MQTT consumer. The camera takes a picture on every status change (rapid bursts coalesce into one picture), refreshes at a configurable cadence while a print is running, and rests between prints. Home Assistant discovery is optional (toggle below); notifications can also ride this connection (Notifications → MQTT)." },
   { title: "Spoolman", prefix: "spoolman.", testKey: "spoolman" },
   { title: "Slicer",   prefix: "slicer.",   testKey: null },
   { title: "Spaghetti detection (Obico)", prefix: "spaghetti.", testKey: "spaghetti",

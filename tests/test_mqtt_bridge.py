@@ -31,6 +31,8 @@ async def broker(monkeypatch):
     monkeypatch.setattr(mqtt_bridge, "_discovered", {})
     monkeypatch.setattr(mqtt_bridge, "_camera_last_sent", {})
     monkeypatch.setattr(mqtt_bridge, "_camera_gate_logged", {})
+    monkeypatch.setattr(mqtt_bridge, "_event_frame_last", {})
+    monkeypatch.setattr(mqtt_bridge, "_event_frame_pending", set())
     mqtt_bridge._camera_frame_out.clear()   # the real object: a setattr would mask type bugs
     monkeypatch.setattr(mqtt_bridge, "_announced_online", False)
     monkeypatch.setattr(mqtt_bridge, "_ledger_broker", None)
@@ -367,14 +369,16 @@ async def test_state_transition_pushes_a_fresh_camera_frame(broker, monkeypatch)
     # finish): the frame must arrive with the transition, not one cadence behind.
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 60.0)      # cadence silent
+    monkeypatch.setattr(mb, "_EVENT_FRAME_COOLDOWN_S", 0.2)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     pr = _register_printer(monkeypatch)
     pr.connected = True
     pr.camera_url = "http://192.0.2.5:8080/mjpeg"
     await mqtt_bridge.sync_lifecycle()
     await broker.wait_for_publish("spooler/p1/state")
-    # The first tick's frame — wait for it to arrive, however slow the runner.
+    # The first frame — wait for it to arrive, however slow the runner.
     await asyncio.wait_for(_first_camera_frame(broker), 10.0)
+    await asyncio.sleep(0.3)                    # the announce frame's window closes
     n = len(broker.payloads("spooler/p1/camera/frame"))
     assert n >= 1
 
@@ -395,6 +399,7 @@ async def test_state_transition_with_discovery_republish_still_frames(broker, mo
     # return used to skip the frame entirely.
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 60.0)
+    monkeypatch.setattr(mb, "_EVENT_FRAME_COOLDOWN_S", 0.2)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     monkeypatch.setattr(mb, "_sync_discovery", lambda pid, d: _true())
     pr = _register_printer(monkeypatch)
@@ -402,7 +407,8 @@ async def test_state_transition_with_discovery_republish_still_frames(broker, mo
     pr.camera_url = "http://192.0.2.5:8080/mjpeg"
     await mqtt_bridge.sync_lifecycle()
     await broker.wait_for_publish("spooler/p1/state")
-    await asyncio.wait_for(_first_camera_frame(broker), 10.0)   # the first tick's frame
+    await asyncio.wait_for(_first_camera_frame(broker), 10.0)   # the announce frame
+    await asyncio.sleep(0.3)                    # its window closes
     n = len(broker.payloads("spooler/p1/camera/frame"))
 
     pr.status["PrintInfo"]["Status"] = 2                   # idle → printing
@@ -491,6 +497,36 @@ def test_camera_interval_config_is_clamped_to_sane_bounds():
     config_set("mqtt.camera_interval", 30)
     assert mqtt_bridge._print_camera_interval() == 30.0
     config.clear("mqtt.camera_interval")
+
+
+async def test_event_storm_coalesces_into_leading_and_trailing_frames(broker, monkeypatch):
+    # CC2 status flicker is real (ten events in a row once). Every transition
+    # must NOT grab: the first one frames immediately, the rest of the window
+    # coalesces, and one trailing frame captures the settled state — at most
+    # two grabs per storm, however long it runs.
+    import mqtt_bridge as mb
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.2)
+    monkeypatch.setattr(mb, "_EVENT_FRAME_COOLDOWN_S", 1.0)
+    grabs = []
+    monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: grabs.append(url) or b"jpeg")
+    pr = _register_printer(monkeypatch)
+    pr.connected = True
+    pr.camera_url = "http://192.0.2.5:8080/mjpeg"
+    await mqtt_bridge.sync_lifecycle()
+    await asyncio.wait_for(_first_camera_frame(broker), 10.0)   # the announce frame
+    await asyncio.sleep(1.5)                                    # its cooldown passes
+
+    for status in (26, 0, 26, 0):                               # idle↔preparing storm
+        pr.status["PrintInfo"]["Status"] = status
+        state.publish("status_update", printer_id="p1", printer=pr.to_dict())
+    await asyncio.sleep(0.3)                                    # still inside the window
+    n = len(grabs)
+    assert n == 2, "announce + the storm's first transition; the rest coalesce"
+
+    await asyncio.sleep(2.0)                                    # cooldown + a tick
+    assert len(grabs) == n + 1, "one trailing frame for the settled state"
+    await asyncio.sleep(1.0)
+    assert len(grabs) == n + 1, "then silence — no per-event grabbing"
 
 
 # ── Canvas: canonical to_dict["canvas"] projected + discovered ──────────────
