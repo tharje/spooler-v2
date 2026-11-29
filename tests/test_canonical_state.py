@@ -127,7 +127,7 @@ def test_offline_temps_read_zero_like_the_card():
     assert d["chamber_temp"] == 0 and d["chamber_target"] == 0
 
 
-# ── Canvas promotion (docs/adr-mqtt-bridge.md): to_dict["canvas"] ────────────
+# ── Canvas promotion: to_dict["canvas"] ──────────────────────────────────────
 # The raw blob both adapters pass through as status["canvas_info"] (CC1
 # CMD_CANVAS, CC2 method 2005) is mapped once, here, to canonical keys.
 # Verified live 2026-11-24 (CC2_INTEGRATION.md §4b): exactly nine per-tray

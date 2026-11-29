@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """mqtt-smoke.py — the real-broker contracts the in-process fake broker
-structurally cannot verify (docs/adr-mqtt-bridge.md §Patterns).
+structurally cannot verify: what a REAL broker does with retained
+publishes, and that no stale homeassistant/ topics survive a flip.
 
 Offline by default. Run against a REAL broker (~15 s):
 
-    SPOOLER_MQTT_SMOKE_URL=mqtt://mosquitto.casa.barth:1883 python scripts/mqtt-smoke.py
+    SPOOLER_MQTT_SMOKE_URL=mqtt://mosquitto.example.net:1883 python scripts/mqtt-smoke.py
 
 What it pins, against production code (mqtt_bridge, not a re-implementation):
   1. retention: an empty retained publish clears a topic on the real broker

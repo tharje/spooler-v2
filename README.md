@@ -67,6 +67,7 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 - **Authentication** – password-protected login; first-time setup via the web UI, no terminal needed
 - **Users and roles** – several logins, each with a role (Admin, Operator, Viewer or one you make) that decides what they may do and which printers they see, and a **Me** page per user with their own prints, milestones and devices
 - **Spoolman integration** – filament spool inventory with auto-deduction after each print
+- **MQTT integration** (optional, off by default) – publishes your printers to your own MQTT broker for home automation: status, temperatures, progress, filament and camera snapshots, with optional Home Assistant auto-discovery, and notifications as an MQTT topic. Plain `mqtt://` (port 1883) and TLS `mqtts://` (port 8883) are both supported; for mqtts the broker's certificate is verified with the system CAs or a CA bundle file you configure. The camera takes a picture on every status change and refreshes at a configurable cadence while a print runs; between prints it rests
 - **Filament catalogue import** – import a brand's filament types (Elegoo and others) from SpoolmanDB
 - **Feature switches** – turn camera, notifications, backups, Spoolman, upload, statistics and more on or off under Settings → Features
 - **PWA** – installable as a home screen app on Android and iOS

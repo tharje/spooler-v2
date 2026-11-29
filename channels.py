@@ -37,11 +37,11 @@ _bridge_hook_removers: list = []     # this channel's listeners, taken back on r
 
 def _wire_mqtt_bridge() -> None:
     """The MQTT bridge is a channel like the others: it subscribes instead of
-    being called from the printer core (ADR-0001 + ADR-0002). Its lifecycle
-    is the bridge's own single owner (docs/adr-mqtt-bridge.md "Lifecycle v2"):
-    startup and every feature-flag or broker-URL change just poke it via
-    sync_lifecycle(); the owner re-evaluates desired state and starts, moves
-    or stops-and-clears by itself. Off means off."""
+    being called from the printer core, and its connection lifecycle is its
+    own single owner's decision — startup and every feature-flag or
+    broker-URL change just poke it via sync_lifecycle(); the owner
+    re-evaluates desired state and starts, moves or stops-and-clears by
+    itself. Off means off."""
     async def status(payload: dict) -> None:
         await mqtt_bridge.on_status(payload)
 
