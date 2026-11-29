@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+import gcode
 import persistence
 import printers.base as base_mod
 from printaccount import PrintAccounting
@@ -725,3 +726,75 @@ async def test_retry_loop_logs_once_while_the_printer_stays_off(monkeypatch, cap
     monkeypatch.setattr(base_mod.asyncio, "sleep", instant)
     await p.start()
     assert capsys.readouterr().out.count("Retrying in 5 s") == 1
+
+
+# ── printers without an extrusion counter: the slicer's estimate ─────────────
+# The CC1's firmware stopped sending PrintInfo.TotalExtrusion (last real figure
+# 2026-10-16): every print was booked as 0 g and no spool was ever debited.
+
+def _seen_file(tmp_path, name, body):
+    f = tmp_path / name
+    f.write_text(body)
+    gcode.meta_for_file(f, name)
+
+
+@pytest.mark.asyncio
+async def test_no_extrusion_counter_books_the_slicers_estimate(printer, tmp_path):
+    _seen_file(tmp_path, "box.gcode", "G28\n; filament used [mm] = 64000.5\n; filament used [g] = 191.56\n")
+    _set_status(printer, 2, Filename="box.gcode", CurrentLayer=1, TotalLayer=200)
+    await printer._check_print_transition()
+    _set_status(printer, 9, Filename="box.gcode", PrintTime=15455, CurrentLayer=200, TotalLayer=200)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["filament_mm"] == 64000.5
+    assert entry["filament_g"] == persistence.filament_mm_to_grams(64000.5, 1.24)
+    assert entry["filament_estimated"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_print_without_a_counter_books_its_share_of_the_layers(printer, tmp_path):
+    _seen_file(tmp_path, "box.gcode", "; filament used [mm] = 10000\n")
+    _set_status(printer, 2, Filename="box.gcode", CurrentLayer=1, TotalLayer=200)
+    await printer._check_print_transition()
+    _set_status(printer, 2, Filename="box.gcode", CurrentLayer=50, TotalLayer=200)
+    await printer._check_print_transition()
+    _set_status(printer, 8, Filename="box.gcode", PrintTime=900, CurrentLayer=0, TotalLayer=0)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["filament_mm"] == 2500.0 and entry["filament_estimated"] is True
+
+
+@pytest.mark.asyncio
+async def test_only_grams_in_the_file_still_gives_an_estimate(printer, tmp_path):
+    _seen_file(tmp_path, "g.gcode", "; total filament used [g] = 12.4\n; filament_density = 1.24\n")
+    _set_status(printer, 2, Filename="g.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, Filename="g.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    assert persistence.load_history()[0]["filament_g"] == pytest.approx(12.4, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_a_file_spooler_never_saw_stays_at_zero(printer):
+    _set_status(printer, 2, Filename="from-slicer.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, Filename="from-slicer.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["filament_g"] == 0.0 and "filament_estimated" not in entry
+
+
+@pytest.mark.asyncio
+async def test_a_reported_counter_always_wins_over_the_estimate(printer, tmp_path):
+    _seen_file(tmp_path, "a.gcode", "; filament used [mm] = 99999\n")
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["filament_mm"] == 1000.0 and "filament_estimated" not in entry

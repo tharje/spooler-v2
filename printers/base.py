@@ -9,6 +9,7 @@ Subclasses (CC1Connection, CC2Connection, …) must implement:
 import asyncio
 import time
 
+import gcode
 import state
 from features import is_enabled
 from persistence import (
@@ -568,6 +569,22 @@ class PrinterConnection:
         adapter reset it here; the default is nothing, because protocols whose
         filament figure comes straight from the printer's status have no
         per-print state to leak."""
+
+    def _estimated_file_mm(self, filename: str, completed: bool) -> float:
+        """The slicer's filament estimate for `filename` in mm (0 if Spooler never
+        saw the file), scaled to the layers printed when the print didn't finish."""
+        meta = gcode.cached_meta(filename)
+        mm = meta.get("filament_used_mm") or 0
+        if not mm and meta.get("filament_used_g"):
+            density = meta.get("filament_density") or FILAMENT_DENSITY
+            mm = meta["filament_used_g"] / filament_mm_to_grams(1000, density) * 1000
+        if not mm:
+            return 0.0
+        if completed:
+            return float(mm)
+        if self._max_total_layer > 0:
+            return float(mm) * min(1.0, self._max_current_layer / self._max_total_layer)
+        return 0.0
 
     def _save_accounting(self, force: bool = False) -> None:
         a = self._acct
@@ -1183,6 +1200,17 @@ class PrinterConnection:
             if completed or not self.estimated_filament:
                 acct.observe(filament_mm)
             filament_mm = acct.total_mm()
+            # A printer that reports no extrusion counter at all (the CC1 since
+            # its autumn-2026 firmware: PrintInfo has no TotalExtrusion) would
+            # book every print as 0 g and never debit a spool. Use the slicer's
+            # estimate for the file instead, when Spooler has seen the file.
+            estimated = False
+            if filament_mm <= 0 and filename and "TotalExtrusion" not in pi:
+                est_mm = self._estimated_file_mm(filename, completed)
+                if est_mm > 0:
+                    acct.observe(est_mm)
+                    filament_mm = acct.total_mm()
+                    estimated = True
             # Heating and feeding by hand (loading filament, clearing a clog) looks like a
             # short "print" with some filament, but no file and no print time: not a print.
             if filament_mm > 0 and not filename and not print_time:
@@ -1215,6 +1243,8 @@ class PrinterConnection:
                     "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))
                                       if self._print_start_time else None),
                 }
+                if estimated:
+                    entry["filament_estimated"] = True
                 if self._max_total_layer > 0:
                     entry["total_layers"]  = self._max_total_layer
                     entry["current_layer"] = max(self._max_current_layer, self._max_total_layer if completed else 0)
