@@ -12,10 +12,10 @@ def _handler():
     return h
 
 
-def test_login_cookie_is_persistent():
+def test_login_cookie_is_persistent_and_lax():
     cookie = _handler()._session_cookie("sometoken")
     assert f"Max-Age={auth.SESSION_TTL}" in cookie
-    assert "SameSite=Strict" in cookie and "HttpOnly" in cookie
+    assert "SameSite=Lax" in cookie and "HttpOnly" in cookie
 
 
 def test_logout_cookie_still_clears_immediately():
