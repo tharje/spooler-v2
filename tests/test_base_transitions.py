@@ -568,6 +568,18 @@ async def test_a_full_disk_does_not_break_print_accounting(printer, monkeypatch,
 
 # ── the remaining machinery guards ───────────────────────────────────────────
 
+def test_malformed_canvas_blobs_are_skipped_in_to_dict(printer):
+    """Canvas data comes from the printer raw: a malformed blob must be
+    skipped entry by entry, never break the whole projection."""
+    printer.status = {"canvas_info": {"canvas_list": [
+        "not-a-dict",                                   # skipped whole
+        {"tray_list": ["also-not-a-dict",               # skipped
+                       {"tray_id": 0, "status": 1}]},   # kept
+    ]}}
+    d = printer.to_dict()
+    assert d["canvas"]["trays"] and d["canvas"]["trays"][0]["id"] == 0
+
+
 async def test_start_retries_when_the_first_connect_fails(printer, monkeypatch, capsys):
     import printers.base as base
     attempts = []
@@ -674,18 +686,6 @@ def test_an_unparsable_pause_timestamp_leaves_the_duration_empty(printer):
     printer._finish_current_pause()
     seg = printer._current_print_pauses[0]
     assert seg["until"] is not None and seg["duration_s"] is None
-def test_malformed_canvas_blobs_are_skipped_in_to_dict(printer):
-    """Canvas data comes from the printer raw: a malformed blob must be
-    skipped entry by entry, never break the whole projection."""
-    printer.status = {"canvas_info": {"canvas_list": [
-        "not-a-dict",                                   # skipped whole
-        {"tray_list": ["also-not-a-dict",               # skipped
-                       {"tray_id": 0, "status": 1}]},   # kept
-    ]}}
-    d = printer.to_dict()
-    assert d["canvas"]["trays"] and d["canvas"]["trays"][0]["id"] == 0
-
-
 
 
 # ── outage logging: a powered-down printer logs once, then a heartbeat ──────
