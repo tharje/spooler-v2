@@ -26,7 +26,17 @@ from printers.base import PrinterConnection
 async def broker(monkeypatch):
     b = fake_mqtt.FakeBroker()
     await b.start()
+    _reset_bridge_state(monkeypatch)
     config_set("mqtt.url", f"mqtt://127.0.0.1:{b.port}")
+    yield b
+    await _stop_bridge(b)
+
+
+def _reset_bridge_state(monkeypatch):
+    # Reset the bridge's per-test state BEFORE pointing it at the broker:
+    # the URL's on_change hook pokes the owner (channels are wired in
+    # conftest), so the owner may start here — it must not see another
+    # test's ledger.
     monkeypatch.setattr(mqtt_bridge, "_published", {})
     monkeypatch.setattr(mqtt_bridge, "_discovered", {})
     monkeypatch.setattr(mqtt_bridge, "_camera_last_sent", {})
@@ -38,7 +48,9 @@ async def broker(monkeypatch):
     monkeypatch.setattr(mqtt_bridge, "_ledger_broker", None)
     monkeypatch.setattr(mqtt_bridge, "_client", None)
     monkeypatch.setattr(mqtt_bridge, "_off_clear_failed", False)
-    yield b
+
+
+async def _stop_bridge(b):
     config_set("mqtt.url", "")                  # off means off, also for the owner
     await mqtt_bridge.sync_lifecycle()
     t = mqtt_bridge._owner_task
@@ -46,6 +58,23 @@ async def broker(monkeypatch):
         t.cancel()
         await asyncio.gather(t, return_exceptions=True)
     await b.stop()
+
+
+@pytest.fixture
+async def tls_broker(monkeypatch, tls_cert):
+    # TLS from birth: the only listener that ever exists speaks TLS, so the
+    # URL poke at fixture time already connects over TLS — no plain port to
+    # race a mid-test rebind against (that race was the flake).
+    import ssl
+    b = fake_mqtt.FakeBroker()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tls_cert, tls_cert)
+    await b.start(ssl_ctx=ctx)
+    _reset_bridge_state(monkeypatch)
+    config_set("mqtt.url", f"mqtts://127.0.0.1:{b.port}")
+    config_set("mqtt.tls_ca", str(tls_cert))
+    yield b
+    await _stop_bridge(b)
 
 
 # ── mqtts:// — TLS with the system CAs, or a configured CA bundle ────────────
@@ -84,14 +113,15 @@ def tls_cert(tmp_path_factory):
     return path
 
 
-async def test_mqtts_url_connects_over_tls(broker, monkeypatch, tls_cert):
-    await broker.start_tls(tls_cert, tls_cert)      # self-signed: the file is its own CA bundle
-    config_set("mqtt.url", f"mqtts://127.0.0.1:{broker.port}")
-    config_set("mqtt.tls_ca", str(tls_cert))
+async def test_mqtts_url_connects_over_tls(tls_broker, monkeypatch):
+    # The fixture's first poke already rides TLS: the listener speaks TLS
+    # from the first packet, so there is no plain port and no rebind race
+    # (the flake — a plain connect in flight while the test rebound the port
+    # — is structurally gone).
     _register_printer(monkeypatch)
     await mqtt_bridge.sync_lifecycle()
     # the full session rides the TLS connection: discovery config goes out
-    await broker.wait_for_publish("homeassistant/sensor/p1/nozzle_temp/config")
+    await tls_broker.wait_for_publish("homeassistant/sensor/p1/nozzle_temp/config")
 
 
 async def test_config_accepts_mqtts_url():

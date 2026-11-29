@@ -11,7 +11,6 @@ against mqtt_bridge internals.
 """
 
 import asyncio
-import ssl
 from dataclasses import dataclass
 
 
@@ -71,21 +70,11 @@ class FakeBroker:
         self._clean_disconnect = True
         self._will: RecordedConnect | None = None
 
-    async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
-        self.port = self._server.sockets[0].getsockname()[1]
-
-    async def start_tls(self, certfile, keyfile) -> None:
-        """Re-listen with TLS: the same handler runs over an ssl-wrapped
-        socket, so the client's real handshake (paho/aiomqtt, ca_certs) is
-        exercised against a server certificate, not faked. Call before any
-        client connects."""
-        assert self._server is not None and not self._writers
-        self._server.close()
-        await self._server.wait_closed()
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(certfile, keyfile)
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0, ssl=ctx)
+    async def start(self, *, ssl_ctx=None) -> None:
+        """Listen on 127.0.0.1. With ssl_ctx the listener speaks TLS from the
+        first packet — there is never a plain port to race against."""
+        self._server = await asyncio.start_server(
+            self._handle, "127.0.0.1", 0, ssl=ssl_ctx)
         self.port = self._server.sockets[0].getsockname()[1]
 
     async def stop(self) -> None:
