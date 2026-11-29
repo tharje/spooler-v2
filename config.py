@@ -98,6 +98,14 @@ FIELDS: dict = {
         key="mqtt.url", label="MQTT broker address", type="url",
         env="MQTT_URL", default="", schemes=("mqtt", "mqtts"),
     ),
+    "mqtt.username": Field(
+        key="mqtt.username", label="MQTT username (optional)", type="text", default="",
+        env="MQTT_USERNAME",
+    ),
+    "mqtt.password": Field(
+        key="mqtt.password", label="MQTT password (optional)", type="secret", default="",
+        env="MQTT_PASSWORD",
+    ),
     "mqtt.tls_ca": Field(
         key="mqtt.tls_ca", label="TLS CA bundle file (optional, mqtts:// only)",
         type="path", env="MQTT_TLS_CA", default="",
@@ -110,14 +118,6 @@ FIELDS: dict = {
         key="mqtt.camera_interval",
         label="Camera snapshot cadence while printing (seconds)",
         type="int", env="MQTT_CAMERA_INTERVAL", default=10,
-    ),
-    "mqtt.username": Field(
-        key="mqtt.username", label="MQTT username (optional)", type="text", default="",
-        env="MQTT_USERNAME",
-    ),
-    "mqtt.password": Field(
-        key="mqtt.password", label="MQTT password (optional)", type="secret", default="",
-        env="MQTT_PASSWORD",
     ),
     "spaghetti.url": Field(
         key="spaghetti.url", label="Detector address (Obico ML API)", type="url", default="",

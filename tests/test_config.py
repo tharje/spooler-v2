@@ -128,6 +128,17 @@ def test_mqtt_url_rejects_non_mqtt_scheme():
         config_set("mqtt.url", "http://192.168.1.60:1883")
 
 
+def test_mqtt_fields_render_in_a_sensible_group_order():
+    # The UI renders the group in describe_all's order: the connection
+    # cluster (address, credentials, TLS) reads top to bottom, then the
+    # behavior toggles.
+    keys = [f["key"] for f in config.describe_all() if f["key"].startswith("mqtt.")]
+    assert keys == [
+        "mqtt.url", "mqtt.username", "mqtt.password", "mqtt.tls_ca",
+        "mqtt.home_assistant", "mqtt.camera_interval",
+    ]
+
+
 def test_mqtt_credentials_env_fallback(monkeypatch):
     monkeypatch.setenv("MQTT_USERNAME", "homeassistant")
     monkeypatch.setenv("MQTT_PASSWORD", "secret")
