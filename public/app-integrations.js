@@ -360,7 +360,7 @@ const _FEATURE_GROUPS = [
   { title: "Notifications", keys: ["notifications"] },
   { title: "Integrations",  keys: ["mqtt_integration"] },
   { title: "Data",          keys: ["backup", "statistics", "service_log"] },
-  { title: "Printing",      keys: ["job_queue", "advanced_control"] },
+  { title: "Printing",      keys: ["job_queue", "print_requests", "advanced_control"] },
   { title: "Services",      keys: ["spoolman", "update_check"] },
 ];
 
