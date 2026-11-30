@@ -1,5 +1,19 @@
 [
   {
+    "version": "2.4.0",
+    "date": "2026-11-30",
+    "changes": [
+      "Print requests (optional, off by default): family members ask for a print — title, link, colour, material, quantity, model files or pictures — and follow it from New to Done. Whoever runs the printers handles the requests on a board and sends them straight to the print queue. New Family role (#83)",
+      "MQTT integration (optional, off by default): Spooler publishes each printer's status, temperatures, progress, filament and camera snapshots, and its notifications, to your own MQTT broker, with optional Home Assistant discovery. Plain mqtt:// and TLS mqtts://. The camera rests between prints and refreshes at a cadence you set while printing (#79, #84, thanks foobarth)",
+      "Notifications: the cooled-down notices fire once, at the temperature you set, and the nozzle has its own setting next to the bed's. After a print ends, the hot-idle reminder stays quiet for 15 minutes (#79, thanks foobarth)",
+      "Filament: a printer that reports no extrusion (the Centauri Carbon on newer firmware) is booked with the slicer's estimate from the file, scaled to the layers printed if the print stopped early. The history marks it as an estimate (#85)",
+      "Centauri Carbon: big g-code files are sent to the printer in 1 MB pieces. An 8.5 MB file used to fail with \"Connection reset\" (#82)",
+      "Login: an installed app (PWA) stays signed in after it has been closed (#80, thanks zazab)",
+      "Spoolman: an optional address for the Open Spoolman button, for setups where Spoolman is only reachable inside a cluster (#77, thanks foobarth)",
+      "For developers: printers publish events on an internal bus that notifications, webhooks, the queue and the MQTT integration subscribe to, checked by mypy in CI; webhook payloads keep schema v1 (#78). A test pins every settings field type to a working control (#86), the CC2 docs have the captures for filament slot assignment (#76), and a fork's Docker workflow publishes to its own image namespace. All thanks to foobarth"
+    ]
+  },
+  {
     "version": "2.3.9",
     "date": "2026-11-26",
     "changes": [
