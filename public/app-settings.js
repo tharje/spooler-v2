@@ -713,12 +713,25 @@ function _channelFieldsHtml(ch) {
   if (!ch.prefix) return "";
   return integrations.fields.filter(f => f.key.startsWith(ch.prefix)).map(f => {
     const secret = f.type === "secret";
+    if (f.type === "bool") {
+      return `<div class="integration-field">
+        <div style="display:flex;align-items:center;gap:10px;justify-content:space-between">
+          <span>${escHtml(f.label)}</span>
+          <label class="toggle-switch">
+            <input type="checkbox" data-ch-key="${escAttr(f.key)}"
+                   ${f.value ? "checked" : ""} ${f.locked ? "disabled" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>`;
+    }
+    const inputType = secret ? "password" : f.type === "int" ? "number" : "text";
     const placeholder = secret ? (f.set ? "•••• (leave blank to keep)" : "Not set") : "";
     const remove = (secret && f.set && !f.locked)
       ? `<button type="button" class="btn btn-secondary btn-sm" data-ch-clear="${escAttr(f.key)}">Remove</button>` : "";
     return `<div class="integration-field">
       <label>${escHtml(f.label)}
-        <input type="${secret ? "password" : "text"}" data-ch-key="${escAttr(f.key)}"
+        <input type="${inputType}" data-ch-key="${escAttr(f.key)}"
                value="${secret ? "" : escAttr(f.value ?? "")}" placeholder="${escAttr(placeholder)}"
                ${f.locked ? "disabled" : ""} autocomplete="off" />
       </label>${remove ? `<div class="integration-field-meta">${remove}</div>` : ""}
@@ -791,10 +804,12 @@ async function _reloadChannels(keepOpen) {
 }
 
 // Save the typed-in fields of one channel (blank secrets mean "unchanged").
+// Checkboxes carry the bool: their .value is always "on", so reading it
+// would silently flip every bool setting to false.
 async function _saveChannelFields(chKey) {
   const values = {};
   document.querySelectorAll(`#notif-channels details[data-channel="${chKey}"] [data-ch-key]`).forEach(i => {
-    values[i.dataset.chKey] = i.value;
+    values[i.dataset.chKey] = i.type === "checkbox" ? i.checked : i.value;
   });
   if (!Object.keys(values).length) return true;
   const r = await fetch("/api/integrations", { method: "PATCH", headers: { "Content-Type": "application/json" },
