@@ -1,5 +1,5 @@
 // Pages: the side menu switches what the main area shows (Printers, Stats,
-// Spools, Service, Queue, Settings) instead of sliding panels over it. Small
+// Spools, Service, Queue, Requests, Settings) instead of sliding panels over it. Small
 // dialogs (add spool, add printer, file browser ...) still open on top.
 
 "use strict";
@@ -10,6 +10,7 @@ const _PAGES = {
   spools:   { btn: "btn-spools",       open: () => openSpools(),   close: () => closeSpools() },
   service:  { btn: "btn-service",      open: () => openService(),  close: () => closeService() },
   queue:    { btn: "btn-queue",        open: () => openQueue(),    close: () => closeQueue() },
+  requests: { btn: "btn-requests",     open: () => openRequests(), close: () => closeRequests() },
   me:       { btn: "signed-in-as",     open: () => openMe(),       close: () => closeMe() },
   settings: { btn: "btn-app-settings", open: () => _openSettings(),
               close: () => document.getElementById("modal-app-settings")?.classList.remove("open") },

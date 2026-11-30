@@ -66,6 +66,12 @@ FEATURES: dict = {
         description="Queue up g-code files with requirements (printer type/material); a free, matching printer "
                     "picks up a job, but it is never uploaded or started without you confirming the plate is clear.",
     ),
+    "print_requests": Feature(
+        key="print_requests", name="Print requests", default=False, requires_auth=True,
+        description="Let people ask for prints with a link or a model file (give them the Family role). "
+                    "Requests land on a board where you approve or decline them and link them to the print queue; "
+                    "the person who asked can follow their request until it's printed.",
+    ),
     "report_problem": Feature(
         key="report_problem", name="Report problem", default=True,
         description="Footer button that builds a redacted diagnostics report and opens a prefilled GitHub issue.",

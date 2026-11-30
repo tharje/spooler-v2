@@ -42,12 +42,14 @@ EVENT_SETTING = {
     "spool_low":       "spool_low",
     "service_due":     "service",
     "spaghetti":       "spaghetti",
+    "request_new":     "requests",
 }
 # Events that may carry a camera picture (when their setting asks for one).
 IMAGE_EVENTS = {"print_started", "print_complete", "print_cancelled", "print_paused",
                 "print_error", "printer_fault", "filament_runout", "layer_reached", "spaghetti"}
 # Never suppressed by the spam guard: each one is a distinct, important moment.
-ALWAYS_SEND = {"print_complete", "print_cancelled", "print_error", "printer_fault", "spaghetti", "test"}
+ALWAYS_SEND = {"print_complete", "print_cancelled", "print_error", "printer_fault", "spaghetti", "test",
+               "request_new"}
 MIN_INTERVAL_S = 10 * 60
 
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="notify")
@@ -185,6 +187,11 @@ class Notification:
     # One id per event (not per channel), so a receiver can spot the same event twice.
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     timestamp: str = field(default_factory=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    # Only users with this permission get it on their own devices/channels
+    # (e.g. new print requests go to those who manage them). "" = anyone.
+    audience: str = ""
+    # Only this user's devices get it (notify_user). "" = everyone who wants it.
+    only_user: str = ""
 
 
 def event_settings(event: str) -> dict:
@@ -257,6 +264,8 @@ def _user_channels(n: Notification) -> list:
     for user in user_channels.users_with_channels():
         if not users.has_permission(user, user_channels.PERMISSION):
             continue
+        if n.audience and not users.has_permission(user, n.audience):
+            continue
         if not push._may_receive(user, key, n.printer_id, shared):
             continue
         out += [(f"{user}/{name}", name, get) for name, get in user_channels.active(user)]
@@ -278,6 +287,25 @@ def notify(n: Notification) -> bool:
         return False
     names = [c[0] if isinstance(c, tuple) else c for c in channels]
     print(f"[Notify] {n.event} ({n.printer_name or n.printer_id}) -> {', '.join(names)}")
+    _executor.submit(_deliver, n, channels)
+    return True
+
+
+def notify_user(user: str, n: Notification) -> bool:
+    """Send `n` to one user only: their own devices and own channels, whatever
+    the shared event settings say (they asked for it, e.g. on a print request).
+    Still nothing when notifications are switched off altogether."""
+    import user_channels
+    import users
+    if not is_enabled("notifications") or not user:
+        return False
+    n.only_user = user
+    channels: list = ["webpush"] if "webpush" in notifiers.active_channels() else []
+    if users.has_permission(user, user_channels.PERMISSION):
+        channels += [(f"{user}/{name}", name, get) for name, get in user_channels.active(user)]
+    if not channels:
+        return False
+    print(f"[Notify] {n.event} -> {user}")
     _executor.submit(_deliver, n, channels)
     return True
 
