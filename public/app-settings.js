@@ -279,6 +279,8 @@ const _EXTRA_NOTIF_EVENTS = [
   { key: "firmware", group: "status",        label: "Firmware changed", desc: "When a printer reports a different firmware version than before (and whether it is tested with Spooler)" },
   { key: "spaghetti", group: "problems",       label: "Possible print failure", desc: "When the spaghetti detector thinks a print is failing (set up under Services and data)", image: true },
   { key: "service", group: "status",         label: "Service due",      desc: "When a service reminder in the logbook has come due (set under Service)" },
+  { key: "requests", group: "status",        label: "New print request", desc: "When someone asks for a print (only sent to those who handle requests)",
+    perm: "requests.manage" },
   { key: "offline", group: "problems",         label: "Printer offline",  desc: "When a printer has been unreachable for a while, and when it comes back",
     param: { name: "minutes", label: "Minutes offline before notifying", def: 5, min: 1, max: 1440 } },
 ];
@@ -300,10 +302,14 @@ function _notifEventRowHtml(ev, s) {
   `;
 }
 
+// Some events only ever reach users with a permission (new print requests).
+const _notifEventAllowed = ev => !ev.perm || (window.SPOOLER_PERMS || []).includes(ev.perm);
+
 function _renderExtraNotifEvents(s) {
   for (const group of new Set(_EXTRA_NOTIF_EVENTS.map(ev => ev.group))) {
     const host = document.getElementById(`notif-extra-${group}`);
-    if (host) host.innerHTML = _EXTRA_NOTIF_EVENTS.filter(ev => ev.group === group).map(ev => _notifEventRowHtml(ev, s)).join("");
+    if (host) host.innerHTML = _EXTRA_NOTIF_EVENTS.filter(ev => ev.group === group && _notifEventAllowed(ev))
+      .map(ev => _notifEventRowHtml(ev, s)).join("");
   }
 }
 
@@ -320,7 +326,7 @@ document.getElementById("settings-notifications")?.addEventListener("change", _u
 
 function _collectExtraNotifEvents() {
   const out = {};
-  for (const ev of _EXTRA_NOTIF_EVENTS) {
+  for (const ev of _EXTRA_NOTIF_EVENTS.filter(_notifEventAllowed)) {
     const o = { enabled: document.getElementById(`notif-ev-${ev.key}-on`)?.checked ?? false };
     if (ev.image) o.image = document.getElementById(`notif-ev-${ev.key}-image`)?.checked ?? false;
     if (ev.param) o[ev.param.name] = parseFloat(document.getElementById(`notif-ev-${ev.key}-${ev.param.name}`)?.value) || ev.param.def;
@@ -435,7 +441,7 @@ async function _loadMyChannels() {
 const _canManageNotif = () => (window.SPOOLER_PERMS || []).includes("settings.manage");
 
 // Setting key behind each switch on the page.
-const _notifEventKeys = () => ["finished", "layer", "nozzle_idle", "nozzle_printing", "spool_low",
+const _notifEventKeys = () => ["finished", "layer", "nozzle_idle", "nozzle_cooled", "nozzle_printing", "bed_cooled", "spool_low",
                                ..._EXTRA_NOTIF_EVENTS.map(ev => ev.key)];
 
 async function _populateNotifForm() {
@@ -463,8 +469,12 @@ async function _populateNotifForm() {
   set("notif-layer-image",               s.layer?.image             ?? false);
   set("notif-nozzle-idle-on",            s.nozzle_idle?.enabled     ?? false);
   set("notif-nozzle-idle-threshold",     s.nozzle_idle?.threshold   ?? 50);
+  set("notif-nozzle-cooled-on",          s.nozzle_cooled?.enabled   ?? false);
+  set("notif-nozzle-cooled-threshold",   s.nozzle_cooled?.threshold ?? 50);
   set("notif-nozzle-printing-on",        s.nozzle_printing?.enabled ?? false);
   set("notif-nozzle-printing-threshold", s.nozzle_printing?.threshold ?? 260);
+  set("notif-bed-cooled-on",             s.bed_cooled?.enabled      ?? false);
+  set("notif-bed-cooled-threshold",      s.bed_cooled?.threshold    ?? 40);
   set("notif-spool-low-on",              s.spool_low?.enabled       ?? false);
   set("notif-spool-low-threshold",       s.spool_low?.threshold     ?? 100);
   set("notif-finished-image",            s.finished?.image          ?? false);
@@ -481,11 +491,13 @@ function _syncNotifParams() {
   };
   show("notif-layer-param",           "notif-layer-on");
   show("notif-nozzle-idle-param",     "notif-nozzle-idle-on");
+  show("notif-nozzle-cooled-param",   "notif-nozzle-cooled-on");
   show("notif-nozzle-printing-param", "notif-nozzle-printing-on");
+  show("notif-bed-cooled-param",      "notif-bed-cooled-on");
   show("notif-spool-low-param",       "notif-spool-low-on");
 }
 
-["notif-layer-on","notif-nozzle-idle-on","notif-nozzle-printing-on","notif-spool-low-on"].forEach(id =>
+["notif-layer-on","notif-nozzle-idle-on","notif-nozzle-cooled-on","notif-nozzle-printing-on","notif-bed-cooled-on","notif-spool-low-on"].forEach(id =>
   document.getElementById(id)?.addEventListener("change", _syncNotifParams));
 
 document.getElementById("btn-settings-goto-notifications")?.addEventListener("click", () => {
@@ -613,7 +625,9 @@ document.getElementById("btn-notif-save")?.addEventListener("click", async () =>
     finished:        { enabled: gb("notif-finished-on"), image: gb("notif-finished-image") },
     layer:           { enabled: gb("notif-layer-on"),           layer:     gv("notif-layer-number"), image: gb("notif-layer-image") },
     nozzle_idle:     { enabled: gb("notif-nozzle-idle-on"),     threshold: gv("notif-nozzle-idle-threshold") },
+    nozzle_cooled:   { enabled: gb("notif-nozzle-cooled-on"),   threshold: gv("notif-nozzle-cooled-threshold") },
     nozzle_printing: { enabled: gb("notif-nozzle-printing-on"), threshold: gv("notif-nozzle-printing-threshold") },
+    bed_cooled:      { enabled: gb("notif-bed-cooled-on"),      threshold: gv("notif-bed-cooled-threshold") },
     spool_low:       { enabled: gb("notif-spool-low-on"),       threshold: gv("notif-spool-low-threshold") },
     ..._collectExtraNotifEvents(),
   };
@@ -691,18 +705,33 @@ const _NOTIF_CHANNELS = [
     help: "Channel settings → Services and data → Webhooks → copy the webhook address." },
   { key: "webhook",  feature: "notify_webhook",  title: "Webhook",  prefix: "webhook.",
     help: "Spooler sends each notification as JSON (POST) to this address." },
+  { key: "mqtt",     feature: "notify_mqtt",     title: "MQTT",     prefix: "mqtt.",
+    help: "Publishes each notification as JSON to a topic on your MQTT broker (spooler/notification), with the picture on spooler/notification/image. Uses the broker set under Integrations → MQTT; automations on your broker (Home Assistant among them) can act on it." },
 ];
 
 function _channelFieldsHtml(ch) {
   if (!ch.prefix) return "";
   return integrations.fields.filter(f => f.key.startsWith(ch.prefix)).map(f => {
     const secret = f.type === "secret";
+    if (f.type === "bool") {
+      return `<div class="integration-field">
+        <div style="display:flex;align-items:center;gap:10px;justify-content:space-between">
+          <span>${escHtml(f.label)}</span>
+          <label class="toggle-switch">
+            <input type="checkbox" data-ch-key="${escAttr(f.key)}"
+                   ${f.value ? "checked" : ""} ${f.locked ? "disabled" : ""} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>`;
+    }
+    const inputType = secret ? "password" : f.type === "int" ? "number" : "text";
     const placeholder = secret ? (f.set ? "•••• (leave blank to keep)" : "Not set") : "";
     const remove = (secret && f.set && !f.locked)
       ? `<button type="button" class="btn btn-secondary btn-sm" data-ch-clear="${escAttr(f.key)}">Remove</button>` : "";
     return `<div class="integration-field">
       <label>${escHtml(f.label)}
-        <input type="${secret ? "password" : "text"}" data-ch-key="${escAttr(f.key)}"
+        <input type="${inputType}" data-ch-key="${escAttr(f.key)}"
                value="${secret ? "" : escAttr(f.value ?? "")}" placeholder="${escAttr(placeholder)}"
                ${f.locked ? "disabled" : ""} autocomplete="off" />
       </label>${remove ? `<div class="integration-field-meta">${remove}</div>` : ""}
@@ -775,10 +804,12 @@ async function _reloadChannels(keepOpen) {
 }
 
 // Save the typed-in fields of one channel (blank secrets mean "unchanged").
+// Checkboxes carry the bool: their .value is always "on", so reading it
+// would silently flip every bool setting to false.
 async function _saveChannelFields(chKey) {
   const values = {};
   document.querySelectorAll(`#notif-channels details[data-channel="${chKey}"] [data-ch-key]`).forEach(i => {
-    values[i.dataset.chKey] = i.value;
+    values[i.dataset.chKey] = i.type === "checkbox" ? i.checked : i.value;
   });
   if (!Object.keys(values).length) return true;
   const r = await fetch("/api/integrations", { method: "PATCH", headers: { "Content-Type": "application/json" },

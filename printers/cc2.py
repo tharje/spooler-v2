@@ -170,6 +170,8 @@ class CC2Connection(PrinterConnection):
         self._pending_meta_fut:  asyncio.Future | None = None
         self._expected_filament_g    = 0.0  # from method 1046 at print start
         self._expected_print_time_s  = 0    # from method 1046 at print start
+        self._expected_total_layer   = 0    # from method 1046 at print start: the
+                                            # 6000 partials carry current_layer only
         self._last_active_filament_mm = 0.0 # snapshot for cancelled prints
         self._meta_fetch_filename    = ""   # avoid duplicate 1046 fetches
 
@@ -180,7 +182,7 @@ class CC2Connection(PrinterConnection):
             await self._broadcast_state()
             return
         try:
-            print(f"[Printer {self.name}] Connecting via MQTT to {self.ip}:1883 …")
+            self._plog(f"Connecting via MQTT to {self.ip}:1883 …")
             ts_hex  = format(int(time.time() * 1000), "x")[-5:]
             rnd_hex = format(secrets.randbelow(4096), "x")
             self._mqtt_client_id  = f"0cli{ts_hex}{rnd_hex}"[:10]
@@ -229,7 +231,7 @@ class CC2Connection(PrinterConnection):
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            print(f"[Printer {self.name}] MQTT failed: {e}")
+            self._plog(f"MQTT failed: {e}")
         finally:
             self._mqtt_client     = None
             self._mqtt_registered = False
@@ -243,7 +245,7 @@ class CC2Connection(PrinterConnection):
         if isinstance(cmd, int) and cmd > 1000:
             method = cmd  # already a CC2 method code
         else:
-            method = _CC2_METHODS.get(cmd)
+            method = _CC2_METHODS.get(cmd, 0)
             if not method:
                 return False
         if not self._mqtt_registered and method != 1003:
@@ -251,7 +253,7 @@ class CC2Connection(PrinterConnection):
                 print(f"[Printer {self.name}] CC2 not registered yet, dropping method {method}")
             return False
         topic   = f"elegoo/{self._mqtt_serial}/{self._mqtt_client_id}/api_request"
-        payload = {"id": uuid.uuid4().int & 0xFFFF, "method": method}
+        payload: dict[str, object] = {"id": uuid.uuid4().int & 0xFFFF, "method": method}
         if cmd == CMD_LIGHT and data:
             light_on = data.get("LightStatus", {}).get("SecondLight", False)
             payload["params"] = {"brightness": 255 if light_on else 0, "power": 1 if light_on else 0}
@@ -421,6 +423,9 @@ class CC2Connection(PrinterConnection):
                 pt = inner.get("print_time")
                 if pt is not None and int(pt or 0) > 0:
                     self._expected_print_time_s = int(pt)
+                ly = inner.get("layer")
+                if ly is not None and int(ly or 0) > 0:
+                    self._expected_total_layer = int(ly)
                 if self._expected_filament_g or self._expected_print_time_s:
                     print(f"[Printer {self.name}] File metadata: "
                           f"{self._expected_filament_g}g / {self._expected_print_time_s}s")
@@ -534,7 +539,7 @@ class CC2Connection(PrinterConnection):
         await self.send_cmd(1045, {"storage_media": "local", "file_name": filename, "filename": filename})
         await self.send_cmd(1046, {"storage_media": "local", "filename": filename})
         try:
-            results = await asyncio.wait_for(
+            results: tuple[object, ...] | list[object] = await asyncio.wait_for(
                 asyncio.gather(self._pending_thumb_fut, self._pending_meta_fut,
                                return_exceptions=True),
                 timeout=10,
@@ -668,7 +673,9 @@ class CC2Connection(PrinterConnection):
             if not isinstance(e, dict):
                 return []
             t, cid, tid = e.get("t"), e.get("canvas_id", 0), e.get("tray_id")
-            if not all(isinstance(v, int) and not isinstance(v, bool) for v in (t, cid, tid)):
+            if not (isinstance(t, int) and not isinstance(t, bool)
+                    and isinstance(cid, int) and not isinstance(cid, bool)
+                    and isinstance(tid, int) and not isinstance(tid, bool)):
                 return []
             if t < 0 or t in seen or (cid, tid) not in known:
                 return []
@@ -775,7 +782,7 @@ class CC2Connection(PrinterConnection):
         self._current_filename = filename
         opts = print_opts or {}
         leveling = bool(opts.get("leveling"))
-        config = {
+        config: dict[str, object] = {
             "delay_video":   bool(opts.get("timelapse")),
             # The firmware only reads bedlevel_force for files without their
             # own BED_MESH_CALIBRATE; for sliced files with one, printer_check
@@ -1037,7 +1044,10 @@ class CC2Connection(PrinterConnection):
                 # Verified 2026-10-22 against a real CC2 (Tharje): the printer
                 # does push current_layer/total_layer in print_status.
                 "CurrentLayer":   ps.get("current_layer", 0),
-                "TotalLayer":     ps.get("total_layer", 0),
+                # The 6000 partials don't carry total_layer (only the full
+                # 1002 frame does) — the 1046 file metadata's sliced layer
+                # count fills the gap (§4b).
+                "TotalLayer":     ps.get("total_layer", 0) or self._expected_total_layer,
                 "CurrentTicks":   progress,
                 "TotalTicks":     100,
                 "PrintTime":      print_duration,

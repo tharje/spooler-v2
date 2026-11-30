@@ -13,6 +13,7 @@ import notifiers
 import notify
 import push
 import snapshot
+import state
 from notify import Notification
 from printers.base import PrinterConnection
 
@@ -155,6 +156,7 @@ def test_webhook_payload(sent):
 
 @pytest.mark.parametrize("channel,keys", [
     ("ntfy", {}), ("telegram", {"telegram.token": "x"}), ("discord", {}), ("webhook", {}),
+    ("mqtt", {"mqtt.url": "mqtt://192.168.1.60:1883"}),
 ])
 def test_missing_settings_give_readable_error(sent, channel, keys):
     for k, v in keys.items():
@@ -162,6 +164,33 @@ def test_missing_settings_give_readable_error(sent, channel, keys):
     with pytest.raises(notifiers.NotifierError):
         notifiers.send(channel, Notification("x", "p", "T"))
     assert not sent
+
+
+# ── MQTT channel: rides the MQTT integration's broker connection ────────────
+
+def test_mqtt_channel_registered_and_configured_by_the_broker_url():
+    feat, keys, _ = notifiers.CHANNELS["mqtt"]
+    assert feat == "notify_mqtt" and keys == ("mqtt.url",)
+    assert not notifiers.is_configured("mqtt")
+    config.set("mqtt.url", "mqtt://192.168.1.60:1883")
+    assert notifiers.is_configured("mqtt")
+
+
+def test_mqtt_channel_is_not_a_user_channel():
+    """One broker is shared: a per-user MQTT channel would fan the same
+    notification out repeatedly to the same topic."""
+    assert "mqtt" not in notifiers.USER_CHANNELS
+
+
+def test_notify_mqtt_requires_the_mqtt_integration():
+    config.set("mqtt.url", "mqtt://192.168.1.60:1883")
+    assert features.is_enabled("notify_mqtt") is True
+    features.set_enabled("mqtt_integration", False)     # cascades notify_mqtt off
+    assert features.is_enabled("notify_mqtt") is False
+    features.set_enabled("mqtt_integration", True)
+    assert features.is_enabled("notify_mqtt") is False  # dependents are not auto-reenabled
+    features.set_enabled("notify_mqtt", True)
+    assert features.is_enabled("notify_mqtt") is True
 
 
 def test_bad_urls_rejected(sent):
@@ -286,7 +315,7 @@ def test_pause_from_printer_notifies_with_cause(printer):
     n = printer.captured[0]
     assert n.event == "print_paused" and n.title == "Bench — Print paused"
     assert "Hotend isn't heating" in n.body and "(code 103)" in n.body and "Check it." in n.body
-    assert n.extra["code"] == 103
+    assert n.extra["reason"]["code"] == 103
 
 
 def test_pause_started_from_spooler_is_silent(printer):
@@ -314,11 +343,11 @@ def test_error_without_known_cause_still_says_something(printer):
 @pytest.mark.asyncio
 async def test_emit_takes_camera_picture_when_asked(printer, monkeypatch):
     printer.camera_url = "http://cam/"
+    monkeypatch.setattr(state, "printers", {"pid1": printer})
     monkeypatch.setattr(notify, "wants_image", lambda event: True)
     import printers.base as base
     monkeypatch.setattr(base, "grab_jpeg", lambda url: b"\xff\xd8x\xff\xd9")
-    printer._emit("print_complete", "T", "B")
-    await asyncio.sleep(0.05)
+    await state.publish_now("print_complete", printer_id=printer.id, printer=printer.to_dict())
     assert printer.captured and printer.captured[0].image == b"\xff\xd8x\xff\xd9"
 
 
@@ -341,6 +370,55 @@ async def test_offline_notice_comes_after_delay_and_online_after_return(printer,
     printer._track_connection_for_notifications()
     await real_sleep(0.05)
     assert [n.event for n in printer.captured] == ["printer_offline", "printer_online"]
+
+
+@pytest.mark.asyncio
+async def test_offline_at_startup_arms_the_notice_through_the_connection_loop(printer, monkeypatch):
+    """A printer that is ALREADY offline when Spooler starts sends no status
+    frames, so the offline timer never armed — neither printer_offline nor
+    the later printer_online ever fired. Observed live 2026-11-28: the
+    printer was powered down across a Spooler restart, both notices stayed
+    silent. The connection loop itself must arm the tracker."""
+    import printers.base as base
+    monkeypatch.setattr(notify, "event_settings", lambda event: {"minutes": 5})
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(t):
+        await real_sleep(0)
+
+    monkeypatch.setattr(base.asyncio, "sleep", fast_sleep)
+
+    attempts = 0
+    proceed = asyncio.Event()
+
+    async def connect_seq():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            printer.connected = False
+            await real_sleep(0.06)      # let the armed offline task fire
+        elif attempts == 2:
+            printer.connected = False
+            await proceed.wait()        # hold: the test asserts the offline state first
+        else:
+            printer.connected = True
+
+    printer.connect = connect_seq
+
+    async def runner():
+        try:
+            await printer.start()
+        except asyncio.CancelledError:
+            pass
+
+    task = asyncio.create_task(runner())
+    await real_sleep(0.2)           # two failed attempts: the notice armed and fired
+    assert [n.event for n in printer.captured] == ["printer_offline"]
+    proceed.set()                   # third attempt reconnects
+    await real_sleep(0.1)
+    assert [n.event for n in printer.captured] == ["printer_offline", "printer_online"]
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -408,12 +486,19 @@ def test_notify_hands_off_to_worker_and_filters(hook, monkeypatch):
     assert not notify.notify(Notification("print_started", "p1", "T"))   # event off
 
 
+def _record_events(p):
+    """Record published event names at the bus: the printer publishes now,
+    it no longer calls _emit (the notification channel subscribes to the bus)."""
+    for ev in notify.MESSAGES:
+        state.subscribe(ev, lambda payload, ev=ev, p=p: p.emitted.append(ev))
+
+
 def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers():
     """Real CC2: ten of these arrived. A busy/preparing status between two idle ones must not re-arm it."""
     push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 40}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
     p.emitted = []
-    p._emit = lambda event, *a, **k: p.emitted.append(event)
+    _record_events(p)
 
     def at(status, nozzle):
         p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
@@ -426,12 +511,217 @@ def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers():
     assert p.emitted.count("nozzle_hot_idle") == 2
 
 
+# ── cooled-down events: the mirror of the hot-idle warning ───────────────────
+
+def test_nozzle_cooled_fires_once_on_the_hot_to_cool_transition():
+    """Fires exactly at the threshold the user set (not 5 degrees below) —
+    armed hot while idle, one fire, silent on re-arm. Independent of the
+    hot-idle warning's switch."""
+    push.save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(0, 40)                                   # never hot: nothing
+    assert p.emitted.count("nozzle_cooled") == 0
+    at(0, 120)                                  # hot while idle: armed
+    at(0, 51)                                   # hovering above the threshold
+    at(0, 50)                                   # crossing AT the threshold: fire
+    assert p.emitted.count("nozzle_cooled") == 1
+    assert p.emitted.count("nozzle_hot_idle") == 0   # hot-idle switch is off
+    at(0, 44); at(0, 49)
+    assert p.emitted.count("nozzle_cooled") == 1     # below: no re-arm, no repeat
+    at(0, 120); at(0, 50)                            # re-armed and cooled again
+    assert p.emitted.count("nozzle_cooled") == 2
+
+
+def test_nozzle_cooled_tracks_through_a_print_that_starts_while_hot():
+    """The hot flag survives a print starting while hot (no idle reading in
+    between), so the cooled event still announces the end of the whole hot
+    stretch — but it never fires while the printer is busy mid-print."""
+    push.save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(0, 120)          # idle hot: armed
+    at(3, 210)          # print starts, still hot
+    at(15, 170)         # busy flicker mid-print
+    at(0, 44)           # print over, first idle reading is already cooled
+    assert p.emitted.count("nozzle_cooled") == 1
+
+
+def test_nozzle_cooled_threshold_is_independent_of_the_hot_warning():
+    """Own block, own temperature: the hot warning may re-arm while the cooled
+    event is still waiting for its own, lower threshold."""
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 40},
+                              "nozzle_cooled": {"enabled": True, "threshold": 25}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(0, 60)           # hot above both thresholds: warning fires
+    assert p.emitted.count("nozzle_hot_idle") == 1
+    assert p.emitted.count("nozzle_cooled") == 0
+    at(0, 30)           # below the hot threshold - 5 (re-arm), above the cooled one
+    assert p.emitted.count("nozzle_cooled") == 0
+    at(0, 19)           # below the cooled threshold - 5: fire
+    assert p.emitted.count("nozzle_cooled") == 1
+
+
+def test_bed_cooled_fires_once_when_the_bed_crosses_below_the_threshold():
+    """The bed cools far slower than the nozzle and holds the part: its own
+    threshold block, armed hot (any state), fired exactly at the threshold —
+    once the printer is no longer printing."""
+    push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, bed):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfHotbed": bed}
+        p._check_notifications()
+
+    at(0, 30)           # cold start: nothing
+    assert p.emitted.count("bed_cooled") == 0
+    at(3, 60)           # printing, bed hot: armed
+    at(0, 55)           # done, still hot
+    at(0, 51)           # hovering above the threshold
+    at(0, 50)           # crossing AT the threshold: fire
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 44)
+    assert p.emitted.count("bed_cooled") == 1   # once
+
+
+def test_bed_cooled_does_not_refire_while_hovering_at_the_threshold():
+    """Tonight's live finding: the bed hovered at the threshold and each dip
+    re-fired (10.5 min apart — past the spam guard). After a fire, re-arming
+    needs a meaningfully hot reading (threshold + 5), not 0.5° above it."""
+    push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 30}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, bed):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfHotbed": bed}
+        p._check_notifications()
+
+    at(3, 60)           # printing, bed hot: armed
+    at(0, 30)           # crossing AT the threshold: fire
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 31)           # hovering just above: must not re-arm
+    at(0, 30)           # dipping again: no refire
+    at(0, 30)
+    assert p.emitted.count("bed_cooled") == 1
+    at(0, 36)           # meaningfully hot: a new crossing is allowed
+    at(0, 30)
+    assert p.emitted.count("bed_cooled") == 2
+
+
+def test_nozzle_cooled_does_not_refire_while_hovering_at_the_threshold():
+    push.save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+
+    at(3, 210)          # printing, nozzle hot: armed
+    at(0, 50)           # crossing AT the threshold: fire
+    assert p.emitted.count("nozzle_cooled") == 1
+    at(0, 52); at(0, 50); at(0, 50)
+    assert p.emitted.count("nozzle_cooled") == 1    # hover: no refire
+    at(0, 56)           # meaningfully hot: re-arm
+    at(0, 50)
+    assert p.emitted.count("nozzle_cooled") == 2
+
+
+async def test_hot_idle_warning_stays_silent_right_after_a_print_ends(monkeypatch):
+    """Tonight's live finding: "Nozzle is 224°C while idle" arrived 5 s after
+    print_complete — the nozzle is SUPPOSED to be hot then, and the cooled
+    event tells the rest of the story. The hot-idle warning stays silent for
+    a grace window after a print ends, then warns if it is still hot."""
+    import printers.base as base_mod
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    t = [1000.0]
+    monkeypatch.setattr(base_mod.time, "time", lambda: t[0])
+
+    async def drive(status):
+        p.status = {"PrintInfo": {"Status": status, "Filename": "a.gcode"}, "TempOfNozzle": 224}
+        await p._check_print_transition()
+        p._check_notifications()
+        await asyncio.sleep(0)          # let the bus's dispatch tasks record
+
+    t[0] += 1
+    await drive(3)      # start
+    await drive(9)      # complete: the end is recorded
+    await drive(0)      # idle + hot seconds later: suppressed
+    assert p.emitted.count("nozzle_hot_idle") == 0
+    t[0] += 901         # past the grace window: still hot, warn
+    await drive(0)
+    assert p.emitted.count("nozzle_hot_idle") == 1
+
+
+def test_bed_cooled_does_not_fire_while_still_printing():
+    push.save_notif_settings({"bed_cooled": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, bed):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfHotbed": bed}
+        p._check_notifications()
+
+    at(3, 60)           # printing, bed hot: armed
+    at(3, 44)           # bed falls below threshold - 5 mid-print: not news
+    assert p.emitted.count("bed_cooled") == 0
+    at(0, 44)           # idle again
+    assert p.emitted.count("bed_cooled") == 1
+
+
+def test_the_cooled_events_are_switched_by_their_own_settings():
+    """Both cooled events are their own blocks: enabled switches them, the
+    hot-idle warning's switch has no say, and vice versa."""
+    push.save_notif_settings({"nozzle_idle": {"enabled": True},
+                              "nozzle_cooled": {"enabled": False},
+                              "bed_cooled": {"enabled": False}})
+    assert notify.is_event_on("nozzle_hot_idle")
+    assert not notify.is_event_on("nozzle_cooled")
+    assert not notify.shared_on("nozzle_cooled")
+    assert not notify.shared_on("bed_cooled")
+
+    push.save_notif_settings({"nozzle_idle": {"enabled": False},
+                              "nozzle_cooled": {"enabled": True},
+                              "bed_cooled": {"enabled": True}})
+    assert not notify.is_event_on("nozzle_hot_idle")
+    assert notify.is_event_on("nozzle_cooled")
+    assert notify.shared_on("nozzle_cooled")
+    assert notify.shared_on("bed_cooled")
+
+
 def test_print_complete_is_announced_even_if_the_printer_is_busy_just_before_it_goes_idle():
     """Real CC2: history was saved but no 'complete' notification came; its last status before idle was a busy one."""
     push.save_notif_settings({"finished": {"enabled": True}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
     p.emitted = []
-    p._emit = lambda event, *a, **k: p.emitted.append(event)
+    _record_events(p)
 
     def at(status):
         p.status = {"PrintInfo": {"Status": status, "Filename": "a.gcode"}}
@@ -448,7 +738,7 @@ def _layer_printer():
     push.save_notif_settings({"layer": {"enabled": True, "layer": 3}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
     p.emitted = []
-    p._emit = lambda event, *a, **k: p.emitted.append(event)
+    _record_events(p)
 
     def at(status, layer):
         p.status = {"PrintInfo": {"Status": status, "CurrentLayer": layer}}
@@ -487,7 +777,7 @@ def test_print_complete_and_layer_notices_work_for_the_cc1_printing_status():
     push.save_notif_settings({"finished": {"enabled": True}, "layer": {"enabled": True, "layer": 3}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
     p.emitted = []
-    p._emit = lambda event, *a, **k: p.emitted.append(event)
+    _record_events(p)
 
     def at(status, layer=0):
         p.status = {"PrintInfo": {"Status": status, "Filename": "a.gcode", "CurrentLayer": layer}}
@@ -516,3 +806,272 @@ def test_outgoing_requests_do_not_use_the_default_python_user_agent(monkeypatch)
     notifiers._request("https://example.com/hook", headers={"user-agent": "Mine"})
     assert seen[0].get_header("User-agent") == "Spooler"
     assert seen[1].get_header("User-agent") == "Mine"
+
+
+# ── message registry: every event renders the exact prose that used to be
+# built inline in printers/base.py (verbatim parity — the prose migration
+# must not change behavior). ──────────────────────────────────────────────────
+
+REASON = {"kind": "error", "category": "filament_runout", "code": 42, "message": "Nozzle thermal runaway",
+          "action": "Check the filament sensor", "initiated_by": "printer", "raw": {}, "since": "x"}
+
+RENDER_CASES = [
+    ("print_started", "Bench", {"filename": "benchy.gcode"}, ("Bench — Print started", "benchy.gcode")),
+    ("print_started", "Bench", {}, ("Bench — Print started", "A print has started.")),
+    ("print_complete", "Bench", {"filename": "benchy.gcode"}, ("Bench — Print complete", "benchy.gcode is done.")),
+    ("print_complete", "Bench", {}, ("Bench — Print complete", "Your print is complete.")),
+    ("print_cancelled", "Bench", {"filename": "b.gcode"}, ("Bench — Print cancelled", "b.gcode was cancelled.")),
+    ("print_cancelled", "Bench", {}, ("Bench — Print cancelled", "Your print was cancelled.")),
+    ("print_error", "Bench", {"reason": REASON},
+     ("Bench — Print error", "Nozzle thermal runaway (code 42) Check the filament sensor")),
+    ("print_error", "Bench", {}, ("Bench — Print error", "The printer reported an error.")),
+    ("print_paused", "Bench", {"reason": REASON},
+     ("Bench — Print paused", "Nozzle thermal runaway (code 42) Check the filament sensor")),
+    ("print_paused", "Bench", {}, ("Bench — Print paused", "The print was paused.")),
+    ("filament_runout", "Bench", {"reason": REASON},
+     ("Bench — Filament ran out", "Nozzle thermal runaway (code 42) Check the filament sensor")),
+    ("filament_runout", "Bench", {}, ("Bench — Filament ran out", "Load filament and resume.")),
+    ("printer_fault", "Bench", {"reason": REASON},
+     ("Bench — Printer fault", "Nozzle thermal runaway (code 42) Check the filament sensor")),
+    ("printer_fault", "Bench", {}, ("Bench — Printer fault", "The printer reported a fault.")),
+    ("printer_online", "Bench", {}, ("Bench — Printer online", "The printer is connected again.")),
+    ("printer_offline", "Bench", {"minutes": 7.5},
+     ("Bench — Printer offline", "No contact with the printer for 7.5 minutes.")),
+    ("nozzle_hot_idle", "Bench", {"temp": 60.4}, ("Bench — Nozzle hot", "Nozzle is 60°C while idle.")),
+    ("nozzle_cooled", "Bench", {"temp": 47.2}, ("Bench — Nozzle cooled down", "Nozzle is down to 47°C.")),
+    ("bed_cooled", "Bench", {"temp": 38.6}, ("Bench — Bed cooled down", "Bed is down to 39°C.")),
+    ("nozzle_overheat", "Bench", {"temp": 270.5}, ("Bench — Nozzle overheat", "Nozzle is 270°C during print.")),
+    ("layer_reached", "Bench", {"layer": 12, "target": 10}, ("Bench — Layer 10 reached", "Currently on layer 12.")),
+    ("firmware_changed", "Bench", {"from": "1.0", "to": "1.1", "tested": True},
+     ("Bench — Firmware changed", "1.0 → 1.1.")),
+    ("firmware_changed", "Bench", {"from": "1.0", "to": "1.1", "tested": False},
+     ("Bench — Firmware changed", "1.0 → 1.1. It has not been tested with this version of Spooler.")),
+    ("service_due", "Bench", {"task": "Oil the rods", "since": 10.0, "unit": "h", "interval": 250},
+     ("Bench — Service due: Oil the rods", "10 h since last time (every 250 h).")),
+    ("spaghetti", "Bench", {}, ("Bench — Possible print failure",
+                                "The detector thinks this print may be failing (spaghetti). Check the printer.")),
+]
+
+
+@pytest.mark.parametrize("event,name,data,expected", RENDER_CASES)
+def test_registry_renders_the_exact_previous_prose(event, name, data, expected):
+    assert notify._render(event, name, data) == expected
+
+
+def test_registry_covers_every_event_the_channel_knows():
+    # spool_low is excluded: spoolman emits it directly (channel-side, its
+    # own Notification) — it never rode printer._emit and never will ride
+    # the bus's printer events. request_new likewise: print_requests.py sends
+    # it itself, it isn't a printer event.
+    assert set(notify.MESSAGES) == set(notify.EVENT_SETTING) - {"spool_low", "request_new"}
+
+
+# ── bus subscriber ───────────────────────────────────────────────────────────
+
+@pytest.fixture
+def wired_and_notifying(monkeypatch):
+    """Wire the notify channel; record the Notifications it builds instead
+    of delivering them."""
+    import channels
+    import state
+    monkeypatch.setattr(state, "_subscriptions", {})
+    channels.wire()
+    seen = []
+    monkeypatch.setattr(notify, "notify", lambda n: seen.append(n) or True)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_subscriber_builds_the_notification_from_the_event(wired_and_notifying, monkeypatch):
+    seen = wired_and_notifying
+    monkeypatch.setattr(state, "printers", {"p1": type("P", (), {"name": "Bench"})()})
+    features.set_enabled("notifications", True)
+    _settings(started={"enabled": True})
+
+    await state.publish_now("print_started", printer_id="p1", data={"filename": "benchy.gcode"})
+    assert len(seen) == 1
+    n = seen[0]
+    assert (n.event, n.printer_id, n.title, n.body) == (
+        "print_started", "p1", "Bench — Print started", "benchy.gcode")
+
+
+@pytest.mark.asyncio
+async def test_subscriber_skips_events_switched_off(wired_and_notifying):
+    features.set_enabled("notifications", True)     # event itself stays off
+    await state.publish_now("print_started", printer_id="p1", data={})
+    assert wired_and_notifying == []
+
+
+# ── nozzle overheat: once per print, re-armed by cooling ─────────────────────
+
+def _overheat_printer():
+    push.save_notif_settings({"nozzle_printing": {"enabled": True, "threshold": 260}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status, nozzle):
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+    return p, at
+
+
+def test_nozzle_overheat_fires_once_while_hot_and_rearms_after_cooling():
+    p, at = _overheat_printer()
+    at(3, 270)                       # printing, over the threshold: fires
+    at(3, 280)                       # still hot: no repeat
+    assert p.emitted.count("nozzle_overheat") == 1
+    at(3, 250)                       # cooled below: re-arms
+    at(3, 265)
+    assert p.emitted.count("nozzle_overheat") == 2
+
+
+def test_nozzle_overheat_resets_when_the_printer_stops_printing():
+    p, at = _overheat_printer()
+    at(3, 270)
+    assert p.emitted.count("nozzle_overheat") == 1
+    at(0, 270)                       # idle and still hot: no overheat event…
+    at(3, 270)                       # …but the guard is re-armed for the next print
+    assert p.emitted.count("nozzle_overheat") == 2
+
+
+def test_nozzle_overheat_is_silent_when_the_setting_is_off():
+    push.save_notif_settings({"nozzle_printing": {"enabled": False}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    p.status = {"PrintInfo": {"Status": 3}, "TempOfNozzle": 270}
+    p._check_notifications()
+    p.status = {"PrintInfo": {"Status": 3}, "TempOfNozzle": 280}
+    p._check_notifications()
+    assert p.emitted.count("nozzle_overheat") == 0
+
+
+# ── cancelled: the filename rides along, fires once per print ────────────────
+
+def test_print_cancelled_carries_the_filename_and_fires_once():
+    push.save_notif_settings({"finished": {"enabled": True}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    def at(status):
+        p.status = {"PrintInfo": {"Status": status, "Filename": "benchy.gcode"}}
+        p._check_notifications()
+    at(0)
+    at(3)                            # printing
+    at(8)                            # cancelled
+    assert p.emitted.count("print_cancelled") == 1
+    at(0)
+    at(0)
+    assert p.emitted.count("print_cancelled") == 1, "once per print, not on later idles"
+
+
+# ── service reminders ────────────────────────────────────────────────────────
+
+def test_service_due_publishes_when_a_reminder_comes_due(monkeypatch):
+    import service
+    features.set_enabled("service_log", True)
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    monkeypatch.setattr(service, "take_due",
+                        lambda pid: [{"name": "Oil the rods", "since": 10.0,
+                                      "unit": "h", "interval": 250}])
+    p._announce_service_due()
+    assert p.emitted == ["service_due"]
+
+
+def test_service_due_is_silent_when_service_log_is_off():
+    features.set_enabled("service_log", False)
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    p._announce_service_due()
+    assert p.emitted == []
+
+
+async def test_offline_notice_falls_back_to_five_minutes_on_a_bad_setting(monkeypatch):
+    """The minutes field is free text in settings storage: 'abc' must fall back
+    to the 5-minute default, not crash the offline task."""
+    import printers.base as base
+    push.save_notif_settings({"offline": {"enabled": True, "minutes": "abc"}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+
+    real_sleep = asyncio.sleep
+    delays = []
+
+    async def fast_sleep(t):
+        delays.append(t)
+        await real_sleep(0)
+
+    monkeypatch.setattr(base.asyncio, "sleep", fast_sleep)
+    p.connected = False
+    p._track_connection_for_notifications()
+    await real_sleep(0.05)
+    assert delays == [300.0]
+    assert p.emitted == ["printer_offline"]
+
+
+def test_check_notifications_is_silent_when_the_master_switch_is_off():
+    features.set_enabled("notifications", False)
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.status = {"PrintInfo": {"Status": 0}, "TempOfNozzle": 300}
+    p._check_notifications()          # early return: nothing loads, nothing publishes
+
+
+# ── _deliver: one channel's failure never hides the others ───────────────────
+
+@pytest.fixture
+def broken_channel():
+    import notifiers
+    def broken(n, get=None):
+        raise RuntimeError("channel bug")
+    notifiers.CHANNELS["broken"] = ("notify_test", (), broken)
+    yield "broken"
+    notifiers.CHANNELS.pop("broken", None)
+
+
+def test_a_notifier_error_is_logged_not_raised(capsys):
+    import notifiers
+    import notify
+    try:
+        notifiers.CHANNELS["failing"] = ("notify_test", (),
+                                         lambda n, get=None: (_ for _ in ()).throw(notifiers.NotifierError("The service answered HTTP 503.")))
+        notify._deliver(notify.Notification("test", "p", "T"), ["failing"])   # must not raise
+    finally:
+        notifiers.CHANNELS.pop("failing", None)
+    assert "failed: The service answered HTTP 503." in capsys.readouterr().out
+
+
+def test_a_channel_bug_is_isolated_and_logged(broken_channel, capsys):
+    import notify
+    notify._deliver(notify.Notification("test", "p", "T"), [broken_channel])   # must not raise
+    assert "error: RuntimeError" in capsys.readouterr().out
+
+
+def test_one_failing_channel_does_not_stop_the_next(broken_channel, capsys):
+    import notifiers
+    import notify
+    got = []
+    notifiers.CHANNELS["good"] = ("notify_test", (), lambda n, get=None: got.append(n.id) or b"")
+    try:
+        notify._deliver(notify.Notification("test", "p", "T"), ["broken", "good"])
+    finally:
+        notifiers.CHANNELS.pop("good", None)
+    assert len(got) == 1, "the second channel still received the notification"
+
+
+def test_a_users_own_channel_gets_their_settings_lookup():
+    import notifiers
+    import notify
+    got = []
+    notifiers.CHANNELS["good"] = ("notify_test", (), lambda n, get: got.append(get("ntfy.topic")) or b"")
+    try:
+        notify._deliver(notify.Notification("test", "p", "T"),
+                        [("anna/good", "good", lambda key: "anna-topic" if key == "ntfy.topic" else None)])
+    finally:
+        notifiers.CHANNELS.pop("good", None)
+    assert got == ["anna-topic"], "the user's own settings lookup rides to the sender"

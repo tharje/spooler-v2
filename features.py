@@ -20,6 +20,7 @@ import functools
 import json
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from persistence import DATA_DIR, _atomic_write
@@ -64,6 +65,12 @@ FEATURES: dict = {
         requires_auth=True,
         description="Queue up g-code files with requirements (printer type/material); a free, matching printer "
                     "picks up a job, but it is never uploaded or started without you confirming the plate is clear.",
+    ),
+    "print_requests": Feature(
+        key="print_requests", name="Print requests", default=False, requires_auth=True,
+        description="Let people ask for prints with a link or a model file (give them the Family role). "
+                    "Requests land on a board where you approve or decline them and link them to the print queue; "
+                    "the person who asked can follow their request until it's printed.",
     ),
     "report_problem": Feature(
         key="report_problem", name="Report problem", default=True,
@@ -135,6 +142,20 @@ FEATURES: dict = {
         key="notify_webhook", name="Webhook notifications", default=True,
         description="POST every notification as JSON to an address you choose.",
         requires=("notifications",), requires_config=("webhook.url",),
+    ),
+    "notify_mqtt": Feature(
+        key="notify_mqtt", name="MQTT notifications", default=True,
+        description="Publish every notification as JSON to a topic on your MQTT broker "
+                    "(spooler/notification), so automations on your broker can act on it.",
+        requires=("notifications", "mqtt_integration"), requires_config=("mqtt.url",),
+    ),
+    "mqtt_integration": Feature(
+        key="mqtt_integration", name="MQTT integration", default=True,
+        description="Publish printer status, camera and notifications to your own MQTT broker — "
+                    "one topic set per printer, readable by any MQTT consumer, with optional Home "
+                    "Assistant discovery. Spooler stays the only client on each printer's own "
+                    "connection. Broker address under Integrations.",
+        requires_config=("mqtt.url",),
     ),
 }
 
@@ -251,13 +272,22 @@ def set_enabled(key: str, value: bool) -> list:
     return cascaded
 
 
-def on_change(key: str, callback) -> None:
+def on_change(key: str, callback) -> Callable[[], None]:
     """Register a callback(enabled: bool) invoked whenever `key`'s effective
     state changes via set_enabled() (including cascaded changes). Lets a
     background job start/stop immediately instead of needing a restart --
     nothing currently registered here has such a job, but the registry pattern
-    is ready for the first feature that does (e.g. a future MQTT connection)."""
+    is ready for the first feature that does (e.g. a future MQTT connection).
+    Returns a remover, so the registrant (e.g. channels.wire) can take its
+    listener back when re-wired."""
     _on_change_callbacks.setdefault(key, []).append(callback)
+
+    def remove() -> None:
+        callbacks = _on_change_callbacks.get(key, [])
+        if callback in callbacks:
+            callbacks.remove(callback)
+
+    return remove
 
 
 def requires_feature(key: str):

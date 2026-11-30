@@ -92,6 +92,13 @@ result.external_device.camera          → camera present flag            ⚠️
 result.file_list[].layer               → total layers (look up by filename) ⚠️
 ```
 
+**No `pausing` state (observed live 2026-11-27, soak pause/resume print):** the
+firmware jumps straight `printing` → `paused` — a UI-initiated pause produced
+zero `pausing` status frames. Spooler's display table keeps numeric 5 →
+"pausing" defensively (SDCP heritage), but CC2 state strings never produce it;
+a watcher that expects a pausing transition will see none, and that is correct
+behavior, not a dropped update.
+
 **Partial-update quirk:** ✅ status messages are sometimes *partial* — a frame may
 contain only `gcode_move` and `print_status`, not the full object. Do **not**
 replace your accumulated state with each message; **deep-merge** into it instead,
@@ -170,6 +177,30 @@ Provenance of the observation: the file came from OrcaSlicer and the print was
 started through Spooler's UI — whether a Spooler-sent `slot_map` can also be
 overridden this way is **not verified** ⚠️; if it can, the start dialog's slot
 choice would not always hold.
+
+Settling the `slot_map` question needs four captures, all with
+`SPOOLER_DEBUG_RAW=1` so the record contains the **outgoing start command**
+(proof of what Spooler actually sent) alongside the incoming canvas / method
+1002 / method 1046 frames. Settled = where `active_tray_id` ends once
+printing, cross-checked against 1046's `color_map`:
+
+1. **Conflict case (the one that matters):** file with an embedded assignment
+   naming tray Y, started from Spooler's dialog with an explicit `slot_map`
+   selecting tray X ≠ Y. Ends on X → `slot_map` is authoritative and this
+   note softens to "gcode only overrides the printer's own default". Ends on
+   Y → gcode wins and the start dialog's slot choice is not guaranteed —
+   that is its own issue (warn in the dialog, strip the embedded assignment
+   before start if a command exists, or reconcile Spoolman's assignment with
+   what actually feeds).
+2. **No-assignment control:** the same dialog flow with a file carrying no
+   embedded assignment → `slot_map` must hold; establishes that `slot_map`
+   works when nothing overrides it. First establish what "no assignment"
+   looks like in 1046's `color_map` (absent? `t: 0`?) — from an existing
+   capture, not an assumption.
+3. **No-slot_map control:** the already-captured case (no explicit slot
+   choice, embedded assignment present) → the gcode assignment is followed.
+4. **Optional:** a two-tool file with a two-entry `slot_map`, for per-tool
+   behavior once case 1 has a verdict.
 
 ---
 

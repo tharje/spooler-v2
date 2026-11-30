@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+import features
+import push
 from printers.cc2 import CC2Connection
 
 
@@ -244,6 +246,20 @@ def test_machine_status_does_not_override_active_print(printer):
     assert printer.status["PrintInfo"]["Status"] == 3
 
 
+def test_total_layer_falls_back_to_the_sliced_layer_count(printer):
+    # The periodic 6000 partial pushes carry current_layer but not total_layer
+    # (only the full 1002 frame does — CC2_INTEGRATION.md §4b), so HA showed a
+    # flat 0. The sliced layer count from the file metadata (method 1046)
+    # fills the gap; verified live: 357 layers at 56 % ≈ the 666-layer file.
+    printer._expected_total_layer = 666
+    printer._cc2_state["print_status"] = {"state": "printing", "print_duration": 10,
+                                          "remaining_time_sec": 100, "current_layer": 357}
+    printer._apply_cc2_status()
+    assert printer.status["PrintInfo"]["CurrentLayer"] == 357
+    assert printer.status["PrintInfo"]["TotalLayer"] == 666
+    assert printer.to_dict()["total_layer"] == 666
+
+
 @pytest.mark.parametrize("ms,sub,expected_phase", [
     (2, 1405, "Heating bed"),
     (2, 1045, "Heating nozzle"),
@@ -443,10 +459,13 @@ def test_progress_ignores_reported_value_when_not_printing(printer):
 
 @pytest.fixture
 def quiet_emit(monkeypatch):
-    from printers.base import PrinterConnection
+    """Record the Notifications the notify channel builds from the bus
+    events (the migration's new path — formerly a patched _emit)."""
+    import notify
+    push.save_notif_settings({"error": {"enabled": True}})
+    features.set_enabled("notifications", True)
     emitted = []
-    monkeypatch.setattr(PrinterConnection, "_emit",
-                        lambda self, event, title, body="", priority="default", extra=None: emitted.append((event, title, body, extra)))
+    monkeypatch.setattr(notify, "notify", lambda n: emitted.append(n) or True)
     return emitted
 
 
@@ -456,9 +475,10 @@ def test_standalone_fault_noticed_while_idle(printer, quiet_emit):
     assert printer.standalone_fault["code"] == "704"
     assert printer.standalone_fault["message"] == "Leveling failed. Please try again."
     from printers.error_codes import lookup
-    assert quiet_emit == [("printer_fault", "Test CC2 — Printer fault",
-                            "Leveling failed. Please try again. (code 704) " + lookup(704)["action"],
-                            {"category": "leveling", "code": "704"})]
+    [(n)] = quiet_emit
+    assert n.event == "printer_fault" and n.title == "Test CC2 — Printer fault"
+    assert n.body == ("Leveling failed. Please try again. (code 704) " + lookup(704)["action"])
+    assert n.extra["reason"]["category"] == "leveling" and n.extra["reason"]["code"] == "704"
 
 
 def test_standalone_fault_does_not_renotify_the_same_code(printer, quiet_emit):
@@ -703,3 +723,29 @@ async def test_preheat_aborted_start_does_not_debit_the_previous_print(printer, 
     assert phantom[0]["filament_mm"] == 0.0, \
         f"nothing was extruded, but the entry debits {phantom[0]['filament_mm']} mm — the previous print's figure"
     assert phantom[0]["end_state"] == "cancelled"
+
+
+async def test_cc2_outage_lines_log_once_while_the_printer_is_off(monkeypatch, capsys):
+    """Two failed connect() calls must log the outage lines once, not per
+    attempt — the socket layer is stubbed (a refused loopback is not
+    guaranteed on this host), the connect path's logging is real."""
+    import printers.cc2 as cc2_mod
+
+    class _Refusing:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            raise ConnectionRefusedError("Connection refused (stub broker)")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cc2_mod.aiomqtt, "Client", _Refusing)
+    p = CC2Connection("p1", "127.0.0.1", "Bench")
+    p.connected = False
+    await p.connect()
+    await p.connect()
+    out = capsys.readouterr().out
+    assert out.count("Connecting via MQTT") == 1, out
+    assert out.count("MQTT failed") == 1, out

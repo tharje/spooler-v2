@@ -44,6 +44,8 @@ PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("view",            "See dashboard, printers, cameras, status and history"),
     ("print.queue",     "Upload files and add prints to the queue"),
     ("print.start",     "Start and confirm prints"),
+    ("print.request",   "Ask for prints (a link or model file) and follow own requests"),
+    ("requests.manage", "See everyone's print requests, approve or decline them and link them to the queue"),
     ("job.cancel_own",  "Cancel or remove own jobs"),
     ("job.cancel_any",  "Cancel or remove anyone's jobs"),
     ("queue.manage",    "Change the order of the print queue"),
@@ -84,6 +86,9 @@ DEFAULT_ROLES: dict[str, dict] = {
     "viewer":   {"permissions": ["view"], "printers": ALL_PRINTERS,
                  "builtin": True, "protected": False,
                  "label": "Viewer — can only look"},
+    "family":   {"permissions": ["view", "print.request"], "printers": ALL_PRINTERS,
+                 "builtin": True, "protected": False,
+                 "label": "Family — can look and ask for prints"},
 }
 
 MAX_USERS = 50
@@ -101,7 +106,7 @@ def _file() -> Path:
 
 def _blank() -> dict:
     return {"users": {}, "roles": {k: dict(v) for k, v in DEFAULT_ROLES.items()},
-            "printers_manage_split": True}
+            "printers_manage_split": True, "family_role_added": True}
 
 
 def _load() -> dict:
@@ -139,6 +144,13 @@ def ensure_initialised() -> None:
                     if "settings.manage" in perms and "printers.manage" not in perms:
                         perms.append("printers.manage")
                 data["printers_manage_split"] = True
+                changed = True
+            # The family role came with print requests: added once to existing
+            # setups (then it's the admin's to edit or delete, like the others).
+            if not data.get("family_role_added"):
+                if "family" not in data["roles"]:
+                    data["roles"]["family"] = dict(DEFAULT_ROLES["family"])
+                data["family_role_added"] = True
                 changed = True
             if changed:
                 _save(data)

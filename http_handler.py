@@ -27,11 +27,12 @@ from backup import list_auto_backups
 from features import describe_all as describe_all_features, is_enabled
 from persistence import DATA_DIR, current_version, load_history
 from push import WEBPUSH_AVAILABLE, get_public_key, load_notif_settings
-from spoolman import get_spoolman_db, get_spoolman_url
+from spoolman import get_spoolman_db, get_spoolman_url, spoolman_ui_url
 import http_common
 from http_external import ExternalRoutesMixin
 from http_proxy import ProxyMixin
 from http_admin import AdminMixin
+from http_requests import RequestsMixin
 import config
 import control
 import idle_guard
@@ -112,7 +113,7 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
-class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHandler):
+class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
     """Serve static files from ./public and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
@@ -200,9 +201,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
     def _session_cookie(self, token: str, clear: bool = False) -> str:
         is_secure = SECURE_COOKIES or getattr(self.server, "_is_https", False)
         if clear:
-            value = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+            value = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
         else:
-            value = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"
+            # SameSite=Lax (not Strict) so an installed PWA keeps its session:
+            # Strict withholds the cookie on the PWA's cold-start navigation
+            # (icon tap), so "/" 302s to /login even though the session is still
+            # valid. Lax still blocks CSRF on cross-site POST/fetch. Max-Age
+            # matches the server-side SESSION_TTL so the cookie also survives the
+            # OS killing the app in the background.
+            value = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={auth.SESSION_TTL}"
         if is_secure:
             value += "; Secure"
         return value
@@ -336,6 +343,22 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         if self.path.startswith("/api/external/"):
             self._handle_external("GET")
             return
+        # Camera endpoints sit above the session gate: they carry their own
+        # guards — per-user visibility (with the session check the global gate
+        # would have done). The snapshot URL is the LIVE CAMERA STILL (it
+        # carries a printer id, which the print-history handler could never
+        # serve); the signed-in browser keeps using it for print-history
+        # pictures. Home Assistant gets the camera through MQTT instead.
+        if self.path.startswith("/api/snapshot/"):
+            pid = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
+            if self._check_auth() and self._require_printer(pid):
+                self._handle_snapshot()
+            return
+        if self.path.startswith("/api/camera/"):
+            pid = urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])
+            if self._check_auth() and self._require_printer(pid):
+                self._proxy_camera()
+            return
         # Auth-exempt routes
         if self.path == "/cert.pem":
             data = CERT_FILE.read_bytes() if CERT_FILE.exists() else b""
@@ -377,7 +400,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         if self.path == "/api/auth-status":
             resp = {"setup_required": not users.any_users()}
             if _auth_ok(self):
-                resp["spoolman_url"] = "/spoolman/" if proxy_spoolman_enabled() else get_spoolman_url() + "/"
+                resp["spoolman_url"] = spoolman_ui_url()
                 user = current_user(self)
                 resp["user"] = user
                 if AUTH_ENABLED and user:
@@ -528,12 +551,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
             self._handle_stats()
         elif self.path.split("?")[0] == "/api/history.csv":
             self._handle_history_csv()
-        elif self.path.startswith("/api/snapshot/"):
-            if self._require_printer(urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])):
-                self._handle_snapshot()
-        elif self.path.startswith("/api/camera/"):
-            if self._require_printer(urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])):
-                self._proxy_camera()
         elif self.path.startswith("/api/thumbnail/"):
             self._proxy_thumbnail()
         elif self.path == "/api/printers":
@@ -543,6 +560,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
             self._json(load_history())
         elif self.path == "/api/queue":
             self._handle_queue_list()
+        elif self.path == "/api/requests":
+            self._handle_requests_list()
+        elif self.path.startswith("/api/requests/") and "/files/" in self.path:
+            self._handle_requests_file_get()
         elif self.path.startswith("/api/lookup-ean"):
             if not is_enabled("spoolman"):
                 self._json({"error": "feature_disabled", "feature": "spoolman"}, 403)
@@ -654,6 +675,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         if self.path.startswith("/api/queue/"):
             self._handle_queue_update()
             return
+        if self.path.startswith("/api/requests/"):
+            self._handle_requests_update()
+            return
         if proxy_spoolman_enabled() and self.path.startswith("/api/v1/"):
             self._proxy_spoolman_ui("PATCH", self.path, self._read_body())
             return
@@ -688,6 +712,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
             return
         if self.path.startswith("/api/queue/"):
             self._handle_queue_delete()
+            return
+        if self.path.startswith("/api/requests/"):
+            self._handle_requests_delete()
             return
         if self.path.startswith("/api/users/"):
             if self._require("users.manage"):
@@ -801,6 +828,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, SimpleHTTPRequestHa
         elif self.path.startswith("/api/queue/") and self.path.endswith("/confirm"):
             if self._require("print.start"):
                 self._handle_queue_confirm()
+        elif self.path == "/api/requests":
+            self._handle_requests_create()
+        elif self.path.startswith("/api/requests/") and self.path.split("?")[0].endswith("/files"):
+            self._handle_requests_file_upload()
         else:
             self._json({"error": "Not found"}, 404)
 

@@ -101,6 +101,17 @@ def meta_for_file(path: Path, filename: str) -> dict:
     return meta
 
 
+def cached_meta(filename: str) -> dict:
+    """The metadata parsed most recently for a file of this name (any content),
+    or {} if Spooler never saw it -- e.g. a file sent to the printer by a
+    slicer directly. For figures the printer itself doesn't report."""
+    found: dict = {}
+    for key, meta in _load_cache().items():
+        if key.rsplit(":", 1)[0] == filename and isinstance(meta, dict):
+            found = meta            # insertion order: the last one is the newest
+    return found
+
+
 def _load_cache() -> dict:
     try:
         return json.loads(GCODE_META_FILE.read_text())

@@ -1,4 +1,5 @@
 import io
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -109,6 +110,60 @@ def test_post_multipart_streams_fields_then_file(tmp_path, server):
     b = seen["body"]
     assert b.index(b'name="root"') < b.index(b'name="print"') < b.index(b'name="file"; filename="a.gcode"')
     assert b"G28\n" in b
+
+
+class _CC1Printer(BaseHTTPRequestHandler):
+    """Records each multipart piece; answers like a Centauri Carbon."""
+    pieces = []
+    reply = b'{"code":"000000","messages":null,"data":{},"success":true}'
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        _CC1Printer.pieces.append(self.rfile.read(n))
+        self.send_response(200); self.send_header("Content-Length", str(len(self.reply))); self.end_headers()
+        self.wfile.write(self.reply)
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def cc1_server():
+    _CC1Printer.pieces = []
+    _CC1Printer.reply = b'{"code":"000000","messages":null,"data":{},"success":true}'
+    srv = HTTPServer(("127.0.0.1", 0), _CC1Printer)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+
+
+def _field(body, name):
+    m = re.search(rb'name="' + name.encode() + rb'"\r\n\r\n([^\r]*)\r\n', body)
+    return m.group(1).decode()
+
+
+def _file_part(body):
+    start = body.index(b"Content-Type: application/octet-stream\r\n\r\n") + len(b"Content-Type: application/octet-stream\r\n\r\n")
+    return body[start:body.rindex(b"\r\n--")]
+
+
+def test_post_multipart_chunked_sends_the_file_in_pieces_with_offsets(tmp_path, cc1_server):
+    data = bytes(range(256)) * 40  # 10240 bytes
+    f = tmp_path / "a.gcode"; f.write_bytes(data)
+    uploads.post_multipart_chunked("127.0.0.1", cc1_server, "/uploadFile/upload", f, "a.gcode", chunk_size=4096)
+    pieces = _CC1Printer.pieces
+    assert [_field(p, "Offset") for p in pieces] == ["0", "4096", "8192"]
+    assert {_field(p, "TotalSize") for p in pieces} == {"10240"}
+    assert {_field(p, "S-File-MD5") for p in pieces} == {uploads.file_md5(f)}
+    assert len({_field(p, "Uuid") for p in pieces}) == 1
+    assert b"".join(_file_part(p) for p in pieces) == data
+
+
+def test_post_multipart_chunked_raises_when_a_piece_is_refused(tmp_path, cc1_server):
+    _CC1Printer.reply = b'{"code":"111111","messages":["md5 mismatch"],"success":false}'
+    f = tmp_path / "a.gcode"; f.write_bytes(b"G28\n")
+    with pytest.raises(uploads.UploadError, match="md5 mismatch"):
+        uploads.post_multipart_chunked("127.0.0.1", cc1_server, "/uploadFile/upload", f, "a.gcode")
 
 
 def test_put_file_sends_raw_body_and_headers(tmp_path, server):

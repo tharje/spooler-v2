@@ -50,10 +50,11 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 - **Print options** – preview thumbnail, build plate, time-lapse and bed levelling before starting a print
 - **File browser and upload** – list, upload, start and delete files stored on the printer
 - **Print queue** – queue G-code files for a printer type or one printer, with the next job at the top and ▲▼ to change the order; a job waits for a free printer and starts only when you tap **Plate clear – start**, which opens the start dialog to pick the filament slot for each tool and bed levelling, time-lapse and build plate; the job then shows **Printing** until the print is over, and **Done**, **Error** or **Stopped** after
+- **Print requests** (off by default) – family or friends with the **Family** role ask for a print with a link (Printables, Thingiverse …), model files or pictures, colour and how many; you get a notification and handle requests on a board (New, Approved, In queue, Printing, Done, Declined), approve or decline with a short reply, and add the g-code to the queue from the card. The card then follows the queue job by itself, and the person who asked sees where their request is and can choose to be told when it moves along
 - **Canvas / AMS multi-material** – shows filament slots; link each slot to a Spoolman spool for per-tray deduction
-- **Filament tracking** – live mm/g per print; deducts from the correct spool on tray changes
+- **Filament tracking** – live mm/g per print; deducts from the correct spool on tray changes. A printer that reports no extrusion (the CC1 on newer firmware) is booked with the slicer's estimate from the file, scaled to the layers printed if it stopped early, and the history marks it as an estimate
 - **Stats & history** – statistics per period and printer, every past print with the picture taken when it ended, its details and a reference number you can put on it; CSV export
-- **Notifications** – browser push, ntfy, Telegram, Discord or any webhook, for print started/complete/cancelled/paused/error, filament runout, printer offline/online, hot nozzle, layer checkpoint and low spool, optionally with a camera picture. Each user picks their own events and gets push only on their own devices
+- **Notifications** – browser push, ntfy, Telegram, Discord or any webhook, for print started/complete/cancelled/paused/error, filament runout, printer offline/online, hot nozzle, nozzle or bed cooled down, layer checkpoint and low spool, optionally with a camera picture. Each user picks their own events and gets push only on their own devices
 - **Service logbook** – note what you have done to each printer (lubrication, nozzle, belt …) and get a reminder after a set number of print hours or days. Click a printer to see its parts counting down, its past print errors with codes, and (for supported printers) a full reference list of known error codes with what each one means; the total print hours of a printer can be edited.
 - **Spaghetti detection** (optional) – watches running prints through the camera with an [Obico](https://github.com/TheSpaghettiDetective/obico-server) detector that you run yourself, and notifies you with a picture if a print looks like it is failing ([docs/spaghetti-detection.md](docs/spaghetti-detection.md))
 - **New version notice** (optional, off by default) – once a day Spooler asks GitHub whether a newer release exists and shows a small notice in the footer, with a Skip button. Nothing about you or your printers is sent, and nothing updates itself. Turn it on under Settings → Features.
@@ -67,6 +68,7 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 - **Authentication** – password-protected login; first-time setup via the web UI, no terminal needed
 - **Users and roles** – several logins, each with a role (Admin, Operator, Viewer or one you make) that decides what they may do and which printers they see, and a **Me** page per user with their own prints, milestones and devices
 - **Spoolman integration** – filament spool inventory with auto-deduction after each print
+- **MQTT integration** (optional, off by default) – publishes your printers to your own MQTT broker for home automation: status, temperatures, progress, filament and camera snapshots, with optional Home Assistant auto-discovery, and notifications as an MQTT topic. Plain `mqtt://` (port 1883) and TLS `mqtts://` (port 8883) are both supported; for mqtts the broker's certificate is verified with the system CAs or a CA bundle file you configure. The camera takes a picture on every status change and refreshes at a configurable cadence while a print runs; between prints it rests
 - **Filament catalogue import** – import a brand's filament types (Elegoo and others) from SpoolmanDB
 - **Feature switches** – turn camera, notifications, backups, Spoolman, upload, statistics and more on or off under Settings → Features
 - **PWA** – installable as a home screen app on Android and iOS
@@ -168,8 +170,9 @@ Built-in roles:
 - **Admin** – everything; can't be changed or removed
 - **Operator** – print, start prints and control the printer (pause, resume, stop, light, speed)
 - **Viewer** – look only
+- **Family** – look, and ask for prints (with *Print requests* switched on)
 
-You can edit Operator and Viewer or make your own roles by ticking permissions, for example who may add, rename and remove printers or change their address, who may change settings, who may change the order of the print queue (*Change the order of the print queue*, for a shift lead), and who may set up their own notification channels.
+You can edit Operator, Viewer and Family or make your own roles by ticking permissions, for example who may add, rename and remove printers or change their address, who may change settings, who may change the order of the print queue (*Change the order of the print queue*, for a shift lead), and who may set up their own notification channels.
 
 Tap your own name at the bottom of the side menu for your **Me** page: your role and what you may do, your prints with records and milestones (counted for prints started from Spooler, from 2.3.5 on), the devices that get push notifications for you, your queue jobs and recent commands, and your account (password, light/dark, sign out on other devices).
 
@@ -287,6 +290,8 @@ Spooler integrates with **[Spoolman](https://github.com/Donkie/Spoolman)**, an o
 
 By default, Spooler proxies the Spoolman UI through itself (so one port covers everything). To redirect the browser directly to Spoolman instead — useful if you run a separate reverse proxy or need better WebSocket support — set `PROXY_SPOOLMAN=false` in your `.env` file.
 
+If the Spoolman address is only reachable from the same network/cluster as Spooler itself (a container-internal hostname, for example), set `SPOOLMAN_EXTERNAL_URL` to the address the *browser* should use: the Spoolman button opens that, while the Spooler server keeps talking to `SPOOLMAN_URL`. The same field is in Settings → Services and data.
+
 ### Configuring the connection
 
 Settings → **Services and data** lets you change the Spoolman URL, the proxy toggle, and an optional basic-auth username/password (for a Spoolman sitting behind a reverse proxy that requires it) — all without touching `.env` or restarting. **Test connection** checks it immediately. Values set via `.env` still work as the default if nothing's been changed in the UI; set `SPOOLER_LOCK_CONFIG=1` to make environment variables win unconditionally and the fields read-only (for someone hosting Spooler for other people).
@@ -356,7 +361,8 @@ Bug reports, test results from your own printer and pull requests are welcome. T
 ## Contributors
 
 - [snazy2000](https://github.com/snazy2000) — modular backend refactor (auth, discovery, spoolman, printers modules), AMS/Canvas multi-material hub support
-- [foobarth](https://github.com/foobarth) — ruff linting in CI and the cleanup it found, `setup.sh` installing the full requirements (CC2 and push without Docker), frontend checks in CI, a full raw MQTT capture of a CC2 print that settled how a print ends (a finished print now always wins over a passing pause or stop code), the fix for a CC2 print being charged the previous print's filament when it starts with a pre-heat (#73), normalised temperature, progress, layer and speed values in the printer status for every printer type (#70), a verified list of the CC2's status fields in [CC2_INTEGRATION.md](CC2_INTEGRATION.md) (#71), and test reports from Kubernetes and CC2 firmware 02.01.01.13
+- [foobarth](https://github.com/foobarth) — ruff linting in CI and the cleanup it found, `setup.sh` installing the full requirements (CC2 and push without Docker), frontend checks in CI, a full raw MQTT capture of a CC2 print that settled how a print ends (a finished print now always wins over a passing pause or stop code), the fix for a CC2 print being charged the previous print's filament when it starts with a pre-heat (#73), normalised temperature, progress, layer and speed values in the printer status for every printer type (#70), a verified list of the CC2's status fields in [CC2_INTEGRATION.md](CC2_INTEGRATION.md) (#71), an internal event bus where printers publish events and notifications, webhooks and other channels subscribe, with that machinery checked by mypy in CI (#78), an optional browser address for the Spoolman button for cluster-internal setups (#77), the CC2 captures that would settle filament slot assignment (#76), the MQTT integration with Home Assistant discovery and camera snapshots (#79), notification channel settings that show switches and number fields by type (#84), a test that every settings field type gets a working control (#86), and test reports from Kubernetes and CC2 firmware 02.01.01.13
+- [zazab](https://github.com/zazab) — a login that survives closing the app: the session cookie keeps its lifetime, so an installed PWA stays signed in (#80)
 
 ---
 

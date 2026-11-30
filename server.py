@@ -57,10 +57,13 @@ except ImportError:
 import auth
 import state
 from auth import AUTH_ENABLED, BCRYPT_AVAILABLE, session_cleanup_loop
+
+import channels
 import diagnostics
 import spaghetti
 import dataset
 import job_queue
+import print_requests
 import idle_guard
 import update_check
 import uploads
@@ -178,12 +181,19 @@ async def main() -> None:
 
     state.tray_map = load_tray_map()
 
+    # Event bus: record the main loop (publish from threads) and
+    # subscribe the channels. Before any printer task starts, so the very
+    # first events have their subscribers.
+    state.remember_loop()
+    channels.wire()
+
     asyncio.create_task(session_cleanup_loop())
     asyncio.create_task(daily_backup_loop())
     asyncio.create_task(_ledger_sender())
     asyncio.create_task(spaghetti.watch_loop())
     asyncio.create_task(dataset.collect_loop())
     asyncio.create_task(job_queue.assign_loop())
+    asyncio.create_task(print_requests.sync_loop())
     asyncio.create_task(idle_guard.watch_loop())
     asyncio.create_task(update_check.check_loop())
     asyncio.create_task(_service_daily())
