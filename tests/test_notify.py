@@ -53,6 +53,16 @@ def test_spam_guard_blocks_repeat_but_not_completion_or_error():
         assert notify.should_send(Notification(ev, "p1", "t"))
 
 
+def test_print_started_after_a_cancel_is_not_suppressed():
+    """The guard is for condition-based events that re-fire while the
+    condition persists. A print start is one-shot: a cancel and a quick
+    restart are two distinct prints, so the second "Print started" must be
+    delivered (the soak saw it silently dropped by the 10-minute guard)."""
+    _settings(started={"enabled": True})
+    assert notify.should_send(Notification("print_started", "p1", "t"))
+    assert notify.should_send(Notification("print_started", "p1", "t"))
+
+
 def test_test_event_ignores_settings():
     assert notify.should_send(Notification("test", "", "t"))
 

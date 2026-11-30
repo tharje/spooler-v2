@@ -48,8 +48,11 @@ EVENT_SETTING = {
 IMAGE_EVENTS = {"print_started", "print_complete", "print_cancelled", "print_paused",
                 "print_error", "printer_fault", "filament_runout", "layer_reached", "spaghetti"}
 # Never suppressed by the spam guard: each one is a distinct, important moment.
-ALWAYS_SEND = {"print_complete", "print_cancelled", "print_error", "printer_fault", "spaghetti", "test",
-               "request_new"}
+# print_started belongs here because it is one-shot per print (published only on
+# the transition into a genuine new print), so a cancel-and-restart must announce
+# the restart — the guard had been dropping it as if it were a condition re-firing.
+ALWAYS_SEND = {"print_started", "print_complete", "print_cancelled", "print_error",
+               "printer_fault", "spaghetti", "test", "request_new"}
 MIN_INTERVAL_S = 10 * 60
 
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="notify")
