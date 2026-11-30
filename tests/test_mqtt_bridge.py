@@ -9,7 +9,12 @@ connect/publish log.
 import asyncio
 import ipaddress
 import json
+import os
+import socket
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -158,6 +163,33 @@ async def test_sync_lifecycle_connects_to_broker(broker):
     await mqtt_bridge.sync_lifecycle()
     conn = await broker.wait_for_connect()
     assert conn.client_id.startswith("spooler")
+
+
+async def test_client_id_is_per_instance_not_a_shared_constant(broker):
+    """A shared client id makes two Spooler processes on one broker take over
+    each other's session (the broker allows one session per id), which put a
+    development copy and a deployed instance in a mutual kick loop. The id the
+    broker sees must carry this process's identity."""
+    await mqtt_bridge.sync_lifecycle()
+    conn = await broker.wait_for_connect()
+    assert conn.client_id == f"spooler-bridge-{socket.gethostname()}-{os.getpid()}"
+
+
+def test_two_spooler_processes_present_different_client_ids(tmp_path):
+    """The live failure was across processes: two real Python processes must
+    compute different ids from the same code. Each child is a fresh process
+    with its own pid (and its own data dir, so nothing in the tree is touched)."""
+    repo = Path(__file__).resolve().parents[1]
+    script = "import mqtt_bridge; print(mqtt_bridge._client_id)"
+    ids = []
+    for _ in range(2):
+        env = {**os.environ, "DATA_DIR": str(tmp_path)}
+        out = subprocess.run(
+            [sys.executable, "-c", script], cwd=repo, env=env,
+            capture_output=True, text=True, timeout=30, check=True)
+        ids.append(out.stdout.strip())
+    assert ids[0].startswith("spooler-bridge-")
+    assert ids[0] != ids[1], f"two processes share the client id {ids[0]!r}"
 
 
 # ── bridge_state: thin projection of to_dict() ──────────────────────────────
