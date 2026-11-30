@@ -18,6 +18,8 @@ naps end early on a wake but never consume it.
 
 import asyncio
 import json
+import os
+import socket
 import time
 import urllib.parse
 
@@ -51,7 +53,12 @@ class NotificationPublishError(Exception):
     translates it into its own NotifierError, so send_test reports it the
     same way it reports every other channel's failure."""
 
-_client_id = "spooler-bridge"
+# One MQTT session per Spooler process: a shared client id makes two instances
+# (a development copy next to a deployed one, say) take over each other's
+# session — the broker allows exactly one session per id — and they kick each
+# other in a loop. The pid is what makes the id per-process; the hostname keeps
+# it readable when several hosts publish to one broker.
+_client_id = f"spooler-bridge-{socket.gethostname()}-{os.getpid()}"
 
 
 # ── discovery registry ───────────────────────────────────────────────────────
@@ -59,6 +66,13 @@ _client_id = "spooler-bridge"
 # topic through a value_template, mirroring what the browser UI reads.
 
 BRIDGE_AVAILABILITY = "spooler/bridge/availability"
+# The topic itself stays shared between instances by design for now: one
+# instance's will marks the bridge "offline" even while another instance is
+# alive, until that instance reconnects. Per-instance availability topics
+# would fix that, but they mean per-instance discovery nodes — a bigger
+# change. What the per-process client id above prevents is the session
+# takeover itself: the broker allows one session per client id, and two
+# instances sharing one id kick each other in a loop.
 
 TYPE_MODELS = {
     "cc1": "Centauri Carbon (CC1)",
