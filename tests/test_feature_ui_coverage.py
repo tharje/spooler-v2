@@ -67,3 +67,37 @@ def test_every_config_field_has_an_integrations_group():
         f"config field prefixes belonging to no Integrations group: {unclaimed} — "
         f"add a prefix group in _INTEGRATION_GROUPS or to the allowlist here"
     )
+
+
+# ── Config field TYPES must reach an operable control ────────────────────────
+# Reachability alone (above) does not catch a type the renderer never learned:
+# the channel-block renderer shipped type-blind, so mqtt.home_assistant showed
+# as a textbox saying "true" (fixed in #84). These two metadata-driven
+# renderers are the only place the server's field types flow into controls;
+# pin their type vocabulary so the next new type fails here instead of
+# silently rendering as text.
+
+# Types that legitimately render as a plain text input.
+_TEXT_TYPES = {"url", "text", "path"}
+# Types that need their own control branch, checked by name in the source.
+_BRANCHED_TYPES = {"bool": "toggle-switch", "int": '"number"', "secret": '"password"'}
+
+_IMPORTANT_RENDERERS = ("app-integrations.js", "app-settings.js")
+
+
+def test_every_config_field_type_has_a_control_branch():
+    declared = {f.type for f in config.FIELDS.values()}
+    unknown = declared - _TEXT_TYPES - set(_BRANCHED_TYPES)
+    assert not unknown, (
+        f"new config field type(s) {unknown}: either give the metadata-driven "
+        f"renderers a control branch (and add the type to _BRANCHED_TYPES), or "
+        f"declare it text-on-purpose in _TEXT_TYPES"
+    )
+    for js in _IMPORTANT_RENDERERS:
+        source = (_FRONTEND / js).read_text()
+        for typ, marker in _BRANCHED_TYPES.items():
+            assert f'f.type === "{typ}"' in source and marker in source, (
+                f"{js}: the metadata-driven field renderer has no working "
+                f"`{typ}` branch (expected `f.type === \"{typ}\"` and {marker}) — "
+                f"a {typ} field would render as the wrong control"
+            )
