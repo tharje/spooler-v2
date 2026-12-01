@@ -223,6 +223,7 @@ function renderPrinter(printer) {
           Stop
         </button>
       ` : ""}
+      ${printerPowerButtonHtml(printer)}
       <div class="controls-spacer"></div>
       <button class="btn btn-sm btn-secondary${lightOn ? " btn-light-on" : ""}"
               onclick="printerAction('${escAttr(printer.id)}','${lightOn ? "light_off" : "light_on"}')"
@@ -259,6 +260,7 @@ function renderPrinter(printer) {
         </div>`;
       })() : ""}
     </div>
+    ${printerButtonsHtml(printer)}
   `;
 
   const cameraDiv = card.querySelector('.card-camera');
@@ -323,6 +325,34 @@ function renderPrinter(printer) {
   } else if (lightOverlay) {
     lightOverlay.remove();
   }
+}
+
+// ─── Webhook buttons on the printer card ─────────────────────────────────────
+// Plain buttons in the card's control row: they must line up with Pause/Stop
+// and the light/advanced controls, not sit in a padded row of their own.
+const _POWER_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>`;
+
+// The dedicated power button: icon-only, next to Stop (or alone while idle).
+// It stays clickable while the printer is offline — powering it on is the use.
+function printerPowerButtonHtml(printer) {
+  if (!featureEnabled("webhook_buttons")) return "";
+  const b = buttons.find(x => x.kind === "power" && x.placement === printer.id);
+  if (!b) return "";
+  const label = b.label || "Power";
+  return `<button class="btn btn-sm btn-secondary card-power-btn"
+            onclick="runButton('${escAttr(b.id)}','${escAttr(printer.id)}')"
+            title="${escAttr(label)}" aria-label="${escAttr(label)}">${_POWER_ICON}</button>`;
+}
+
+function printerButtonsHtml(printer) {
+  if (!featureEnabled("webhook_buttons")) return "";
+  const list = buttons.filter(b => (b.kind || "webhook") !== "power" && buttonAppliesTo(b, printer.id));
+  if (!list.length) return "";
+  // Their own row: mixed into the control row they pushed Pause/Stop aside
+  // while printing (the speed selector makes that row tall).
+  return `<div class="card-buttons">${list.map(b =>
+    `<button class="btn btn-sm btn-secondary" onclick="runButton('${escAttr(b.id)}','${escAttr(printer.id)}')"
+             title="${b.confirm ? "Asks for confirmation" : ""}">${escHtml(b.label)}</button>`).join("")}</div>`;
 }
 
 function syncEmptyState() {

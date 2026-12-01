@@ -21,8 +21,9 @@ const _settingsFeaturesPage   = document.getElementById("settings-features");
 const _settingsIntegrationsPage = document.getElementById("settings-integrations");
 const _settingsApiPage = document.getElementById("settings-api");
 const _settingsUsersPage = document.getElementById("settings-users");
+const _settingsButtonsPage = document.getElementById("settings-buttons");
 
-const _allSettingsPages = () => [_settingsPwPage, _settingsNotifPage, _settingsPrintersPage, _settingsPrinterEditPage, _settingsBackupPage, _settingsFeaturesPage, _settingsIntegrationsPage, _settingsApiPage, _settingsUsersPage];
+const _allSettingsPages = () => [_settingsPwPage, _settingsNotifPage, _settingsPrintersPage, _settingsPrinterEditPage, _settingsBackupPage, _settingsFeaturesPage, _settingsIntegrationsPage, _settingsApiPage, _settingsUsersPage, _settingsButtonsPage];
 
 function _openSettings() {
   _allSettingsPages().forEach(p => p && (p.style.display = "none"));
@@ -946,3 +947,214 @@ document.getElementById("btn-remove-printer").addEventListener("click", () => {
   }
 });
 
+// ─── Webhook buttons ─────────────────────────────────────────────────────────
+// Each button is an expandable row (the notification-group pattern): the
+// summary carries label + placement, the body holds its parameters and the
+// Save/Delete actions. "Add button" opens an empty row of the same shape.
+let _newButtonDraft = null;               // the unsaved row opened by "Add button"
+const _openButtonEditors = new Set();     // expanded rows, kept across re-renders
+
+function _buttonPlacementName(p) {
+  if (p == null) return "global";
+  const pr = printers[p];
+  return pr ? pr.name : p;
+}
+
+function _buttonPlacementOptions(selected, powerOnly = false) {
+  const global = powerOnly ? [] : [`<option value="">Global (sidebar menu)</option>`];
+  return global.concat(Object.values(printers).map(p =>
+    `<option value="${escAttr(p.id)}"${p.id === selected ? " selected" : ""}>${escHtml(p.name)}</option>`))
+    .join("");
+}
+
+function _buttonEditorHtml(b) {
+  const kind = b.kind === "power" ? "power" : "webhook";
+  const placement = b.placement == null ? "" : b.placement;
+  const idleDisabled = placement === "" ? " disabled" : "";
+  return `
+    <div class="webhook-editor">
+      <label class="input-label">Label<input class="input" data-field="label" maxlength="40" placeholder="Power printer" value="${escAttr(b.label || "")}" /></label>
+      <label class="input-label">Webhook URL<input class="input" data-field="url" placeholder="https://home.example/api/webhook/…" value="${escAttr(b.url || "")}" /></label>
+      <label class="input-label">Method
+        <select class="input" data-field="method">
+          <option${b.method === "GET" ? "" : " selected"}>POST</option>
+          <option${b.method === "GET" ? " selected" : ""}>GET</option>
+        </select>
+      </label>
+      <label class="input-label">JSON body (POST only, optional)<textarea class="input" data-field="body" rows="3" placeholder='{"plug":"on"}'>${escHtml(b.body || "")}</textarea></label>
+      <label class="input-label">Type
+        <select class="input" data-field="kind">
+          <option value="webhook"${kind === "webhook" ? " selected" : ""}>Button in the card row</option>
+          <option value="power"${kind === "power" ? " selected" : ""}>Power button (icon next to Stop)</option>
+        </select>
+        <span class="input-hint">A power button shows only an icon next to Stop, or alone while idle; its label is the tooltip.</span>
+      </label>
+      <label class="input-label">Placement
+        <select class="input" data-field="placement">${_buttonPlacementOptions(placement, kind === "power")}</select>
+        <span class="input-hint">A global button sits in the sidebar and fires without a printer; a printer button appears on that printer's card.</span>
+      </label>
+      <label class="input-label">Run only while the printer is idle
+        <select class="input" data-field="when">
+          <option value="any"${b.when === "idle" ? "" : " selected"}>Any time</option>
+          <option value="idle"${b.when === "idle" ? " selected" : ""}${idleDisabled}>Only while idle</option>
+        </select>
+      </label>
+      <div class="notif-row option-row">
+        <div class="notif-info">
+          <span class="notif-label">Ask before sending</span>
+          <span class="notif-desc">Show a confirmation prompt when this button is pressed</span>
+        </div>
+        <label class="toggle-switch">
+          <input type="checkbox" data-field="confirm"${b.confirm ? " checked" : ""} />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" data-act="save">Save</button>
+        ${b.id
+          ? `<button class="btn btn-danger" data-act="delete">Delete</button>`
+          : `<button class="btn btn-secondary" data-act="cancel-new">Cancel</button>`}
+      </div>
+    </div>`;
+}
+
+function _buttonRowHtml(b) {
+  const key = b.id || "__new__";
+  const open = !b.id || _openButtonEditors.has(key);
+  const placement = _buttonPlacementName(b.placement);
+  const isPower = b.kind === "power";
+  return `
+    <details class="notif-group notif-group-events webhook-button"${b.id ? ` data-button-id="${escAttr(b.id)}"` : ` data-new="1"`}${open ? " open" : ""}>
+      <summary>
+        <span class="notif-group-text"><strong>${escHtml(b.label || "New button")}</strong>
+          <small>${isPower ? "power · " : ""}${escHtml(b.method || "POST")} · ${b.when === "idle" ? "idle only" : "any time"} · ${escHtml(placement)}</small></span>
+        <span class="notif-group-pill">${isPower ? "power" : escHtml(placement)}</span>
+        <svg class="notif-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18l6-6-6-6"/></svg>
+      </summary>
+      <div class="notif-group-body">${_buttonEditorHtml(b)}</div>
+    </details>`;
+}
+
+function _renderSettingsButtons() {
+  const box = document.getElementById("settings-button-list");
+  if (!box) return;
+  const rows = [];
+  if (_newButtonDraft) rows.push(_buttonRowHtml(_newButtonDraft));
+  rows.push(...buttons.map(_buttonRowHtml));
+  box.innerHTML = rows.length ? rows.join("") : `<p class="me-note">No buttons yet.</p>`;
+  box.querySelectorAll("details.webhook-button").forEach(d => {
+    const key = d.dataset.buttonId || "__new__";
+    d.addEventListener("toggle", () => {
+      d.open ? _openButtonEditors.add(key) : _openButtonEditors.delete(key);
+    });
+    const placement = d.querySelector('[data-field="placement"]');
+    const kind = d.querySelector('[data-field="kind"]');
+    const when = d.querySelector('[data-field="when"]');
+    const method = d.querySelector('[data-field="method"]');
+    const body = d.querySelector('[data-field="body"]');
+    const syncBody = () => { body.disabled = method.value === "GET"; };
+    syncBody();
+    method.addEventListener("change", syncBody);
+    const syncIdle = () => {
+      const idle = when.querySelector('option[value="idle"]');
+      idle.disabled = placement.value === "";
+      if (idle.disabled && when.value === "idle") when.value = "any";
+    };
+    const syncPlacement = () => {
+      // A power button cannot be global: its whole point is the card toolbar.
+      const selected = placement.value;
+      placement.innerHTML = _buttonPlacementOptions(selected, kind.value === "power");
+      placement.value = selected;
+      if (kind.value === "power" && !placement.value && Object.keys(printers).length) {
+        placement.value = Object.keys(printers)[0];
+      }
+      syncIdle();
+    };
+    syncPlacement();
+    kind.addEventListener("change", syncPlacement);
+    placement.addEventListener("change", syncIdle);
+  });
+}
+
+function _rowField(row, field) {
+  return row.querySelector(`[data-field="${field}"]`);
+}
+
+function _saveButtonRow(row) {
+  const id = row.dataset.buttonId || null;
+  const kind = _rowField(row, "kind").value;
+  const placement = _rowField(row, "placement").value || null;
+  const when = _rowField(row, "when").value;
+  const method = _rowField(row, "method").value;
+  const bodyText = method === "POST" ? _rowField(row, "body").value.trim() : "";
+  if (kind === "power" && placement === null) {
+    toast("A power button belongs to one printer; choose it under Placement.", true);
+    return;
+  }
+  if (when === "idle" && placement === null) {
+    toast("The idle guard needs a printer; a global button cannot use it.", true);
+    return;
+  }
+  if (bodyText) {
+    try {
+      JSON.parse(bodyText);
+    } catch {
+      // The body is sent as application/json; invalid JSON makes the receiver
+      // (e.g. Home Assistant's webhook trigger) error before the action runs.
+      toast("The JSON body is not valid JSON.", true);
+      return;
+    }
+  }
+  if (id) _openButtonEditors.add(id);
+  // The draft row stays as-is until the server confirms: a rejected save
+  // (bad URL, caps, unknown printer) must not throw the typed values away.
+  send({
+    action: "save_button", id: id || undefined,
+    label: _rowField(row, "label").value,
+    url: _rowField(row, "url").value.trim(),
+    method,
+    body: bodyText || null,
+    when,
+    kind,
+    confirm: _rowField(row, "confirm").checked,
+    placement,
+  });
+}
+
+// Called by app-core when the server confirms a save (including the first
+// save of a draft row): the pending draft is dropped and the saved row opens.
+function _onButtonSaved(button) {
+  if (!button) return;
+  _openButtonEditors.add(button.id);
+  _newButtonDraft = null;
+  _renderSettingsButtons();
+}
+
+function _openButtons() {
+  _showSettingsPage(_settingsButtonsPage);
+  _renderSettingsButtons();
+}
+
+document.getElementById("btn-settings-goto-buttons")?.addEventListener("click", _openButtons);
+document.getElementById("btn-settings-back-buttons")?.addEventListener("click", () => _backToSettingsMenu());
+document.getElementById("btn-settings-add-button")?.addEventListener("click", () => {
+  _newButtonDraft = {
+    label: "", url: "", method: "POST", body: null,
+    when: "any", confirm: false, placement: null,
+  };
+  _renderSettingsButtons();
+});
+document.getElementById("settings-button-list")?.addEventListener("click", e => {
+  const act = e.target.closest("[data-act]");
+  if (!act) return;
+  const row = act.closest("details.webhook-button");
+  if (!row) return;
+  if (act.dataset.act === "save") {
+    _saveButtonRow(row);
+  } else if (act.dataset.act === "delete") {
+    if (confirm("Delete this button?")) send({ action: "delete_button", button_id: row.dataset.buttonId });
+  } else {
+    _newButtonDraft = null;
+    _renderSettingsButtons();
+  }
+});
