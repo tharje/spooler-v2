@@ -50,6 +50,7 @@ PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("job.cancel_any",  "Cancel or remove anyone's jobs"),
     ("queue.manage",    "Change the order of the print queue"),
     ("printer.control", "Control the printer (pause/resume/stop, light, print speed)"),
+    ("buttons.trigger", "Run webhook buttons on printers"),
     ("printer.advanced", "Advanced control: temperatures, fans, axes, homing, bed levelling and calibration (PID, resonance)"),
     ("filament.manage", "Manage filament / Spoolman ledger"),
     ("settings.manage", "Change settings, features, integrations and notifications"),

@@ -128,7 +128,11 @@ def validate_command(printer, action: str, params: dict, enabled: bool = True) -
 
 
 def log_command(user: str, printer, action: str, params: dict, result: str) -> None:
-    entry = {"time": time.time(), "user": user, "printer": printer.name, "printer_id": printer.id,
+    # printer is None for an action with no printer context (a global
+    # webhook button): recorded as empty strings, never a fake printer.
+    entry = {"time": time.time(), "user": user,
+             "printer": printer.name if printer else "",
+             "printer_id": printer.id if printer else "",
              "action": action, "params": params, "result": result}
     with _log_lock:
         try:
@@ -149,5 +153,6 @@ def read_log(printer_ids=None, name_of=None, limit: int = 100) -> list:
     if printer_ids is not None:
         names = {(name_of or {}).get(pid) for pid in printer_ids}
         entries = [e for e in entries if e.get("printer_id") in printer_ids
+                   or e.get("printer_id") == ""          # global, no printer
                    or ("printer_id" not in e and e.get("printer") in names)]
     return list(reversed(entries))[:limit]
