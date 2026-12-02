@@ -560,6 +560,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._json(load_history())
         elif self.path == "/api/queue":
             self._handle_queue_list()
+        elif self.path.startswith("/api/queue/") and self.path.split("?")[0].endswith("/thumbnail"):
+            self._handle_queue_thumbnail()
         elif self.path == "/api/requests":
             self._handle_requests_list()
         elif self.path.startswith("/api/requests/") and "/files/" in self.path:

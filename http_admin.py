@@ -10,6 +10,7 @@ import config
 import diagnostics
 import job_queue
 import json
+import re
 import notifiers
 import notify
 import service
@@ -341,6 +342,25 @@ class AdminMixin:
     @requires_feature("job_queue")
     def _handle_queue_list(self):
         self._json({"jobs": job_queue.list_jobs()})
+
+    @requires_feature("job_queue")
+    def _handle_queue_thumbnail(self):
+        """GET /api/queue/<job id>/thumbnail -- the slicer's preview picture of a
+        queued file, for anyone who may see the queue."""
+        job_id = urllib.parse.unquote(self.path.split("?")[0][len("/api/queue/"):-len("/thumbnail")])
+        found = job_queue.thumbnail(job_id) if re.fullmatch(r"[0-9a-f]{32}", job_id) else None
+        if found is None:
+            self._json({"error": "No picture"}, 404)
+            return
+        path, mime = found
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.end_headers()
+        self.wfile.write(data)
 
     @requires_feature("job_queue")
     def _handle_queue_upload(self):

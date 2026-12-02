@@ -60,6 +60,50 @@ function _jobAddedText(j) {
   return when ? `Added ${when}` : "";
 }
 
+// What the slicer wrote into the file: "55m · 27.0 g · 9.02 m · PETG · 200 layers · 0.20 mm".
+function _jobInfoText(j) {
+  const pi = j.print_info || {};
+  const bits = [];
+  if (pi.print_time) {
+    const h = Math.floor(pi.print_time / 3600), m = Math.round((pi.print_time % 3600) / 60);
+    bits.push(h ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}m`);
+  }
+  if (pi.filament_g != null) bits.push(`${Number(pi.filament_g).toFixed(1)} g`);
+  if (pi.filament_m != null) bits.push(`${Number(pi.filament_m).toFixed(2)} m`);
+  const types = [...new Set(_usedTools(j).map(t => t.name).filter(Boolean))];
+  if (types.length) bits.push(types.join(" + "));
+  if (pi.layers) bits.push(`${pi.layers} layers`);
+  if (pi.layer_height) bits.push(`${Number(pi.layer_height).toFixed(2)} mm`);
+  return bits.join(" · ");
+}
+
+// The filaments the slice uses: a project's filament with 0 g isn't printed.
+function _usedTools(j) {
+  return (j.print_info?.color_map || []).filter(t => t.g == null || t.g > 0);
+}
+
+// A multicolour print: one square per filament with its type and grams.
+function _jobColoursHtml(j) {
+  const tools = _usedTools(j);
+  if (tools.length < 2) return "";
+  return `<div class="queue-job-tools">${tools.map(t => `<span class="queue-job-tool">
+      <span class="queue-job-swatch" style="background:${escAttr(t.color || "transparent")}"></span>${
+      escHtml([t.name, t.g != null ? `${Number(t.g).toFixed(1)} g` : ""].filter(Boolean).join(" "))}</span>`).join("")}</div>`;
+}
+
+// The slicer's preview picture, or an empty square when the file has none
+// (or the job is a file on the printer's own storage). A single filament's
+// colour shows as a dot on it; several get their own line (_jobColoursHtml).
+function _jobThumbHtml(j) {
+  const tools = _usedTools(j);
+  const swatches = tools.length === 1 && tools[0].color
+    ? `<span class="queue-job-colours"><span class="queue-job-colour"
+        style="background:${escAttr(tools[0].color)}"></span></span>` : "";
+  const img = j.thumbnail
+    ? `<img src="/api/queue/${encodeURIComponent(j.id)}/thumbnail" alt="" loading="lazy">` : "";
+  return `<div class="queue-job-thumb${j.thumbnail ? "" : " queue-job-thumb-empty"}">${img}${swatches}</div>`;
+}
+
 // All text interpolated below is escaped with escHtml/escAttr (same helpers
 // used by app-service.js and app-stats.js for the same kind of user-entered
 // strings: filenames, free-text requirement fields).
@@ -69,9 +113,13 @@ function _jobHtml(j, place, count) {
   const canMove = count > 1 && (window.SPOOLER_PERMS || []).includes("queue.manage");
   const canCancel = j.status === "queued" || j.status === "assigned";
   const canRemove = _FINISHED.includes(j.status);
+  const info = _jobInfoText(j);
   return `<div class="queue-job" data-job="${escAttr(j.id)}">
+    ${_jobThumbHtml(j)}
     <div class="queue-job-main">
       <div class="queue-job-name">${escHtml(j.filename)}</div>
+      ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
+      ${_jobColoursHtml(j)}
       <div class="queue-job-reqs">${escHtml(j.status === "printing"
         ? `On ${_printerName(j.assigned_printer_id)}` : _jobRequirementsText(j))}</div>
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}
