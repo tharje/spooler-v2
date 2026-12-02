@@ -503,8 +503,10 @@ def _record_events(p):
         state.subscribe(ev, lambda payload, ev=ev, p=p: p.emitted.append(ev))
 
 
-def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers():
+def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers(monkeypatch):
     """Real CC2: ten of these arrived. A busy/preparing status between two idle ones must not re-arm it."""
+    import printers.base as base_mod
+    monkeypatch.setattr(base_mod, "HOT_IDLE_SETTLE_S", 0)     # the settle time has its own tests
     push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 40}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
     p.emitted = []
@@ -519,6 +521,59 @@ def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers():
     at(0, 30)                                   # cooled: armed again
     at(0, 120)
     assert p.emitted.count("nozzle_hot_idle") == 2
+
+
+def test_hot_nozzle_idle_waits_until_the_printer_has_been_idle_a_while(monkeypatch):
+    """A CC1 starting a print with auto-leveling reports "no print" for a moment
+    between leveling and homing, with the nozzle already hot. That must not warn;
+    a nozzle that stays hot on an idle printer still does, a minute later."""
+    import printers.base as base_mod
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    t = [1000.0]
+    monkeypatch.setattr(base_mod.time, "time", lambda: t[0])
+
+    def at(status, nozzle, seconds=5):
+        t[0] += seconds
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+    at(15, 140)          # auto-leveling
+    at(19, 140)          # leveling done
+    at(0, 140)           # the moment of "no print"
+    at(1, 150)           # homing: the print goes on
+    at(16, 200)          # preheating
+    assert p.emitted.count("nozzle_hot_idle") == 0
+    at(0, 200, seconds=5)
+    at(0, 200, seconds=30)
+    assert p.emitted.count("nozzle_hot_idle") == 0           # idle, but not for a minute yet
+    at(0, 200, seconds=30)
+    assert p.emitted.count("nozzle_hot_idle") == 1
+
+
+def test_hot_nozzle_idle_needs_the_cc1_machine_to_be_idle_too(monkeypatch):
+    """CC1 also reports a machine mode (CurrentStatus). While it says printing,
+    leveling, homing or busy, an idle print status is not an idle printer."""
+    import printers.base as base_mod
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    t = [1000.0]
+    monkeypatch.setattr(base_mod.time, "time", lambda: t[0])
+
+    def at(mode, nozzle=200):
+        t[0] += 120
+        p.status = {"PrintInfo": {"Status": 0}, "TempOfNozzle": nozzle, "CurrentStatus": mode}
+        p._check_notifications()
+    for mode in ([1], [5], [9], [7], [2, 1]):
+        at(mode)
+        at(mode)
+    assert p.emitted.count("nozzle_hot_idle") == 0
+    at([0])
+    at([0])
+    assert p.emitted.count("nozzle_hot_idle") == 1
 
 
 # ── cooled-down events: the mirror of the hot-idle warning ───────────────────
@@ -569,9 +624,11 @@ def test_nozzle_cooled_tracks_through_a_print_that_starts_while_hot():
     assert p.emitted.count("nozzle_cooled") == 1
 
 
-def test_nozzle_cooled_threshold_is_independent_of_the_hot_warning():
+def test_nozzle_cooled_threshold_is_independent_of_the_hot_warning(monkeypatch):
     """Own block, own temperature: the hot warning may re-arm while the cooled
     event is still waiting for its own, lower threshold."""
+    import printers.base as base_mod
+    monkeypatch.setattr(base_mod, "HOT_IDLE_SETTLE_S", 0)
     push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 40},
                               "nozzle_cooled": {"enabled": True, "threshold": 25}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")

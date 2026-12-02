@@ -55,6 +55,9 @@ _PLOG_HEARTBEAT_S = 600.0
 # nozzle is SUPPOSED to be hot right then, and the cooled event tells the
 # rest of the story. Still hot after the grace: warn as usual.
 HOT_IDLE_AFTER_PRINT_END_S = 15 * 60
+# A hot nozzle must have been idle this long before the warning: a CC1 starting
+# a print reports "no print" for a moment between auto-leveling and homing.
+HOT_IDLE_SETTLE_S = 60
 
 
 def classify_print_transition(prev_status, cur_status) -> str | None:
@@ -389,6 +392,16 @@ class PrinterConnection:
             return False
         mode = arr[1] if arr[0] == 2 and len(arr) > 1 else arr[0]
         return mode in (4, 5, 6, 7, 8, 9, 10, 11)
+
+    def _machine_idle(self) -> bool:
+        """The machine-level mode (CC1's CurrentStatus) says idle, or the
+        protocol doesn't report one. 1 (printing) counts as not idle here, so
+        a print that is starting isn't taken for an idle printer."""
+        arr = self.status.get("CurrentStatus")
+        if not isinstance(arr, list) or not arr:
+            return True
+        mode = arr[1] if arr[0] == 2 and len(arr) > 1 else arr[0]
+        return mode == 0
 
     def _decoded_printinfo(self) -> dict:
         """Decode PrintInfo hex keys and normalise CC1 time fields.
@@ -872,11 +885,19 @@ class PrinterConnection:
             else:
                 state.publish("print_complete", printer_id=self.id, printer=self.to_dict(), data={"filename": fname})
 
+        # Idle for the hot-nozzle warning: no print, the machine itself idle too,
+        # and that for a while (a print starting passes through "no print").
+        idle_now = is_idle and self._machine_idle()
+        if not idle_now:
+            ns["idle_since"] = None
+        elif ns.get("idle_since") is None:
+            ns["idle_since"] = time.time()
+        settled = idle_now and time.time() - ns["idle_since"] >= HOT_IDLE_SETTLE_S
         if is_idle and wanted("nozzle_idle"):
             thr = s.get("nozzle_idle", {}).get("threshold", 50)
             ended_at = ns.get("print_ended_at") or 0
             just_ended = time.time() - ended_at < HOT_IDLE_AFTER_PRINT_END_S
-            if nozzle > thr and not ns["nozzle_idle_fired"] and not just_ended:
+            if nozzle > thr and not ns["nozzle_idle_fired"] and not just_ended and settled:
                 state.publish("nozzle_hot_idle", printer_id=self.id, printer=self.to_dict(), data={"temp": nozzle})
                 ns["nozzle_idle_fired"] = True
             elif nozzle <= thr - 5:          # a few degrees of margin so a reading hovering at the limit can't repeat it
