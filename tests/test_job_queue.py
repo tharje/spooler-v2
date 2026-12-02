@@ -413,8 +413,10 @@ def test_queued_file_keeps_its_print_info_for_the_start_dialog(tmp_path):
                      b"; filament_colour = #F2754E;#000000\n; filament_type = PETG;PLA\n" + b"x" * 100)
     job_queue.add_job(path, "two.gcode", {})
     info = job_queue.list_jobs()[0]["print_info"]
-    assert info == {"print_time": 4124, "filament_g": 36.21, "color_map": [
-        {"t": 0, "color": "#F2754E", "name": "PETG"}, {"t": 1, "color": "#000000", "name": "PLA"}]}
+    assert info == {"version": job_queue.PRINT_INFO_VERSION, "print_time": 4124, "filament_g": 36.21,
+                    "filament_m": None, "layers": None, "layer_height": None, "height_mm": None,
+                    "color_map": [{"t": 0, "color": "#F2754E", "name": "PETG"},
+                                  {"t": 1, "color": "#000000", "name": "PLA"}]}
 
 
 def test_jobs_queued_before_print_info_get_it_when_listed(tmp_path):
@@ -422,7 +424,9 @@ def test_jobs_queued_before_print_info_get_it_when_listed(tmp_path):
     jobs = job_queue._load()
     del jobs[0]["print_info"]
     job_queue._save(jobs)
-    assert job_queue.list_jobs()[0]["print_info"] == {"print_time": None, "filament_g": None, "color_map": []}
+    info = job_queue.list_jobs()[0]["print_info"]
+    assert info["print_time"] is None and info["color_map"] == []
+    assert info["version"] == job_queue.PRINT_INFO_VERSION
     assert "print_info" in job_queue._load()[0]
 
 
@@ -533,7 +537,7 @@ def test_list_jobs_survives_an_unreadable_gcode_meta(tmp_path, monkeypatch):
         j.pop("print_info", None)
     qf.write_text(json.dumps(jobs))
     monkeypatch.setattr(job_queue, "meta_for_file", lambda path, name: (_ for _ in ()).throw(RuntimeError("boom")))
-    assert job_queue.list_jobs()[0]["print_info"] == {}
+    assert job_queue.list_jobs()[0]["print_info"] == {"version": job_queue.PRINT_INFO_VERSION}   # not read again
 
 
 def test_the_spool_material_is_none_when_spoolman_is_off():
@@ -687,3 +691,59 @@ def test_assigned_job_for_returns_the_printer_one():
     job_queue.QUEUE_FILE.write_text(json.dumps([job]))
     assert job_queue.assigned_job_for("p1")["id"] == "abc"
     assert job_queue.assigned_job_for("p2") is None
+
+
+# ── what the queue page shows: more slicer figures and the preview picture ──
+
+_PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 40)
+
+
+def _with_picture(tmp_path, name="pic.gcode", png=_PNG):
+    import base64
+    b64 = base64.b64encode(png).decode()
+    lines = "\n".join(f"; {b64[i:i + 78]}" for i in range(0, len(b64), 78))
+    path = tmp_path / name
+    path.write_text("; HEADER_BLOCK_START\n; total layer number: 200\n; HEADER_BLOCK_END\n\n"
+                    f"; THUMBNAIL_BLOCK_START\n; thumbnail begin 144x144 {len(b64)}\n{lines}\n"
+                    "; thumbnail end\n; THUMBNAIL_BLOCK_END\nG28\n"
+                    "; filament used [mm] = 9020.5\n; layer_height = 0.2\n; max_z_height: 40.00\n")
+    return path
+
+
+def test_a_queued_file_keeps_its_picture_and_figures(tmp_path):
+    job = job_queue.add_job(_with_picture(tmp_path), "pic.gcode", {})
+    assert job["thumbnail"] == "image/png"
+    path, mime = job_queue.thumbnail(job["id"])
+    assert mime == "image/png" and path.read_bytes() == _PNG
+    info = job["print_info"]
+    assert info["layers"] == 200 and info["layer_height"] == 0.2
+    assert info["filament_m"] == 9.02 and info["height_mm"] == 40.0
+
+
+def test_a_file_without_a_picture_has_none(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
+    assert job["thumbnail"] is None and job_queue.thumbnail(job["id"]) is None
+
+
+def test_deleting_a_job_removes_its_picture(tmp_path):
+    job = job_queue.add_job(_with_picture(tmp_path), "pic.gcode", {})
+    job_queue.delete_job(job["id"])
+    assert job_queue.thumbnail(job["id"]) is None
+    assert not list(job_queue.QUEUE_DIR.glob(f"{job['id']}*"))
+
+
+def test_jobs_from_before_get_figures_and_picture_once(tmp_path, monkeypatch):
+    job = job_queue.add_job(_with_picture(tmp_path), "pic.gcode", {})
+    for p in job_queue.QUEUE_DIR.glob("*.thumb.*"):
+        p.unlink()
+    jobs = job_queue._load()
+    jobs[0]["print_info"] = {"print_time": None, "filament_g": None, "color_map": []}   # the old shape
+    jobs[0].pop("thumbnail")
+    job_queue._save(jobs)
+    listed = job_queue.list_jobs()[0]
+    assert listed["thumbnail"] == "image/png" and listed["print_info"]["layers"] == 200
+    assert job_queue.thumbnail(job["id"]) is not None
+    reads = []
+    monkeypatch.setattr(job_queue, "meta_for_file", lambda *a: reads.append(a) or {})
+    job_queue.list_jobs()
+    assert reads == []                                                    # only once

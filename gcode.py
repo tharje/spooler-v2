@@ -11,6 +11,8 @@ file from either slicer (no fixture file was available while writing this)
 so it degrades gracefully if a key is named differently than expected here.
 """
 
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -21,6 +23,9 @@ from persistence import DATA_DIR, _atomic_write
 GCODE_META_FILE = DATA_DIR / "gcode_meta.json"
 HEAD_BYTES = 64 * 1024
 TAIL_BYTES = 512 * 1024
+THUMB_BYTES = 4 * 1024 * 1024      # slicers put their preview pictures at the top
+# Bumped when parse_gcode_meta learns new keys, so cached parses are redone.
+META_VERSION = 2
 
 # "; key = value" or "; key: value", key may contain letters/digits/underscore.
 _LINE_RE = re.compile(rb"^\s*;\s*([A-Za-z0-9_ ()\[\]]+?)\s*[=:]\s*(.+?)\s*$")
@@ -34,7 +39,17 @@ _KEYS = {
     "filament_density":                     "filament_density",
     "filament_colour":                      "filament_colour",
     "printer_model":                        "printer_model",
+    "total layer number":                   "layers",            # OrcaSlicer/ElegooSlicer header
+    "layer_height":                         "layer_height",
+    "max_z_height":                         "max_z",
+    "nozzle_diameter":                      "nozzle_diameter",
+    "time":                                 "time_s",            # Cura: ";TIME:3352"
+    "layer_count":                          "layers",            # Cura: ";LAYER_COUNT:200"
+    "filament used":                        "filament_used_m",   # Cura: ";Filament used: 9.02m"
 }
+
+_NUMERIC = ("filament_used_mm", "filament_used_g", "filament_density", "layer_height",
+            "max_z", "nozzle_diameter", "filament_used_m", "time_s", "layers")
 
 
 def _decode_lines(blob: bytes):
@@ -58,13 +73,58 @@ def parse_gcode_meta(head: bytes, tail: bytes) -> dict:
             field = _KEYS.get(key)
             if field and field not in found:
                 found[field] = value
-    for numeric_field in ("filament_used_mm", "filament_used_g", "filament_density"):
+    for numeric_field in _NUMERIC:
         if numeric_field in found:
             try:
-                found[numeric_field] = float(found[numeric_field].split(";")[0])
+                found[numeric_field] = float(found[numeric_field].split(";")[0].split(",")[0].rstrip("m"))
             except ValueError:
                 del found[numeric_field]
+    if "layers" in found:
+        found["layers"] = int(found["layers"])
     return found
+
+
+# "; thumbnail begin 144x144 4772" (OrcaSlicer, ElegooSlicer, PrusaSlicer, Cura),
+# "; thumbnail_JPG begin ..." (PrusaSlicer), "; png begin ..." / "; jpg begin ..." (older Elegoo).
+_THUMB_BEGIN = re.compile(rb"^;\s*(thumbnail(?:_([A-Za-z]+))?|png|jpg)\s+begin\s+(\d+)\s*[x*]\s*(\d+)", re.I)
+_THUMB_END = re.compile(rb"^;\s*(thumbnail(?:_[A-Za-z]+)?|png|jpg)\s+end", re.I)
+
+
+def extract_thumbnail(head: bytes) -> tuple[str, bytes] | None:
+    """Pure function: the largest PNG or JPEG preview picture a slicer wrote
+    into the top of a g-code file, as (mime type, bytes), or None. Other
+    picture formats (QOI, ...) are skipped."""
+    best: tuple[int, str, bytes] | None = None
+    lines = head.split(b"\n")
+    i = 0
+    while i < len(lines):
+        m = _THUMB_BEGIN.match(lines[i].strip())
+        i += 1
+        if not m:
+            continue
+        chunks = []
+        while i < len(lines) and not _THUMB_END.match(lines[i].strip()):
+            chunks.append(lines[i].strip().lstrip(b";").strip())
+            i += 1
+        try:
+            data = base64.b64decode(b"".join(chunks), validate=False)
+        except (binascii.Error, ValueError):
+            continue
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif data.startswith(b"\xff\xd8"):
+            mime = "image/jpeg"
+        else:
+            continue
+        area = int(m.group(3)) * int(m.group(4))
+        if best is None or area > best[0]:
+            best = (area, mime, data)
+    return (best[1], best[2]) if best else None
+
+
+def thumbnail_for_file(path: Path) -> tuple[str, bytes] | None:
+    with open(path, "rb") as f:
+        return extract_thumbnail(f.read(THUMB_BYTES))
 
 
 def first_value(meta: dict, field: str) -> str | None:
@@ -87,8 +147,10 @@ def meta_for_file(path: Path, filename: str) -> dict:
     digest = file_sha256(path)
     cache_key = f"{filename}:{digest}"
     cache = _load_cache()
-    if cache_key in cache:
-        return cache[cache_key]
+    # An entry from an older parser (fewer keys) is read again; one from a
+    # file that is gone stays as it is for cached_meta().
+    if cache_key in cache and cache[cache_key].get("_v") == META_VERSION:
+        return _public(cache[cache_key])
     size = path.stat().st_size
     with open(path, "rb") as f:
         head = f.read(HEAD_BYTES)
@@ -96,7 +158,8 @@ def meta_for_file(path: Path, filename: str) -> dict:
             f.seek(max(size - TAIL_BYTES, HEAD_BYTES))
         tail = f.read(TAIL_BYTES)
     meta = parse_gcode_meta(head, tail)
-    cache[cache_key] = meta
+    cache.pop(cache_key, None)                 # re-insert: newest last, for cached_meta()
+    cache[cache_key] = {**meta, "_v": META_VERSION}
     _save_cache(cache)
     return meta
 
@@ -109,7 +172,7 @@ def cached_meta(filename: str) -> dict:
     for key, meta in _load_cache().items():
         if key.rsplit(":", 1)[0] == filename and isinstance(meta, dict):
             found = meta            # insertion order: the last one is the newest
-    return found
+    return _public(found)
 
 
 def _load_cache() -> dict:
@@ -121,3 +184,7 @@ def _load_cache() -> dict:
 
 def _save_cache(cache: dict) -> None:
     _atomic_write(GCODE_META_FILE, json.dumps(cache, indent=1))
+
+
+def _public(meta: dict) -> dict:
+    return {k: v for k, v in meta.items() if k != "_v"}

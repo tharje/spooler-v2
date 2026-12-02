@@ -249,3 +249,38 @@ def test_per_user_printer_override_in_api(two_printers):
     _call("PATCH", "/api/users/worker", boss, {"printers": ["p2"]})
     status, data = _call("GET", "/api/printers", _session("worker"))
     assert status == 200 and {p["id"] for p in data} == {"p2"}
+
+
+# ── the queue's preview pictures ─────────────────────────────────────────────
+
+def _raw_call(method, path, cookie=None):
+    h = object.__new__(http_handler.SPHandler)
+    h.command, h.path, h.request_version, h.requestline = method, path, "HTTP/1.1", f"{method} {path} HTTP/1.1"
+    hdrs = {"Content-Length": "0"}
+    if cookie:
+        hdrs["Cookie"] = f"{auth.SESSION_COOKIE}={cookie}"
+    h.headers = type("H", (dict,), {"get": lambda self, k, d=None: dict.get(self, k, d)})(hdrs)
+    h.client_address = ("10.0.0.9", 1234)
+    h.rfile, h.wfile = io.BytesIO(b""), io.BytesIO()
+    h.server = type("S", (), {})()
+    getattr(h, f"do_{method}")()
+    head, _, body = h.wfile.getvalue().partition(b"\r\n\r\n")
+    return int(head.split(b" ")[1]), head.decode("latin-1"), body
+
+
+def test_queue_picture_needs_a_login_and_serves_the_png(people, tmp_path):
+    import features
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    job_id = "a" * 32
+    job_queue.QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 20
+    (job_queue.QUEUE_DIR / f"{job_id}.thumb.png").write_bytes(png)
+
+    assert _raw_call("GET", f"/api/queue/{job_id}/thumbnail")[0] == 401
+    status, head, body = _raw_call("GET", f"/api/queue/{job_id}/thumbnail", people["gran"])
+    assert status == 200 and body == png and "Content-Type: image/png" in head
+    assert _raw_call("GET", f"/api/queue/{'b' * 32}/thumbnail", people["gran"])[0] == 404
+    assert _raw_call("GET", "/api/queue/..%2F..%2Fetc/thumbnail", people["gran"])[0] == 404
+    features.set_enabled("job_queue", False)
+    assert _raw_call("GET", f"/api/queue/{job_id}/thumbnail", people["gran"])[0] == 403

@@ -31,7 +31,7 @@ from pathlib import Path
 import state
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write
-from gcode import first_value, meta_for_file
+from gcode import first_value, meta_for_file, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
 
 if TYPE_CHECKING:
@@ -74,9 +74,48 @@ def print_info(meta: dict) -> dict:
     tools = [{"t": i, "color": c if re.fullmatch(r"#[0-9A-Fa-f]{6}", c) else "",
               "name": types[i] if i < len(types) else ""}
              for i, c in enumerate(colours) if c or (i < len(types) and types[i])]
-    return {"print_time": _seconds(meta.get("estimated_time")),
+    filament_m = meta.get("filament_used_m")
+    if filament_m is None and meta.get("filament_used_mm") is not None:
+        filament_m = meta["filament_used_mm"] / 1000
+    print_time = _seconds(meta.get("estimated_time"))
+    if print_time is None and meta.get("time_s") is not None:
+        print_time = int(meta["time_s"])
+    return {"version": PRINT_INFO_VERSION,
+            "print_time": print_time,
             "filament_g": meta.get("filament_used_g"),
+            "filament_m": round(filament_m, 2) if filament_m is not None else None,
+            "layers": meta.get("layers"),
+            "layer_height": meta.get("layer_height"),
+            "height_mm": meta.get("max_z"),
             "color_map": tools}
+
+
+# Bumped when print_info() gains fields; older queued jobs are read again (list_jobs).
+PRINT_INFO_VERSION = 2
+_THUMB_EXT = {"image/png": "png", "image/jpeg": "jpg"}
+
+
+def _save_thumbnail(job_id: str, gcode_path: Path) -> str | None:
+    """Keep the slicer's preview picture next to the queued file. Returns its
+    mime type, or None when the file has none (or it can't be read)."""
+    try:
+        found = thumbnail_for_file(gcode_path)
+    except Exception:
+        return None
+    if not found:
+        return None
+    mime, data = found
+    _atomic_write(QUEUE_DIR / f"{job_id}.thumb.{_THUMB_EXT[mime]}", data)
+    return mime
+
+
+def thumbnail(job_id: str) -> tuple[Path, str] | None:
+    """(path, mime type) of a queued job's preview picture, or None."""
+    for mime, ext in _THUMB_EXT.items():
+        path = QUEUE_DIR / f"{job_id}.thumb.{ext}"
+        if path.exists():
+            return path, mime
+    return None
 
 
 def _seconds(text) -> int | None:
@@ -112,13 +151,16 @@ def list_jobs() -> list:
     was kept get it now."""
     with _lock:
         jobs = _load()
-        missing = [j for j in jobs if j.get("source") == "upload" and "print_info" not in j]
+        missing = [j for j in jobs if j.get("source") == "upload"
+                   and (j.get("print_info") or {}).get("version") != PRINT_INFO_VERSION]
         for j in missing:
             path = QUEUE_DIR / f"{j['id']}.gcode"
             try:
                 j["print_info"] = print_info(meta_for_file(path, j["filename"])) if path.exists() else {}
             except Exception:
                 j["print_info"] = {}
+            j["print_info"]["version"] = PRINT_INFO_VERSION        # not again, even when unreadable
+            j["thumbnail"] = _save_thumbnail(j["id"], path) if path.exists() else None
         if missing:
             _save(jobs)
     queued = {j["id"]: i for i, j in enumerate(_queue_order(jobs))}
@@ -171,6 +213,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     dest = QUEUE_DIR / f"{job_id}.gcode"
     QUEUE_DIR.mkdir(parents=True, exist_ok=True)
     local_path.replace(dest)
+    thumb = _save_thumbnail(job_id, dest)
     job = {
         "id": job_id,
         "source": "upload",
@@ -187,6 +230,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "gcode_printer_model": gcode_model,
         "gcode_filament_type": first_value(meta, "filament_type"),
         "print_info": print_info(meta),
+        "thumbnail": thumb,
         "owner": (requirements.get("owner") or "").strip() or None,
         "error": None,
     }
@@ -315,6 +359,8 @@ def delete_job(job_id: str) -> None:
             raise QueueError("Job not found.")
         _save(remaining)
     (QUEUE_DIR / f"{job_id}.gcode").unlink(missing_ok=True)
+    for ext in _THUMB_EXT.values():
+        (QUEUE_DIR / f"{job_id}.thumb.{ext}").unlink(missing_ok=True)
 
 
 # What the slicer is believed to write into printer_model, per printer_type.
