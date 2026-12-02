@@ -195,7 +195,7 @@ Printer configs are saved and reconnect automatically on restart.
 
 - Live filament usage (mm and grams) shown on each printer card while printing
 - All completed, cancelled and failed prints are logged and shown under **Stats → Prints**
-- **Single-material printers** – assign a Spoolman spool to the printer; used grams are deducted automatically after each print
+- **Single-material printers** – assign a Spoolman spool to the printer (pick the material first, then the spool); used grams are deducted automatically after each print
 - **Multi-material (Canvas/AMS)** – link each filament slot to a Spoolman spool; filament is tracked per tray and deducted from the correct spool when the active tray changes
 
 ---
