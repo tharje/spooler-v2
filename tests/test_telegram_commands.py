@@ -127,7 +127,7 @@ class _Printer:
     def to_dict(self):
         return _printing(id=self.id, name=self.name, state=self._state)
 
-    async def _camera_picture(self, max_age_s=20.0, force=False):
+    async def picture_with_light(self):
         self.pictures += 1
         return self._jpeg
 

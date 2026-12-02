@@ -47,6 +47,7 @@ _END_STATUSES     = {9, 8, 14, 0}
 # shot. A guess, not measured against real hardware -- raise it if the
 # picture still shows the toolhead blocking the model.
 PRINT_PICTURE_DELAY_S = 6.0
+LIGHT_SETTLE_S = 2.0          # after switching the light on for a picture, before taking it
 # Printer-lifecycle log rate limit: a printer that is deliberately powered
 # down for hours must not log its attempt lines every 5 s. Identical messages
 # re-log at most once per heartbeat (see PrinterConnection._plog).
@@ -735,6 +736,29 @@ class PrinterConnection:
         if jpeg:
             self._picture_cache = (time.monotonic(), jpeg)
         return jpeg
+
+    async def picture_with_light(self, settle_s: float = LIGHT_SETTLE_S) -> bytes | None:
+        """A fresh camera picture for someone who asked for one: if the light
+        is off, it is switched on for the picture and off again afterwards.
+        A light that was already on is left alone."""
+        if not self.camera_url or not self.connected:
+            return None
+        we_turned_it_on = False
+        try:
+            if self.supports_light and self._light_state() is False:
+                we_turned_it_on = True
+                try:
+                    await self.set_light(True)
+                    await asyncio.sleep(settle_s)     # let the camera adjust to the light
+                except Exception as e:
+                    print(f"[Printer {self.name}] Could not turn the light on for the picture: {type(e).__name__}")
+            return await self._camera_picture(force=we_turned_it_on, max_age_s=5)
+        finally:
+            if we_turned_it_on:
+                try:
+                    await self.set_light(False)
+                except Exception as e:
+                    print(f"[Printer {self.name}] Could not turn the light back off after the picture: {type(e).__name__}")
 
     async def _save_print_picture(self, entry_id: str) -> None:
         """Keep a picture of the finished print with its history entry. Runs

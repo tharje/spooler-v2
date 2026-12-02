@@ -200,7 +200,7 @@ async def _picture(pr) -> bytes | None:
     if not is_enabled("camera"):
         return None
     try:
-        return await pr._camera_picture(max_age_s=5)
+        return await pr.picture_with_light()
     except Exception:
         return None
 
