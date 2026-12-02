@@ -477,6 +477,8 @@ main {
   color: var(--text-dim-strong);
   font-style: italic;
 }
+.canvas-offline .canvas-tray-offline { opacity: .75; }
+.canvas-offline .canvas-tray-count { font-style: italic; }
 .canvas-tray:hover {
   border-color: var(--accent);
   cursor: pointer;

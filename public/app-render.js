@@ -122,7 +122,7 @@ function renderPrinter(printer) {
     ${printing ? datasetRowHtml(printer) : ""}
 
     <!-- Spool (hidden for canvas printers — tray linking handles assignment) -->
-    ${!printer.status?.canvas_info?.canvas_list?.length ? (() => {
+    ${!printer.status?.canvas_info?.canvas_list?.length && !_offlineCanvasSlots(printer) ? (() => {
       const s = spools.find(sp => printerByLocation(spoolAssignedTo(sp))?.id === printer.id);
       const pct = s ? spoolPct(s) : 0;
       const isEmpty = s && spoolRemaining(s) === 0;
@@ -147,6 +147,7 @@ function renderPrinter(printer) {
     })() : ""}
 
     <!-- Canvas / multi-material trays (CC2 with canvas unit) -->
+    ${_offlineCanvasHtml(printer)}
     ${(() => {
       const ci = printer.status?.canvas_info;
       if (!ci || !ci.canvas_list?.length) return "";
@@ -434,3 +435,43 @@ function openPrinterSettings(id) {
   document.getElementById("input-name").focus();
 }
 
+
+
+// A Canvas printer that is offline (its trays aren't reported then) still has spools linked to its slots. Show those slots
+// instead of the single-spool row, which would show at most one of them.
+// Returns the number of slots to show, or 0 when there is nothing to show.
+function _offlineCanvasSlots(printer) {
+  // Online without Canvas data means no Canvas (or none attached now): the single-spool row.
+  if (printer.connected || printer.status?.canvas_info?.canvas_list?.length) return 0;
+  const linked = Object.keys(trayMap[printer.id] || {}).map(Number).filter(n => Number.isInteger(n) && n >= 0);
+  if (!linked.length) return 0;
+  return Math.max(4, Math.max(...linked) + 1);         // a Canvas unit has four slots
+}
+
+function _offlineCanvasHtml(printer) {
+  const count = _offlineCanvasSlots(printer);
+  if (!count) return "";
+  const pid = printer.id;
+  const slots = Array.from({ length: count }, (_, trayId) => {
+    const linkedId    = (trayMap[pid] || {})[String(trayId)];
+    const linkedSpool = linkedId != null ? spools.find(s => s.id === linkedId) : null;
+    const chip = linkedSpool
+      ? `<div class="canvas-tray-spool" title="${escAttr(spoolName(linkedSpool))}">
+           <div class="canvas-tray-spool-dot" style="background:${escAttr(spoolColorHex(linkedSpool))}"></div>
+           <span>${escHtml(spoolName(linkedSpool))}</span>
+         </div>`
+      : `<div class="canvas-tray-spool canvas-tray-spool-empty">No spool</div>`;
+    const dot = linkedSpool ? spoolColorHex(linkedSpool) : "var(--border)";
+    const label = linkedSpool?.filament?.material || "–";
+    return `<div class="canvas-tray canvas-tray-offline" onclick="openTrayPicker('${escAttr(pid)}', ${trayId})">
+      <div class="canvas-tray-num">${trayId + 1}</div>
+      <div class="canvas-tray-dot" style="background:${escAttr(dot)}"></div>
+      <div class="canvas-tray-label">${escHtml(label)}</div>
+      ${chip}
+    </div>`;
+  }).join("");
+  return `<div class="card-canvas canvas-offline">
+    <div class="canvas-header">Canvas <span class="canvas-tray-count">linked spools · printer not reporting</span></div>
+    <div class="canvas-trays">${slots}</div>
+  </div>`;
+}
