@@ -65,6 +65,7 @@ import dataset
 import job_queue
 import print_requests
 import idle_guard
+import telegram_commands
 import update_check
 import uploads
 from backup import check_startup_backup, daily_backup_loop
@@ -196,6 +197,7 @@ async def main() -> None:
     asyncio.create_task(print_requests.sync_loop())
     asyncio.create_task(idle_guard.watch_loop())
     asyncio.create_task(update_check.check_loop())
+    asyncio.create_task(telegram_commands.poll_loop())
     asyncio.create_task(_service_daily())
 
     # Let the plain HTTP server (port HTTP_PORT) also adopt WebSocket upgrade
