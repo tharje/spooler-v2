@@ -147,3 +147,54 @@ async def test_cc1_and_cc2_light_commands(monkeypatch):
     await p2.set_light(False)
     assert sent[0][2]["LightStatus"]["SecondLight"] is True
     assert sent[1][2] == {"LightStatus": {"SecondLight": False}}
+
+
+# ── a picture someone asked for (Telegram /status, /picture) ─────────────────
+
+def _with_camera(printer, light_on, jpeg=b"JPEG"):
+    printer.camera_url = "http://cam"
+    printer._light_state = lambda: light_on
+    grabs = []
+
+    async def picture(max_age_s=20.0, force=False):
+        grabs.append((printer.calls[:], force))
+        return jpeg
+    printer._camera_picture = picture
+    return grabs
+
+
+@pytest.mark.asyncio
+async def test_asked_picture_switches_a_dark_light_on_and_off_again(printer):
+    grabs = _with_camera(printer, light_on=False)
+    assert await printer.picture_with_light(settle_s=0) == b"JPEG"
+    assert grabs == [([True], True)]          # taken with the light on, never a cached dark one
+    assert printer.calls == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_asked_picture_leaves_a_light_that_is_on_alone(printer):
+    grabs = _with_camera(printer, light_on=True)
+    await printer.picture_with_light(settle_s=0)
+    assert printer.calls == [] and grabs == [([], False)]
+
+
+@pytest.mark.asyncio
+async def test_asked_picture_turns_the_light_off_even_when_the_grab_fails(printer):
+    _with_camera(printer, light_on=False)
+
+    async def boom(max_age_s=20.0, force=False):
+        raise RuntimeError("camera gone")
+    printer._camera_picture = boom
+    with pytest.raises(RuntimeError):
+        await printer.picture_with_light(settle_s=0)
+    assert printer.calls == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_asked_picture_without_light_or_camera(printer):
+    grabs = _with_camera(printer, light_on=None)       # light state unknown: leave it
+    printer.supports_light = False
+    await printer.picture_with_light(settle_s=0)
+    assert printer.calls == [] and len(grabs) == 1
+    printer.camera_url = ""
+    assert await printer.picture_with_light(settle_s=0) is None

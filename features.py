@@ -139,6 +139,13 @@ FEATURES: dict = {
         description="Send notifications to a Telegram chat through your own bot.",
         requires=("notifications",), requires_config=("telegram.token", "telegram.chat_id"),
     ),
+    "telegram_commands": Feature(
+        key="telegram_commands", name="Telegram commands", default=False,
+        description="Ask the Telegram bot for /status or a /picture of a printer from the chat set up under "
+                    "Notifications → Telegram. Only that chat is answered, and the commands only read: "
+                    "nothing can control a printer from Telegram.",
+        requires_config=("telegram.token", "telegram.chat_id"),
+    ),
     "notify_discord": Feature(
         key="notify_discord", name="Discord notifications", default=True,
         description="Send notifications to a Discord channel through a webhook.",
