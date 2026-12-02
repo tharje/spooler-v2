@@ -70,20 +70,35 @@ function _jobInfoText(j) {
   }
   if (pi.filament_g != null) bits.push(`${Number(pi.filament_g).toFixed(1)} g`);
   if (pi.filament_m != null) bits.push(`${Number(pi.filament_m).toFixed(2)} m`);
-  const types = [...new Set((pi.color_map || []).map(t => t.name).filter(Boolean))];
+  const types = [...new Set(_usedTools(j).map(t => t.name).filter(Boolean))];
   if (types.length) bits.push(types.join(" + "));
   if (pi.layers) bits.push(`${pi.layers} layers`);
   if (pi.layer_height) bits.push(`${Number(pi.layer_height).toFixed(2)} mm`);
   return bits.join(" · ");
 }
 
+// The filaments the slice uses: a project's filament with 0 g isn't printed.
+function _usedTools(j) {
+  return (j.print_info?.color_map || []).filter(t => t.g == null || t.g > 0);
+}
+
+// A multicolour print: one square per filament with its type and grams.
+function _jobColoursHtml(j) {
+  const tools = _usedTools(j);
+  if (tools.length < 2) return "";
+  return `<div class="queue-job-tools">${tools.map(t => `<span class="queue-job-tool">
+      <span class="queue-job-swatch" style="background:${escAttr(t.color || "transparent")}"></span>${
+      escHtml([t.name, t.g != null ? `${Number(t.g).toFixed(1)} g` : ""].filter(Boolean).join(" "))}</span>`).join("")}</div>`;
+}
+
 // The slicer's preview picture, or an empty square when the file has none
-// (or the job is a file on the printer's own storage).
+// (or the job is a file on the printer's own storage). A single filament's
+// colour shows as a dot on it; several get their own line (_jobColoursHtml).
 function _jobThumbHtml(j) {
-  const colours = (j.print_info?.color_map || []).map(t => t.color).filter(Boolean);
-  const swatches = colours.length
-    ? `<span class="queue-job-colours">${colours.map(c =>
-        `<span class="queue-job-colour" style="background:${escAttr(c)}"></span>`).join("")}</span>` : "";
+  const tools = _usedTools(j);
+  const swatches = tools.length === 1 && tools[0].color
+    ? `<span class="queue-job-colours"><span class="queue-job-colour"
+        style="background:${escAttr(tools[0].color)}"></span></span>` : "";
   const img = j.thumbnail
     ? `<img src="/api/queue/${encodeURIComponent(j.id)}/thumbnail" alt="" loading="lazy">` : "";
   return `<div class="queue-job-thumb${j.thumbnail ? "" : " queue-job-thumb-empty"}">${img}${swatches}</div>`;
@@ -104,6 +119,7 @@ function _jobHtml(j, place, count) {
     <div class="queue-job-main">
       <div class="queue-job-name">${escHtml(j.filename)}</div>
       ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
+      ${_jobColoursHtml(j)}
       <div class="queue-job-reqs">${escHtml(j.status === "printing"
         ? `On ${_printerName(j.assigned_printer_id)}` : _jobRequirementsText(j))}</div>
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}

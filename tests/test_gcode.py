@@ -113,3 +113,11 @@ def test_an_older_cached_parse_is_read_again(tmp_path):
     assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12}
     assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12}
     assert "_v" not in gcode.cached_meta("a.gcode")
+
+
+def test_grams_per_filament_and_the_total():
+    meta = gcode.parse_gcode_meta(b"", b"; filament used [g] = 40.10, 22.30, 0.00\n; total filament used [g] = 62.40\n")
+    assert meta["filament_used_g_tools"] == [40.1, 22.3, 0.0] and meta["filament_used_g"] == 62.4
+    only = gcode.parse_gcode_meta(b"", b"; filament used [g] = 12.3\n")       # PrusaSlicer without a total line
+    assert only["filament_used_g"] == 12.3 and only["filament_used_g_tools"] == [12.3]
+    assert "filament_used_g_tools" not in gcode.parse_gcode_meta(b"", b"; filament used [g] = n/a\n")

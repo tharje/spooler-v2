@@ -747,3 +747,19 @@ def test_jobs_from_before_get_figures_and_picture_once(tmp_path, monkeypatch):
     monkeypatch.setattr(job_queue, "meta_for_file", lambda *a: reads.append(a) or {})
     job_queue.list_jobs()
     assert reads == []                                                    # only once
+
+
+def test_a_multicolour_file_keeps_grams_per_filament(tmp_path):
+    path = tmp_path / "multi.gcode"
+    path.write_bytes(b"; filament used [g] = 40.10, 22.30, 0.00\n; total filament used [g] = 62.40\n"
+                     b"; filament_colour = #F2754E;#FFFFFF;#000000\n; filament_type = PLA;PLA;PETG\n")
+    info = job_queue.add_job(path, "multi.gcode", {})["print_info"]
+    assert info["filament_g"] == 62.4
+    assert [(t["color"], t["name"], t["g"]) for t in info["color_map"]] == [
+        ("#F2754E", "PLA", 40.1), ("#FFFFFF", "PLA", 22.3), ("#000000", "PETG", 0.0)]   # all kept for the start dialog
+
+
+def test_one_filament_gets_no_grams_per_tool(tmp_path):
+    path = tmp_path / "one.gcode"
+    path.write_bytes(b"; filament used [g] = 12.3\n; filament_colour = #F2754E\n; filament_type = PETG\n")
+    assert "g" not in job_queue.add_job(path, "one.gcode", {})["print_info"]["color_map"][0]

@@ -25,14 +25,14 @@ HEAD_BYTES = 64 * 1024
 TAIL_BYTES = 512 * 1024
 THUMB_BYTES = 4 * 1024 * 1024      # slicers put their preview pictures at the top
 # Bumped when parse_gcode_meta learns new keys, so cached parses are redone.
-META_VERSION = 2
+META_VERSION = 3
 
 # "; key = value" or "; key: value", key may contain letters/digits/underscore.
 _LINE_RE = re.compile(rb"^\s*;\s*([A-Za-z0-9_ ()\[\]]+?)\s*[=:]\s*(.+?)\s*$")
 
 _KEYS = {
     "filament used [mm]":                   "filament_used_mm",
-    "filament used [g]":                    "filament_used_g",
+    "filament used [g]":                    "filament_used_g_tools",   # one per filament: "10.10, 20.30"
     "total filament used [g]":              "filament_used_g",
     "estimated printing time (normal mode)": "estimated_time",
     "filament_type":                        "filament_type",
@@ -81,6 +81,16 @@ def parse_gcode_meta(head: bytes, tail: bytes) -> dict:
                 del found[numeric_field]
     if "layers" in found:
         found["layers"] = int(found["layers"])
+    if "filament_used_g_tools" in found:
+        try:
+            tools = [float(x) for x in re.split(r"[;,]", found["filament_used_g_tools"]) if x.strip()]
+        except ValueError:
+            tools = []
+        if tools:
+            found["filament_used_g_tools"] = tools
+            found.setdefault("filament_used_g", round(sum(tools), 2))
+        else:
+            del found["filament_used_g_tools"]
     return found
 
 

@@ -71,9 +71,13 @@ def print_info(meta: dict) -> dict:
     tool in the slice ("color_map" as the CC2 reports it for its own files)."""
     colours = [c.strip() for c in (meta.get("filament_colour") or "").split(";")]
     types = [t.strip() for t in (meta.get("filament_type") or "").split(";")]
+    grams = meta.get("filament_used_g_tools") or []
     tools = [{"t": i, "color": c if re.fullmatch(r"#[0-9A-Fa-f]{6}", c) else "",
               "name": types[i] if i < len(types) else ""}
              for i, c in enumerate(colours) if c or (i < len(types) and types[i])]
+    if len(grams) == len(colours) and len(grams) > 1:
+        for tool in tools:
+            tool["g"] = grams[tool["t"]]       # 0 for a project filament the slice doesn't use
     filament_m = meta.get("filament_used_m")
     if filament_m is None and meta.get("filament_used_mm") is not None:
         filament_m = meta["filament_used_mm"] / 1000
@@ -91,7 +95,7 @@ def print_info(meta: dict) -> dict:
 
 
 # Bumped when print_info() gains fields; older queued jobs are read again (list_jobs).
-PRINT_INFO_VERSION = 2
+PRINT_INFO_VERSION = 3
 _THUMB_EXT = {"image/png": "png", "image/jpeg": "jpg"}
 
 

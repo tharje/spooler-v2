@@ -1850,6 +1850,9 @@ main {
 .queue-job-thumb-empty { border: 1px dashed var(--border); }
 .queue-job-colours { position: absolute; right: 3px; bottom: 3px; display: flex; gap: 2px; }
 .queue-job-colour { width: 9px; height: 9px; border-radius: 50%; border: 1px solid rgba(0,0,0,.35); }
+.queue-job-tools { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-top: 4px; }
+.queue-job-tool { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.queue-job-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--text-muted); flex: none; }
 .queue-job-added { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .queue-job-error { color: var(--red); font-size: 12px; margin-top: 2px; }
 .queue-job-status { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--surface); color: var(--text-muted); flex: none; }
