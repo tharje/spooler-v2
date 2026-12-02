@@ -523,6 +523,25 @@ main {
   flex-wrap: wrap;
 }
 .controls-spacer { flex: 1; }
+/* The dedicated power button: icon-only, sized like the other small controls. */
+.card-power-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+}
+.card-power-btn svg { width: 15px; height: 15px; }
+
+/* Settings-defined webhook buttons: their own row under the print controls,
+   so they never wrap into (and push around) the control row itself. */
+.card-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px 12px;
+}
 .card-speed {
   width: 100%;
   display: flex;
@@ -1615,6 +1634,18 @@ main {
 .notif-chip:hover span { border-color: var(--accent); }
 .notif-chip input:checked + span { border-color: var(--accent); color: var(--accent); background: rgba(255,107,43,.12); font-weight: 600; }
 .notif-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Settings -> Webhook buttons: each button is an expandable notification-style
+   row; its body is a stacked form. */
+#settings-button-list { padding-top: 18px; }
+.webhook-editor { display: flex; flex-direction: column; gap: 12px; }
+.webhook-editor textarea {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); padding: 8px 10px; font-size: 14px; font-family: inherit;
+  width: 100%; box-sizing: border-box; outline: none; resize: vertical;
+}
+.webhook-editor textarea:focus { border-color: var(--accent); }
+.webhook-editor .modal-actions { margin-top: 2px; }
 
 /* ─── Statistics (T14) ───────────────────────────────────────────────────── */
 .stats-panel { width: min(640px, 100vw); }

@@ -8,6 +8,7 @@ gets its persistence files redirected into a fresh tmp_path automatically.
 import pytest
 
 import backup
+import buttons
 import channels
 import config
 import features
@@ -44,6 +45,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(push, "NOTIF_PREFS_FILE", tmp_path / "notification_prefs.json")
     monkeypatch.setattr(push, "PUSH_SUBS_FILE", tmp_path / "push_subscriptions.json")
     monkeypatch.setattr(push, "_push_subs", [])
+    monkeypatch.setattr(buttons, "BUTTONS_FILE", tmp_path / "buttons.json")
     monkeypatch.setattr(features, "FEATURES_FILE", tmp_path / "features.json")
     # _FORCE_DISABLED and _on_change_callbacks are plain module-level globals,
     # not file-backed -- without resetting them, a callback registered (or a

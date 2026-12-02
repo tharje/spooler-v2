@@ -319,6 +319,8 @@ document.getElementById("btn-integrations-save")?.addEventListener("click", asyn
 const _GATED_SETTINGS_PAGES = [
   { feature: "backup",        btnId: "btn-settings-goto-backup",        page: () => _settingsBackupPage },
   { feature: "notifications", btnId: "btn-settings-goto-notifications", page: () => _settingsNotifPage },
+  { feature: "webhook_buttons", btnId: "btn-settings-goto-buttons", page: () => _settingsButtonsPage,
+    requires: "settings.manage" },
 ];
 
 function _applyFeatures(list) {
@@ -338,9 +340,10 @@ function _applyFeatures(list) {
   const spoolsBtn = document.getElementById("btn-spools");
   if (spoolsBtn) spoolsBtn.style.display = featureEnabled("spoolman") ? "" : "none";
 
-  _GATED_SETTINGS_PAGES.forEach(({ feature, btnId, page }) => {
+  _GATED_SETTINGS_PAGES.forEach(({ feature, btnId, page, requires }) => {
     const btn = document.getElementById(btnId);
-    const enabled = featureEnabled(feature);
+    const permitted = !requires || (window.SPOOLER_PERMS || []).includes(requires);
+    const enabled = featureEnabled(feature) && permitted;
     if (btn) btn.style.display = enabled ? "" : "none";
     // If that page is open when its feature gets turned off (e.g. toggled
     // from another tab), don't leave the user stranded on a now-hidden page.
@@ -350,6 +353,7 @@ function _applyFeatures(list) {
     }
   });
 
+  if (typeof renderSidebarButtons === "function") renderSidebarButtons();
   if (_settingsFeaturesPage && _settingsFeaturesPage.style.display !== "none") {
     _renderFeaturesList();
   }
@@ -360,7 +364,7 @@ const _FEATURE_GROUPS = [
   { title: "Notifications", keys: ["notifications"] },
   { title: "Integrations",  keys: ["mqtt_integration"] },
   { title: "Data",          keys: ["backup", "statistics", "service_log"] },
-  { title: "Printing",      keys: ["job_queue", "print_requests", "advanced_control"] },
+  { title: "Printing",      keys: ["job_queue", "print_requests", "webhook_buttons", "advanced_control"] },
   { title: "Services",      keys: ["spoolman", "update_check"] },
 ];
 
