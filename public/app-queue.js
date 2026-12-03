@@ -14,6 +14,8 @@ let _queueFormOpen = false;
 let _queueView = localStorage.getItem("spooler.queueView") === "board" ? "board" : "list";
 // Show only this project's jobs (null: all of them).
 let _queueProject = null;
+// Filament and printer filters above the list and board ("" = all).
+let _queueMaterial = "", _queuePrinter = "";
 
 async function _queueCall(method, path, body) {
   const r = await fetch(path, {
@@ -215,6 +217,43 @@ function _projectFilterHtml() {
     ${names.map(n => _projectChipHtml(n, _queueProject === n ? " is-on" : "")).join("")}</div>`;
 }
 
+// The filament types a job uses: its own requirement, else what the slicer wrote.
+function _jobMaterials(j) {
+  if (j.material) return [j.material.trim().toUpperCase()];
+  const used = _usedTools(j).map(t => (t.name || "").trim().toUpperCase()).filter(Boolean);
+  if (used.length) return [...new Set(used)];
+  return j.gcode_filament_type ? [j.gcode_filament_type.trim().toUpperCase()] : [];
+}
+
+// Whether a job belongs with this printer: on it, ready on it, tied to it, or
+// still free for any printer of its type.
+function _jobForPrinter(j, pid) {
+  if (j.assigned_printer_id) return j.assigned_printer_id === pid;
+  if (j.printer_id) return j.printer_id === pid;
+  if (j.status !== "queued") return false;
+  const p = printers[pid];
+  return !j.printer_type || (p && p.printer_type === j.printer_type);
+}
+
+// Pure, for the tests: the jobs that pass the project, filament and printer filters.
+function queueFiltered(jobs, project, material, printerId) {
+  return jobs.filter(j => (!project || j.project === project)
+    && (!material || _jobMaterials(j).includes(material))
+    && (!printerId || _jobForPrinter(j, printerId)));
+}
+
+function _queueFilterBarHtml() {
+  const mats = [...new Set(_queueJobs.flatMap(_jobMaterials))].sort();
+  const opt = (v, label, cur) => `<option value="${escAttr(v)}"${v === cur ? " selected" : ""}>${escHtml(label)}</option>`;
+  const on = _queueMaterial || _queuePrinter || _queueProject;
+  return `<div class="queue-filters">
+    <label>Filament<select id="q-filter-material">${opt("", "All", _queueMaterial)}${mats.map(m => opt(m, m, _queueMaterial)).join("")}</select></label>
+    <label>Printer<select id="q-filter-printer">${opt("", "All", _queuePrinter)}${Object.values(printers)
+      .map(p => opt(p.id, p.name, _queuePrinter)).join("")}</select></label>
+    ${on ? '<button class="btn btn-secondary btn-sm" data-filters-reset="1">Reset filters</button>' : ""}
+  </div>`;
+}
+
 function _jobNoteHtml(j) {
   if (_noteEdit && _noteEdit.id === j.id) {
     return `<div class="queue-note-edit">
@@ -331,7 +370,8 @@ function renderQueue() {
   const host = document.getElementById("queue-body");
   // the server sends them next-first: what's printing, jobs ready on a printer, then the waiting ones in order
   if (_queueProject && !_queueProjects().includes(_queueProject)) _queueProject = null;
-  const shown = _queueJobs.filter(j => !_queueProject || j.project === _queueProject);
+  if (_queuePrinter && !printers[_queuePrinter]) _queuePrinter = "";
+  const shown = queueFiltered(_queueJobs, _queueProject, _queueMaterial, _queuePrinter);
   _queuePlan = queueSchedule(_queueJobs, printers, Date.now());
   const printing = shown.filter(j => j.status === "printing");
   const active = shown.filter(j => j.status === "queued" || j.status === "assigned");
@@ -366,6 +406,7 @@ function renderQueue() {
       </div>
     </details>
     ${_queueTimesHtml(_queuePlan)}
+    ${_queueFilterBarHtml()}
     ${_projectFilterHtml()}
     <div class="queue-view-switch" role="tablist" aria-label="Queue view">
       <button class="queue-view-btn${_queueView === "list" ? " is-on" : ""}" data-view="list" role="tab"
@@ -614,6 +655,9 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
       .catch(e => toast(e.message, true));
   } else if (t.dataset.snapshot) {
     openSnapshot(t.dataset.snapshot);
+  } else if (t.dataset.filtersReset) {
+    _queueMaterial = ""; _queuePrinter = ""; _queueProject = null;
+    renderQueue();
   } else if (t.dataset.projectFilter !== undefined) {
     _queueProject = t.dataset.projectFilter || null;
     renderQueue();
@@ -670,6 +714,12 @@ queuePanel.addEventListener("drop", (e) => {
 });
 
 document.getElementById("queue-body").addEventListener("change", (ev) => {
+  if (ev.target.id === "q-filter-material" || ev.target.id === "q-filter-printer") {
+    if (ev.target.id === "q-filter-material") _queueMaterial = ev.target.value;
+    else _queuePrinter = ev.target.value;
+    renderQueue();
+    return;
+  }
   if (ev.target.id === "queue-file-input" && ev.target.files[0]) {
     _uploadToQueue(ev.target.files[0]);
     ev.target.value = "";

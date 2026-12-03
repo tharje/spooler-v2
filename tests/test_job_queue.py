@@ -973,3 +973,38 @@ def test_a_job_without_a_print_time_makes_the_rest_unsure():
     assert r["jobs"]["a"]["end"] is None and r["jobs"]["b"]["end"] is None
     assert r["printers"]["cc1"]["unsure"] is True and r["printers"]["cc1"]["secs"] == 100
 
+
+# ── the filament and printer filters (queueFiltered in app-queue.js) ─────────
+
+def test_the_queue_filters_by_filament_printer_and_project():
+    import json
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    src = (Path(__file__).resolve().parent.parent / "public" / "app-queue.js").read_text()
+    fns = "".join(re.search(rf"function {n}\(.*?\n\}}\n", src, re.S).group(0)
+                  for n in ("_usedTools", "_jobMaterials", "_jobForPrinter", "queueFiltered"))
+    jobs = [
+        {"id": "a", "status": "queued", "material": "petg", "printer_type": "cc1", "printer_id": None,
+         "assigned_printer_id": None, "project": "Garmin"},
+        {"id": "b", "status": "queued", "material": None, "printer_type": None, "printer_id": "cc2",
+         "assigned_printer_id": None, "print_info": {"color_map": [{"name": "PLA", "g": 5}, {"name": "TPU", "g": 0}]}},
+        {"id": "c", "status": "printing", "material": None, "gcode_filament_type": "PETG", "printer_type": "cc1",
+         "printer_id": None, "assigned_printer_id": "cc1"},
+        {"id": "d", "status": "done", "material": "PLA", "printer_type": None, "printer_id": None,
+         "assigned_printer_id": "cc2"},
+    ]
+    script = fns + f"""
+      const printers = {{cc1: {{id: "cc1", printer_type: "cc1"}}, cc2: {{id: "cc2", printer_type: "cc2"}}}};
+      const jobs = {json.dumps(jobs)};
+      const ids = (...a) => queueFiltered(jobs, ...a).map(j => j.id).join("");
+      console.log(JSON.stringify([ids(null, "PETG", ""), ids(null, "PLA", ""), ids(null, "TPU", ""),
+        ids(null, "", "cc1"), ids(null, "", "cc2"), ids("Garmin", "PETG", "cc1"), ids(null, "PLA", "cc1")]));"""
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["ac", "bd", "", "ac", "bd", "a", ""]
+
