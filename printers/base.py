@@ -1142,6 +1142,15 @@ class PrinterConnection:
     async def _check_print_transition(self) -> None:
         pi = self._decoded_printinfo()
         cur_status = pi.get("Status")
+        # A CC1 starting a print with auto-leveling reports "no print" (0) for a
+        # moment between leveling and homing, while its machine mode (CurrentStatus)
+        # is still busy. That is not the end of the print (it once logged a
+        # cancelled print, stopped the queue job and switched the light off): skip
+        # the sample and keep the status from before, so the next one isn't taken
+        # for a new start either. A real stop sets the machine idle as well.
+        if (cur_status == 0 and self._last_print_status in ACTIVE_STATUSES - PRINTING_STATUSES
+                and not self._machine_idle()):
+            return
         event = classify_print_transition(self._last_print_status, cur_status)
 
         # Safety net: a print that had been extruding but whose last status was some other
