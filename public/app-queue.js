@@ -266,6 +266,7 @@ function _jobHtml(j, place, count, draggable = false) {
       ${_jobColoursHtml(j)}
       <div class="queue-job-reqs">${escHtml(j.status === "printing"
         ? `On ${_printerName(j.assigned_printer_id)}` : _jobRequirementsText(j))}</div>
+      ${j.status === "assigned" ? `<div class="queue-job-ready">Ready on ${escHtml(_printerName(j.assigned_printer_id))}</div>` : ""}
       ${_jobEtaHtml(j)}
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}
       ${j.error ? `<div class="queue-job-error">${escHtml(j.error)}</div>` : ""}
@@ -363,10 +364,12 @@ function _listHtml(printing, active, finished) {
 }
 
 // ── Board (kanban) ───────────────────────────────────────────────────────────
-// Waiting → On a printer (one lane per printer: printing now, ready to start)
-// → Check it (printed, no verdict yet) → Finished. Waiting cards can be dragged
-// to another place, or onto a printer to be its next job; a card dragged from
-// Check it to Finished is marked OK. Every move also has a button, for keyboards.
+// Waiting (the job ready on a printer first, then the queue in order) →
+// Printing (one lane per printer) → Check it (printed, no verdict yet) →
+// Finished. A waiting card can be dragged to another place, or onto a printer
+// to start it there: it becomes that printer's job and the start dialog opens
+// (filament slot, levelling, time-lapse …); a busy printer gets it next. A card
+// dragged from Check it to Finished is marked OK. Every move also has a button.
 
 function _boardCol(key, title, count, body, hint = "") {
   return `<section class="board-col" data-drop="${key}">
@@ -376,22 +379,25 @@ function _boardCol(key, title, count, body, hint = "") {
 }
 
 function _boardHtml(shown) {
-  const waiting = shown.filter(j => j.status === "queued");
+  const waiting = [...shown.filter(j => j.status === "assigned"), ...shown.filter(j => j.status === "queued")];
   const check = shown.filter(j => ["done", "error", "stopped"].includes(j.status) && !j.result);
   const finished = shown.filter(j => j.status === "cancelled" || (_FINISHED.includes(j.status) && j.result));
-  const canMove = (window.SPOOLER_PERMS || []).includes("queue.manage");
+  const perms = window.SPOOLER_PERMS || [];
+  const canMove = perms.includes("queue.manage");
+  const canStart = perms.includes("print.start");
   const lanes = Object.values(printers).map(p => {
-    const here = shown.filter(j => (j.status === "printing" || j.status === "assigned") && j.assigned_printer_id === p.id);
+    const here = shown.filter(j => j.status === "printing" && j.assigned_printer_id === p.id);
     const off = p.connected === false || p.state === "offline";
     return `<div class="board-lane${off ? " is-off" : ""}" data-drop="printer" data-printer="${escAttr(p.id)}">
       <div class="board-lane-h">${escHtml(p.name)}<span>${escHtml(off ? "offline" : (p.state || ""))}</span></div>
-      ${here.map(j => _jobHtml(j)).join("") || `<div class="board-empty">${canMove ? "Drop a job here to print it next" : "Nothing here"}</div>`}
+      ${here.map(j => _jobHtml(j)).join("") || `<div class="board-empty">${canStart && !off ? "Drop a job here to start it" : "Nothing printing"}</div>`}
     </div>`;
   }).join("");
   return `<div class="queue-board">
     ${_boardCol("waiting", "Waiting", waiting.length,
-      waiting.map((j, n) => _jobHtml(j, n, waiting.length, canMove)).join("") || '<div class="board-empty">Nothing waiting.</div>')}
-    ${_boardCol("printers", "On a printer", shown.filter(j => j.status === "printing" || j.status === "assigned").length, lanes)}
+      waiting.map((j, n) => _jobHtml(j, n, waiting.length,
+        canMove || (j.status === "assigned" && canStart))).join("") || '<div class="board-empty">Nothing waiting.</div>')}
+    ${_boardCol("printers", "Printing", shown.filter(j => j.status === "printing").length, lanes)}
     ${_boardCol("check", "Check it", check.length, check.map(j => _jobHtml(j, undefined, undefined, _canWriteNote(j))).join("") || '<div class="board-empty">Nothing to check.</div>',
       check.length ? "Take it off the plate and say how it came out" : "")}
     ${_boardCol("finished", "Finished", finished.length, finished.slice(0, 20).map(j => _jobHtml(j)).join("") || '<div class="board-empty">—</div>')}
@@ -410,20 +416,26 @@ async function _boardDrop(jobId, target, beforeId, printerId) {
   if (!job) return;
   const id = encodeURIComponent(jobId);
   try {
-    if (target === "waiting" && job.status === "queued") {
-      const order = _queueJobs.filter(j => j.status === "queued" && j.id !== jobId);
-      const nAssigned = _queueJobs.filter(j => j.status === "assigned").length;
+    if (target === "waiting" && (job.status === "queued" || job.status === "assigned")) {
+      // the place in the whole queue as the server counts it: ready jobs first, then the waiting ones
+      const order = [..._queueJobs.filter(j => j.status === "assigned"), ..._queueJobs.filter(j => j.status === "queued")]
+        .filter(j => j.id !== jobId);
       const at = beforeId ? order.findIndex(j => j.id === beforeId) : order.length;
-      await _queueCall("PATCH", `/api/queue/${id}`, { move_to: nAssigned + Math.max(0, at) });
-    } else if (target === "printer" && job.status === "queued" && printerId) {
-      const r = await _queueCall("PATCH", `/api/queue/${id}`, { printer_id: printerId });
-      // still waiting (the printer is busy): put it first among the waiting ones, after
-      // the jobs already ready on a printer, so it is that printer's next
-      if (r.job && r.job.status === "queued") {
-        const nAssigned = _queueJobs.filter(j => j.status === "assigned").length;
-        await _queueCall("PATCH", `/api/queue/${id}`, { move_to: nAssigned });
+      await _queueCall("PATCH", `/api/queue/${id}`, { move_to: Math.max(0, at) });
+    } else if (target === "printer" && printerId && (job.status === "queued" || job.status === "assigned")) {
+      let ready = job;
+      if (!(job.status === "assigned" && job.assigned_printer_id === printerId)) {
+        // tie it to that printer and put it first, so the printer takes it if it is free
+        await _queueCall("PATCH", `/api/queue/${id}`, { printer_id: printerId });
+        ready = (await _queueCall("PATCH", `/api/queue/${id}`, { move_to: 0 })).job || job;
       }
-      toast(`Next on ${_printerName(printerId)}: ${job.filename}`);
+      await loadQueue();
+      if (ready.status === "assigned" && ready.assigned_printer_id === printerId) {
+        openQueueStartOpts(ready);          // the usual start dialog; nothing starts until Start in it
+      } else {
+        toast(`${_printerName(printerId)} is busy: ${job.filename} prints there next`);
+      }
+      return;
     } else if (target === "finished" && _FINISHED.includes(job.status) && !job.result && job.status !== "cancelled") {
       await _queueCall("PATCH", `/api/queue/${id}`, { result: "ok" });
     } else {
