@@ -237,6 +237,29 @@ function _jobNoteHtml(j) {
 // The schedule renderQueue() worked out, for the job cards.
 let _queuePlan = { jobs: {}, printers: {} };
 
+// A printing job's progress bar, from its printer's live status (the same
+// percentage as the printer card); updateQueueProgress() keeps it moving.
+function _jobProgressHtml(j) {
+  if (j.status !== "printing") return "";
+  const p = printers[j.assigned_printer_id];
+  const pct = p ? getProgress(p) : null;
+  return `<div class="queue-progress" data-progress-printer="${escAttr(j.assigned_printer_id)}"
+      role="progressbar" aria-valuemin="0" aria-valuemax="100"${pct == null ? "" : ` aria-valuenow="${pct}"`}>
+    <div class="queue-progress-bar"><div class="queue-progress-fill" style="width:${pct || 0}%"></div></div>
+    <span class="queue-progress-text">${pct == null ? "Starting…" : `${pct} %`}</span></div>`;
+}
+
+// A printer's status came in: move the bars of the jobs printing on it, without
+// redrawing the whole queue (a note being written stays as it is).
+function updateQueueProgress(p) {
+  document.querySelectorAll(`.queue-progress[data-progress-printer="${CSS.escape(p.id)}"]`).forEach(el => {
+    const pct = getProgress(p);
+    el.querySelector(".queue-progress-fill").style.width = `${pct || 0}%`;
+    el.querySelector(".queue-progress-text").textContent = pct == null ? "Starting…" : `${pct} %`;
+    if (pct != null) el.setAttribute("aria-valuenow", pct);
+  });
+}
+
 function _jobEtaHtml(j) {
   const at = _queuePlan.jobs[j.id];
   if (!at || !at.end) return "";
@@ -267,6 +290,7 @@ function _jobHtml(j, place, count, draggable = false) {
       <div class="queue-job-reqs">${escHtml(j.status === "printing"
         ? `On ${_printerName(j.assigned_printer_id)}` : _jobRequirementsText(j))}</div>
       ${j.status === "assigned" ? `<div class="queue-job-ready">Ready on ${escHtml(_printerName(j.assigned_printer_id))}</div>` : ""}
+      ${_jobProgressHtml(j)}
       ${_jobEtaHtml(j)}
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}
       ${j.error ? `<div class="queue-job-error">${escHtml(j.error)}</div>` : ""}

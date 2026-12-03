@@ -210,6 +210,7 @@ function handleMessage(msg) {
       _noteServerTime(msg.printer.server_time);
       printers[msg.printer.id] = msg.printer;
       renderPrinter(msg.printer);
+      if (typeof updateQueueProgress === "function") updateQueueProgress(msg.printer);
       if (msg.printer.id === _currentFilePrinterId) updateUploadUi();
       syncEmptyState();
       _checkActiveTrayChange(msg.printer);
