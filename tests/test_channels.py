@@ -134,6 +134,33 @@ async def test_print_ended_closes_the_queued_job_with_its_end_state(tmp_path, en
     assert job["error"] == ("Nozzle clog" if status == "error" else None)
 
 
+async def test_a_queued_print_takes_its_reference_project_and_note_into_the_history(tmp_path):
+    import job_queue
+    import persistence
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    await _queued_printing_job(tmp_path)
+    job_id = job_queue.list_jobs()[0]["id"]
+    job_queue.update_job(job_id, {"reference": "ORD-1042", "project": "Garmin", "note": "tree support"})
+    state.publish("print_started", printer_id="p1", data={"filename": "a.gcode"})
+    await state.publish_now("print_ended", printer_id="p1", data={"end_state": "complete", "error": None})
+    entry = {"id": "h1", "filename": "a.gcode"}
+    await state.publish_now("print_logging", printer_id="p1", data={"entry": entry})
+    assert entry == {"id": "h1", "filename": "a.gcode", "queue_job_id": job_id,
+                     "reference": "ORD-1042", "project": "Garmin", "note": "tree support"}
+    # the entry is saved; a later change on the job follows it there
+    persistence.append_history(entry)
+    job_queue.update_job(job_id, {"reference": "ORD-1043"})
+    saved = next(e for e in persistence.load_history() if e["id"] == "h1")
+    assert saved["reference"] == "ORD-1043" and saved["project"] == "Garmin"
+
+
+async def test_a_print_not_from_the_queue_gets_no_labels(tmp_path):
+    entry = {"id": "h2", "filename": "manual.gcode"}
+    await state.publish_now("print_logging", printer_id="p9", data={"entry": entry})
+    assert entry == {"id": "h2", "filename": "manual.gcode"}
+
+
 # ── auto-light ───────────────────────────────────────────────────────────────
 # Only the light-ON side migrates: light-off is sequenced with the
 # end-of-print picture inside the machine (it must stay on for the shot),

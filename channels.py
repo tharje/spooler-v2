@@ -102,8 +102,12 @@ def _wire_job_queue() -> None:
         data = payload["data"]
         job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"))
 
+    async def logging(payload: dict) -> None:
+        job_queue.label_history_entry(payload["printer_id"], payload["data"]["entry"])
+
     state.subscribe("print_started", started)
     state.subscribe("print_ended", ended)
+    state.subscribe("print_logging", logging)
 
 
 def _wire_auto_light() -> None:
