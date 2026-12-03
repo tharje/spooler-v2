@@ -228,6 +228,18 @@ def test_the_owner_may_set_their_jobs_project_and_note_together(people, monkeypa
     assert status == 200 and written == [{"project": "Lego", "note": "blue"}]
 
 
+@pytest.mark.parametrize("change", [{"move_to": 0}, {"printer_id": "p1"}])
+def test_placing_a_job_or_tying_it_to_a_printer_needs_queue_manage(people, monkeypatch, change):
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _fake_job("kid"))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: _fake_job("kid"))
+    status, data = _call("PATCH", "/api/queue/job1", people["kid"], change)
+    assert status == 403 and data["need"] == "queue.manage"
+    status, _ = _call("PATCH", "/api/queue/job1", people["boss"], change)
+    assert status == 200
+
+
 def test_a_note_does_not_sneak_a_move_past_the_permission_check(people, monkeypatch):
     import features
     monkeypatch.setattr(features, "is_enabled", lambda *_: True)

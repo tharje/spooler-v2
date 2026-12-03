@@ -283,6 +283,32 @@ def test_print_again_refuses_a_job_still_in_the_queue_or_without_its_file(tmp_pa
         job_queue.print_again(job["id"])
 
 
+def test_a_job_can_be_moved_straight_to_a_place(tmp_path):
+    ids = [job_queue.add_job(_gcode(tmp_path, f"{n}.gcode"), f"{n}.gcode", {})["id"] for n in "abcd"]
+    job_queue.update_job(ids[3], {"move_to": 0})
+    assert [j["id"] for j in job_queue.list_jobs()] == [ids[3], ids[0], ids[1], ids[2]]
+    job_queue.update_job(ids[3], {"move_to": 99})                      # past the end: last
+    assert [j["id"] for j in job_queue.list_jobs()] == [ids[0], ids[1], ids[2], ids[3]]
+    job_queue.update_job(ids[0], {"move_to": 2})
+    assert [j["id"] for j in job_queue.list_jobs()] == [ids[1], ids[2], ids[0], ids[3]]
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(ids[0], {"move_to": "top"})
+
+
+def test_a_waiting_job_can_be_tied_to_a_printer_and_back(tmp_path):
+    state.printers["a"] = FakePrinter("a", "cc1", state_="printing")
+    state.printers["b"] = FakePrinter("b", "cc1")
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"printer_type": "cc1"})
+    job_queue.assign_ready_jobs()
+    assert job_queue.get_job(job["id"])["assigned_printer_id"] == "b"
+    moved = job_queue.update_job(job["id"], {"printer_id": "a"})        # a is busy: it waits for a
+    assert moved["printer_id"] == "a" and moved["status"] == "queued" and moved["assigned_printer_id"] is None
+    again = job_queue.update_job(job["id"], {"printer_id": ""})          # any printer again: b takes it
+    assert again["printer_id"] is None and again["assigned_printer_id"] == "b"
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(job["id"], {"printer_id": "nope"})
+
+
 def test_update_job_refuses_unknown_job():
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job("nope", {"priority": 1})
