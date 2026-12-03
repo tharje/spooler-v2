@@ -2382,7 +2382,9 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
    The board (New → Approved → In queue → Printing → Done, Declined) uses the
    page's full width; the requester's own list stays at the normal width. */
 .side-panel.page.requests-panel .side-panel-body > .req-board { max-width: none; }
-.side-panel.page .side-panel-body > .queue-board { max-width: none; }
+/* The queue uses the whole page: form, totals, filters, list and board alike. */
+#panel-queue.page .side-panel-header > *,
+#panel-queue.page .side-panel-body > * { max-width: none; }
 .req-board { display: grid; grid-template-columns: repeat(6, minmax(180px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
 .req-col { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; min-height: 120px; }
 .req-col h4 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
