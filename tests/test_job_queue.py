@@ -241,6 +241,14 @@ def test_project_and_note_can_be_changed_together_after_printing(tmp_path):
     assert job_queue.list_jobs()[0]["project"] == "Kalibrering"
 
 
+def test_a_job_takes_an_order_number_by_the_historys_rules(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"reference": " 4711 "})
+    assert job["reference"] == "4711"
+    assert job_queue.update_job(job["id"], {"reference": ""})["reference"] is None
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(job["id"], {"reference": "x" * 41})
+
+
 def test_update_job_refuses_unknown_job():
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job("nope", {"priority": 1})

@@ -29,8 +29,9 @@ import uuid
 from pathlib import Path
 
 import state
+import stats
 from features import is_enabled
-from persistence import DATA_DIR, _atomic_write
+from persistence import DATA_DIR, _atomic_write, update_history_entry
 from gcode import first_value, meta_for_file, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
 
@@ -52,8 +53,12 @@ NOTE_MAX = 500
 # A project the job belongs to ("Calibration", "Drill guide"), for colour and filtering.
 PROJECT_MAX = 40
 # What can be changed on a job whatever state it is in, also after it has printed.
-LABEL_FIELDS = ("note", "project")
+# They follow the print into its history entry (reference is the history's own
+# "Reference number", e.g. an order number).
+LABEL_FIELDS = ("note", "project", "reference")
 _lock = threading.Lock()
+# printer id -> the job whose print just ended there, until its history entry is written
+_just_ended: dict[str, str] = {}
 
 
 class QueueError(Exception):
@@ -214,9 +219,22 @@ def clean_project(text) -> str | None:
     return text[:PROJECT_MAX].rstrip() or None
 
 
+def clean_reference(value) -> str | None:
+    """An order or reference number as stored: the history's own rules, None when empty."""
+    try:
+        return stats.clean_reference(value) or None
+    except ValueError as e:
+        raise QueueError(str(e))
+
+
+def _history_labels(job: dict) -> dict:
+    """The job's labels as they go into its print's history entry."""
+    return {"reference": job.get("reference") or "", "project": job.get("project"), "note": job.get("note")}
+
+
 def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     """Validate, move the file into the queue folder and append a job record.
-    requirements: printer_type, printer_id, material, colour, note, project (all optional/None),
+    requirements: printer_type, printer_id, material, colour, note, project, reference (all optional/None),
     quantity (default 1), priority (default 0, higher = sooner)."""
     name = sanitize_filename(filename)
     quantity = max(1, int(requirements.get("quantity") or 1))
@@ -255,6 +273,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "owner": (requirements.get("owner") or "").strip() or None,
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
+        "reference": clean_reference(requirements.get("reference")),
         "error": None,
     }
     with _lock:
@@ -293,6 +312,7 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "owner": (requirements.get("owner") or "").strip() or None,
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
+        "reference": clean_reference(requirements.get("reference")),
         "error": None,
     }
     with _lock:
@@ -305,8 +325,9 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
 def update_job(job_id: str, changes: dict) -> dict:
     """Priority and quantity can be edited any time; a job still in the queue
     can also be moved one place up or down ({"move": "up"|"down"}, see _move)
-    or cancelled. The note and project can be changed whatever state the job
-    is in, also after it has printed. Nothing else is editable once a job exists (re-add instead)."""
+    or cancelled. The note, project and reference can be changed whatever state
+    the job is in, also after it has printed; a job already in the history
+    takes its print's history entry along. Nothing else is editable once a job exists (re-add instead)."""
     if "move" in changes:
         with _lock:
             jobs = _load()
@@ -322,8 +343,12 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["note"] = clean_note(changes["note"])
                 if "project" in changes:
                     job["project"] = clean_project(changes["project"])
+                if "reference" in changes:
+                    job["reference"] = clean_reference(changes["reference"])
                 if changes and set(changes) <= set(LABEL_FIELDS):
                     _save(jobs)
+                    if job.get("history_id"):
+                        update_history_entry(job["history_id"], _history_labels(job))
                     return job
                 if job["status"] not in ("queued", "assigned") and changes.get("status") != "cancelled":
                     raise QueueError("That job is no longer in the queue.")
@@ -597,6 +622,25 @@ def print_ended(printer_id: str, end_state: str, message: str | None = None) -> 
         job["error"] = message if job["status"] == "error" else None
         job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         _save(jobs)
+        _just_ended[printer_id] = job["id"]
+
+
+def label_history_entry(printer_id: str, entry: dict) -> None:
+    """The print that just ended on this printer is being written to the history:
+    if it was a queue job, the entry gets the job's reference, project and note
+    (and the job remembers the entry, so later changes to them follow)."""
+    job_id = _just_ended.pop(printer_id, None)
+    if job_id is None:
+        return
+    with _lock:
+        jobs = _load()
+        job = next((j for j in jobs if j["id"] == job_id), None)
+        if job is None:
+            return
+        job["history_id"] = entry["id"]
+        _save(jobs)
+    entry["queue_job_id"] = job_id
+    entry.update({k: v for k, v in _history_labels(job).items() if v})
 
 
 def expire_unstarted(now: float | None = None) -> None:

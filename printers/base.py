@@ -1298,6 +1298,8 @@ class PrinterConnection:
                     entry["material"] = info["material"]
                 if info.get("vendor"):
                     entry["vendor"] = info["vendor"]
+                # Last word before it's saved: a queue job adds its reference, project and note.
+                await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
                 await loop.run_in_executor(None, append_history, entry)
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()

@@ -7,7 +7,9 @@ const btnQueue    = document.getElementById("btn-queue");
 let _queueJobs = [];
 let _queueUploading = false;
 // The note and project being written, kept here so a re-render (a print ending) doesn't lose them.
-let _noteEdit = null;   // { id, text, project }
+let _noteEdit = null;   // { id, text, project, reference }
+// Whether "Add to queue" is folded out, kept across re-renders.
+let _queueFormOpen = true;
 // Show only this project's jobs (null: all of them).
 let _queueProject = null;
 
@@ -147,8 +149,12 @@ function _projectFilterHtml() {
 function _jobNoteHtml(j) {
   if (_noteEdit && _noteEdit.id === j.id) {
     return `<div class="queue-note-edit">
-      <input class="queue-project-input" type="text" maxlength="40" list="queue-project-list"
-        placeholder="Project (optional), e.g. Calibration" value="${escAttr(_noteEdit.project)}" />
+      <div class="queue-edit-row">
+        <input class="queue-project-input" type="text" maxlength="40" list="queue-project-list"
+          placeholder="Project, e.g. Calibration" value="${escAttr(_noteEdit.project)}" />
+        <input class="queue-reference-input" type="text" maxlength="40"
+          placeholder="Order no." value="${escAttr(_noteEdit.reference)}" />
+      </div>
       <textarea class="queue-note-input" maxlength="500" rows="3"
         placeholder="e.g. Support in the tunnel; start after the flow test">${escHtml(_noteEdit.text)}</textarea>
       <div class="queue-note-buttons">
@@ -173,7 +179,8 @@ function _jobHtml(j, place, count) {
     ${_jobThumbHtml(j)}
     <div class="queue-job-main">
       ${j.project ? _projectChipHtml(j.project) : ""}
-      <div class="queue-job-name">${escHtml(j.filename)}</div>
+      <div class="queue-job-name">${escHtml(j.filename)}${j.reference
+        ? ` <span class="ref-badge" title="Order number">#${escHtml(j.reference)}</span>` : ""}</div>
       ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
       ${_jobColoursHtml(j)}
       <div class="queue-job-reqs">${escHtml(j.status === "printing"
@@ -192,7 +199,7 @@ function _jobHtml(j, place, count) {
         ? `<button class="btn btn-primary btn-sm" data-start="${escAttr(j.id)}">Plate clear – start</button>`
         : ""}
       ${_canWriteNote(j) && !(_noteEdit && _noteEdit.id === j.id)
-        ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Note / project</button>` : ""}
+        ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Details</button>` : ""}
       ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}">Cancel</button>` : ""}
       ${canRemove ? `<button class="btn btn-secondary btn-sm" data-remove="${escAttr(j.id)}">Remove</button>` : ""}
     </div>
@@ -212,7 +219,7 @@ function renderQueue() {
   const active = shown.filter(j => j.status === "queued" || j.status === "assigned");
   const finished = shown.filter(j => _FINISHED.includes(j.status));
   host.innerHTML = `
-    <details class="queue-form" open>
+    <details class="queue-form"${_queueFormOpen ? " open" : ""}>
       <summary>Add to queue</summary>
       <div class="queue-dropzone" id="queue-dropzone">Drop a .gcode file here, or
         <button class="btn btn-secondary btn-sm" id="btn-queue-pick">choose a file</button>
@@ -227,7 +234,9 @@ function renderQueue() {
         <label>Colour<input id="q-colour" type="text" maxlength="40" placeholder="e.g. Black" /></label>
         <label>Quantity<input id="q-quantity" type="number" min="1" value="1" /></label>
         <label>Project<input id="q-project" type="text" maxlength="40" list="queue-project-list"
-          placeholder="Optional, e.g. Calibration" /></label>
+          placeholder="e.g. Calibration" /></label>
+        <label>Order no.<input id="q-reference" type="text" maxlength="40"
+          placeholder="Optional" /></label>
         <label class="queue-form-wide">Note<textarea id="q-note" maxlength="500" rows="2"
           placeholder="Optional, e.g. start after the flow test"></textarea></label>
       </div>
@@ -254,6 +263,7 @@ function _uploadToQueue(file) {
   const params = new URLSearchParams({
     name: file.name, printer_type: v("q-printer-type"), printer_id: v("q-printer-id"),
     material: v("q-material"), colour: v("q-colour"), quantity: v("q-quantity"), note: v("q-note"), project: v("q-project"),
+    reference: v("q-reference"),
   });
   const prog = document.getElementById("queue-upload-progress");
   const bar = document.getElementById("queue-upload-bar");
@@ -278,6 +288,7 @@ function _uploadToQueue(file) {
     if (xhr.status === 200 && body.ok) {
       status.textContent = "Added to queue";
       document.getElementById("q-note").value = "";
+      document.getElementById("q-reference").value = "";
       toast(`Added to queue: ${file.name}`);
       loadQueue();
     } else {
@@ -306,7 +317,8 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
       .then(loadQueue).catch(e => toast(e.message, true));
   } else if (t.dataset.note) {
     const job = _queueJobs.find(j => j.id === t.dataset.note);
-    _noteEdit = { id: t.dataset.note, text: (job && job.note) || "", project: (job && job.project) || "" };
+    _noteEdit = { id: t.dataset.note, text: (job && job.note) || "", project: (job && job.project) || "",
+                  reference: (job && job.reference) || "" };
     renderQueue();
     const input = document.querySelector(".queue-note-input");
     if (input) input.focus();
@@ -317,9 +329,9 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     _noteEdit = null;
     renderQueue();
   } else if (t.dataset.noteSave) {
-    const edit = _noteEdit || { text: "", project: "" };
+    const edit = _noteEdit || { text: "", project: "", reference: "" };
     _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.noteSave)}`,
-               { note: edit.text, project: edit.project })
+               { note: edit.text, project: edit.project, reference: edit.reference })
       .then(() => { _noteEdit = null; return loadQueue(); }).catch(e => toast(e.message, true));
   } else if (t.dataset.remove) {
     _queueCall("DELETE", `/api/queue/${encodeURIComponent(t.dataset.remove)}`)
@@ -327,9 +339,14 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
   }
 });
 
+document.getElementById("queue-body").addEventListener("toggle", (ev) => {
+  if (ev.target.classList.contains("queue-form")) _queueFormOpen = ev.target.open;
+}, true);
+
 document.getElementById("queue-body").addEventListener("input", (ev) => {
   if (ev.target.classList.contains("queue-note-input") && _noteEdit) _noteEdit.text = ev.target.value;
   if (ev.target.classList.contains("queue-project-input") && _noteEdit) _noteEdit.project = ev.target.value;
+  if (ev.target.classList.contains("queue-reference-input") && _noteEdit) _noteEdit.reference = ev.target.value;
 });
 
 document.getElementById("queue-body").addEventListener("change", (ev) => {

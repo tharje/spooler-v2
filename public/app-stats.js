@@ -378,7 +378,7 @@ function _visiblePrints() {
     if (from && day < from) return false;
     if (to && day > to) return false;
     if (pr && e.printer_id !== pr) return false;
-    if (q && !`${e.filename || ""} ${e.reference || ""}`.toLowerCase().includes(q)) return false;
+    if (q && !`${e.filename || ""} ${e.reference || ""} ${e.project || ""} ${e.note || ""}`.toLowerCase().includes(q)) return false;
     return true;
   });
 }
@@ -413,6 +413,7 @@ function renderPrints() {
     const title = _el("div", "print-row-title");
     title.append(_el("span", "print-row-name", e.filename || "Unnamed print"));
     if (e.reference) title.append(_el("span", "ref-badge", "#" + e.reference));
+    if (e.project) title.append(_projectTag(e.project));
     const layerPart = e.total_layers
       ? ` · ${_endStateOf(e) === "complete" ? e.total_layers : (e.current_layer || 0)}/${e.total_layers} layers`
       : "";
@@ -427,6 +428,13 @@ function renderPrints() {
     frag.append(row);
   });
   host.replaceChildren(frag);
+}
+
+// The project a queued print belonged to, in the queue's colour for it.
+function _projectTag(name) {
+  const tag = _el("span", "print-project", name);
+  if (typeof _projectColour === "function") tag.style.setProperty("--proj", _projectColour(name));
+  return tag;
 }
 
 function _fact(label, value) {
@@ -508,6 +516,8 @@ function _renderPrintDetail() {
     facts.append(_fact("Layers", `${atLayer} / ${e.total_layers}`));
   }
   if (e.owner) facts.append(_fact("Started by", e.owner));
+  if (e.project) facts.append(_fact("Project", e.project));
+  if (e.note) facts.append(_fact("Queue note", e.note));
   if (e.material || e.vendor) facts.append(_fact("Material", [e.vendor, e.material].filter(Boolean).join(" ")));
   if (Array.isArray(e.spools) && e.spools.length) {
     const names = e.spools.map(sp => {
