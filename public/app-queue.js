@@ -6,8 +6,10 @@ const queuePanel = document.getElementById("panel-queue");
 const btnQueue    = document.getElementById("btn-queue");
 let _queueJobs = [];
 let _queueUploading = false;
-// The note being written, kept here so a re-render (a print ending) doesn't lose it.
-let _noteEdit = null;   // { id, text }
+// The note and project being written, kept here so a re-render (a print ending) doesn't lose them.
+let _noteEdit = null;   // { id, text, project }
+// Show only this project's jobs (null: all of them).
+let _queueProject = null;
 
 async function _queueCall(method, path, body) {
   const r = await fetch(path, {
@@ -115,9 +117,38 @@ function _canWriteNote(j) {
     || (perms.includes("job.cancel_own") && j.owner === window.SPOOLER_USER);
 }
 
+// The projects in use, most used first, for the filter and the suggestions.
+function _queueProjects() {
+  const count = {};
+  _queueJobs.forEach(j => { if (j.project) count[j.project] = (count[j.project] || 0) + 1; });
+  return Object.keys(count).sort((a, b) => count[b] - count[a] || a.localeCompare(b));
+}
+
+// A project's colour, the same every time for the same name.
+function _projectColour(name) {
+  let h = 0;
+  for (const ch of name.toLowerCase()) h = (h * 31 + ch.codePointAt(0)) % 360;
+  return `hsl(${h} 65% 55%)`;
+}
+
+function _projectChipHtml(name, extra = "") {
+  return `<button class="queue-project${extra}" data-project-filter="${escAttr(name)}"
+    style="--proj:${_projectColour(name)}" title="Show only ${escAttr(name)}">${escHtml(name)}</button>`;
+}
+
+function _projectFilterHtml() {
+  const names = _queueProjects();
+  if (!names.length) return "";
+  return `<div class="queue-project-filter">
+    <button class="queue-project queue-project-all${_queueProject ? "" : " is-on"}" data-project-filter="">All</button>
+    ${names.map(n => _projectChipHtml(n, _queueProject === n ? " is-on" : "")).join("")}</div>`;
+}
+
 function _jobNoteHtml(j) {
   if (_noteEdit && _noteEdit.id === j.id) {
     return `<div class="queue-note-edit">
+      <input class="queue-project-input" type="text" maxlength="40" list="queue-project-list"
+        placeholder="Project (optional), e.g. Calibration" value="${escAttr(_noteEdit.project)}" />
       <textarea class="queue-note-input" maxlength="500" rows="3"
         placeholder="e.g. Support in the tunnel; start after the flow test">${escHtml(_noteEdit.text)}</textarea>
       <div class="queue-note-buttons">
@@ -141,6 +172,7 @@ function _jobHtml(j, place, count) {
   return `<div class="queue-job" data-job="${escAttr(j.id)}">
     ${_jobThumbHtml(j)}
     <div class="queue-job-main">
+      ${j.project ? _projectChipHtml(j.project) : ""}
       <div class="queue-job-name">${escHtml(j.filename)}</div>
       ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
       ${_jobColoursHtml(j)}
@@ -160,7 +192,7 @@ function _jobHtml(j, place, count) {
         ? `<button class="btn btn-primary btn-sm" data-start="${escAttr(j.id)}">Plate clear – start</button>`
         : ""}
       ${_canWriteNote(j) && !(_noteEdit && _noteEdit.id === j.id)
-        ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">${j.note ? "Edit note" : "Add note"}</button>` : ""}
+        ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Note / project</button>` : ""}
       ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}">Cancel</button>` : ""}
       ${canRemove ? `<button class="btn btn-secondary btn-sm" data-remove="${escAttr(j.id)}">Remove</button>` : ""}
     </div>
@@ -174,9 +206,11 @@ function _printerOptionsHtml() {
 function renderQueue() {
   const host = document.getElementById("queue-body");
   // the server sends them next-first: what's printing, jobs ready on a printer, then the waiting ones in order
-  const printing = _queueJobs.filter(j => j.status === "printing");
-  const active = _queueJobs.filter(j => j.status === "queued" || j.status === "assigned");
-  const finished = _queueJobs.filter(j => _FINISHED.includes(j.status));
+  if (_queueProject && !_queueProjects().includes(_queueProject)) _queueProject = null;
+  const shown = _queueJobs.filter(j => !_queueProject || j.project === _queueProject);
+  const printing = shown.filter(j => j.status === "printing");
+  const active = shown.filter(j => j.status === "queued" || j.status === "assigned");
+  const finished = shown.filter(j => _FINISHED.includes(j.status));
   host.innerHTML = `
     <details class="queue-form" open>
       <summary>Add to queue</summary>
@@ -192,14 +226,19 @@ function renderQueue() {
         <label>Material<input id="q-material" type="text" maxlength="40" placeholder="e.g. PLA" /></label>
         <label>Colour<input id="q-colour" type="text" maxlength="40" placeholder="e.g. Black" /></label>
         <label>Quantity<input id="q-quantity" type="number" min="1" value="1" /></label>
+        <label>Project<input id="q-project" type="text" maxlength="40" list="queue-project-list"
+          placeholder="Optional, e.g. Calibration" /></label>
         <label class="queue-form-wide">Note<textarea id="q-note" maxlength="500" rows="2"
           placeholder="Optional, e.g. start after the flow test"></textarea></label>
       </div>
+      <datalist id="queue-project-list">${_queueProjects().map(n =>
+        `<option value="${escAttr(n)}"></option>`).join("")}</datalist>
       <div id="queue-upload-progress" class="files-upload-progress" style="display:none">
         <div id="queue-upload-bar" class="files-upload-bar"></div>
         <span id="queue-upload-status"></span>
       </div>
     </details>
+    ${_projectFilterHtml()}
     ${printing.length ? `<div class="service-h">Printing</div>
       <div class="service-card">${printing.map(j => _jobHtml(j)).join("")}</div>` : ""}
     <div class="service-h">In queue</div>
@@ -214,7 +253,7 @@ function _uploadToQueue(file) {
   const v = (id) => document.getElementById(id).value;
   const params = new URLSearchParams({
     name: file.name, printer_type: v("q-printer-type"), printer_id: v("q-printer-id"),
-    material: v("q-material"), colour: v("q-colour"), quantity: v("q-quantity"), note: v("q-note"),
+    material: v("q-material"), colour: v("q-colour"), quantity: v("q-quantity"), note: v("q-note"), project: v("q-project"),
   });
   const prog = document.getElementById("queue-upload-progress");
   const bar = document.getElementById("queue-upload-bar");
@@ -267,16 +306,20 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
       .then(loadQueue).catch(e => toast(e.message, true));
   } else if (t.dataset.note) {
     const job = _queueJobs.find(j => j.id === t.dataset.note);
-    _noteEdit = { id: t.dataset.note, text: (job && job.note) || "" };
+    _noteEdit = { id: t.dataset.note, text: (job && job.note) || "", project: (job && job.project) || "" };
     renderQueue();
     const input = document.querySelector(".queue-note-input");
     if (input) input.focus();
+  } else if (t.dataset.projectFilter !== undefined) {
+    _queueProject = t.dataset.projectFilter || null;
+    renderQueue();
   } else if (t.dataset.noteCancel) {
     _noteEdit = null;
     renderQueue();
   } else if (t.dataset.noteSave) {
-    const text = _noteEdit ? _noteEdit.text : "";
-    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.noteSave)}`, { note: text })
+    const edit = _noteEdit || { text: "", project: "" };
+    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.noteSave)}`,
+               { note: edit.text, project: edit.project })
       .then(() => { _noteEdit = null; return loadQueue(); }).catch(e => toast(e.message, true));
   } else if (t.dataset.remove) {
     _queueCall("DELETE", `/api/queue/${encodeURIComponent(t.dataset.remove)}`)
@@ -286,6 +329,7 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
 
 document.getElementById("queue-body").addEventListener("input", (ev) => {
   if (ev.target.classList.contains("queue-note-input") && _noteEdit) _noteEdit.text = ev.target.value;
+  if (ev.target.classList.contains("queue-project-input") && _noteEdit) _noteEdit.project = ev.target.value;
 });
 
 document.getElementById("queue-body").addEventListener("change", (ev) => {

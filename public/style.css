@@ -1875,6 +1875,20 @@ main {
 .queue-form-grid textarea:focus { border-color: var(--accent); }
 .queue-note-buttons { display: flex; gap: 6px; margin-top: 6px; }
 .queue-form-wide { grid-column: 1 / -1; }
+.queue-project { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; font-weight: 600;
+  padding: 2px 10px 2px 8px; margin-bottom: 4px; border-radius: 999px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--proj, var(--text-muted)) 55%, transparent);
+  background: color-mix(in srgb, var(--proj, var(--text-muted)) 16%, transparent); color: var(--text); }
+.queue-project::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--proj, var(--text-muted)); }
+.queue-project-all::before { display: none; }
+.queue-project.is-on { outline: 2px solid var(--proj, var(--accent)); outline-offset: 1px; }
+.queue-project-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 4px; }
+.queue-project-filter .queue-project { margin-bottom: 0; font-size: 13px; padding: 4px 12px 4px 10px; }
+.queue-project-input { margin-bottom: 6px; }
+.queue-project-input {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); font: inherit; font-size: 14px; padding: 8px 10px; width: 100%; outline: none; }
+.queue-project-input:focus { border-color: var(--accent); }
 .queue-job-status { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--surface); color: var(--text-muted); flex: none; }
 .queue-status-assigned { background: rgba(255,107,43,.14); color: var(--accent); }
 .queue-status-printing { background: rgba(59,130,246,.14); color: var(--blue); }

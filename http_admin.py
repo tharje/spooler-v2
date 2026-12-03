@@ -364,7 +364,7 @@ class AdminMixin:
 
     @requires_feature("job_queue")
     def _handle_queue_upload(self):
-        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=&note=
+        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=&note=&project=
         with the raw file as the request body -- same streaming pattern as
         _handle_upload, but the file goes into the queue instead of straight
         to a printer."""
@@ -381,7 +381,7 @@ class AdminMixin:
                 self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
                 return
             requirements = {k: params.get(k, [""])[0] for k in
-                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority", "note")}
+                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority", "note", "project")}
             pid = (requirements.get("printer_id") or "").strip()
             if pid and not self._can_see_printer(pid):
                 self._json({"error": "Printer not found"}, 404)
@@ -402,7 +402,7 @@ class AdminMixin:
     @requires_feature("job_queue")
     def _handle_queue_from_printer(self):
         """POST /api/queue/from-printer {printer_id, filename, quantity?, priority?,
-        material?, colour?, note?} -- queue a file that's already on that printer."""
+        material?, colour?, note?, project?} -- queue a file that's already on that printer."""
         try:
             body = json.loads(self._read_body() or b"{}")
             printer_id = (body.get("printer_id") or "").strip()
@@ -423,12 +423,12 @@ class AdminMixin:
 
     @requires_feature("job_queue")
     def _handle_queue_update(self):
-        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?}"""
+        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?}"""
         job_id = urllib.parse.unquote(self.path[len("/api/queue/"):])
         try:
             changes = json.loads(self._read_body() or b"{}")
             if not self._may_touch_job(job_id, cancelling=changes.get("status") == "cancelled",
-                                       note=set(changes) == {"note"}):
+                                       note=bool(changes) and set(changes) <= set(job_queue.LABEL_FIELDS)):
                 return
             job = job_queue.update_job(job_id, changes)
             self._json({"ok": True, "job": job})
@@ -452,7 +452,7 @@ class AdminMixin:
         """Authorise cancelling/removing a queued job by its owner. Reordering or
         re-prioritising (not cancelling) needs the general queue.manage permission;
         cancelling needs job.cancel_own (for your own) or job.cancel_any. Writing
-        the job's note (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
+        the job's note or project (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
         error response and returns False when not allowed. No-ops (returns True)
         when login is off or the request carries no identity (single-admin/tests)."""
         from auth import AUTH_ENABLED

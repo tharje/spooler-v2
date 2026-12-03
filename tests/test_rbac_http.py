@@ -218,6 +218,16 @@ def test_the_owner_may_write_their_jobs_note_but_not_someone_elses(people, monke
     assert status == 200
 
 
+def test_the_owner_may_set_their_jobs_project_and_note_together(people, monkeypatch):
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    written = []
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _fake_job("kid"))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: written.append(ch) or _fake_job("kid"))
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"project": "Lego", "note": "blue"})
+    assert status == 200 and written == [{"project": "Lego", "note": "blue"}]
+
+
 def test_a_note_does_not_sneak_a_move_past_the_permission_check(people, monkeypatch):
     import features
     monkeypatch.setattr(features, "is_enabled", lambda *_: True)
