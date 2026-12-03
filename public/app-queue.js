@@ -9,7 +9,7 @@ let _queueUploading = false;
 // The note and project being written, kept here so a re-render (a print ending) doesn't lose them.
 let _noteEdit = null;   // { id, text, project, reference }
 // Whether "Add to queue" is folded out, kept across re-renders.
-let _queueFormOpen = true;
+let _queueFormOpen = false;
 // List or board (kanban) view, remembered on this device.
 let _queueView = localStorage.getItem("spooler.queueView") === "board" ? "board" : "list";
 // Show only this project's jobs (null: all of them).
