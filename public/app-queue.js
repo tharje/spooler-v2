@@ -153,7 +153,7 @@ function _jobNoteHtml(j) {
         <input class="queue-project-input" type="text" maxlength="40" list="queue-project-list"
           placeholder="Project, e.g. Calibration" value="${escAttr(_noteEdit.project)}" />
         <input class="queue-reference-input" type="text" maxlength="40"
-          placeholder="Order no." value="${escAttr(_noteEdit.reference)}" />
+          placeholder="Reference no." value="${escAttr(_noteEdit.reference)}" />
       </div>
       <textarea class="queue-note-input" maxlength="500" rows="3"
         placeholder="e.g. Support in the tunnel; start after the flow test">${escHtml(_noteEdit.text)}</textarea>
@@ -180,7 +180,7 @@ function _jobHtml(j, place, count) {
     <div class="queue-job-main">
       ${j.project ? _projectChipHtml(j.project) : ""}
       <div class="queue-job-name">${escHtml(j.filename)}${j.reference
-        ? ` <span class="ref-badge" title="Order number">#${escHtml(j.reference)}</span>` : ""}</div>
+        ? ` <span class="ref-badge" title="Reference number">#${escHtml(j.reference)}</span>` : ""}</div>
       ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
       ${_jobColoursHtml(j)}
       <div class="queue-job-reqs">${escHtml(j.status === "printing"
@@ -235,7 +235,7 @@ function renderQueue() {
         <label>Quantity<input id="q-quantity" type="number" min="1" value="1" /></label>
         <label>Project<input id="q-project" type="text" maxlength="40" list="queue-project-list"
           placeholder="e.g. Calibration" /></label>
-        <label>Order no.<input id="q-reference" type="text" maxlength="40"
+        <label>Reference no.<input id="q-reference" type="text" maxlength="40"
           placeholder="Optional" /></label>
         <label class="queue-form-wide">Note<textarea id="q-note" maxlength="500" rows="2"
           placeholder="Optional, e.g. start after the flow test"></textarea></label>
