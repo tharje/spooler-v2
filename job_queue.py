@@ -47,6 +47,8 @@ FINISHED = ("done", "error", "stopped", "cancelled")
 _LIST_RANK = {"printing": 0, "assigned": 1, "queued": 2}
 # A job sent to a printer that hasn't started printing it after this long is given up on.
 START_TIMEOUT_S = 10 * 60
+# A note on a job ("support in the tunnel, start after the flow test"): plain text, this long at most.
+NOTE_MAX = 500
 _lock = threading.Lock()
 
 
@@ -196,9 +198,15 @@ def _spool_material(printer) -> str | None:
         return None
 
 
+def clean_note(text) -> str | None:
+    """A job's note as stored: trimmed, cut to NOTE_MAX characters, None when empty."""
+    text = str(text or "").replace("\r\n", "\n").strip()
+    return text[:NOTE_MAX].rstrip() or None
+
+
 def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     """Validate, move the file into the queue folder and append a job record.
-    requirements: printer_type, printer_id, material, colour (all optional/None),
+    requirements: printer_type, printer_id, material, colour, note (all optional/None),
     quantity (default 1), priority (default 0, higher = sooner)."""
     name = sanitize_filename(filename)
     quantity = max(1, int(requirements.get("quantity") or 1))
@@ -235,6 +243,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "print_info": print_info(meta),
         "thumbnail": thumb,
         "owner": (requirements.get("owner") or "").strip() or None,
+        "note": clean_note(requirements.get("note")),
         "error": None,
     }
     with _lock:
@@ -271,6 +280,7 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "gcode_printer_model": None,   # already on this exact printer -- nothing to validate
         "gcode_filament_type": None,
         "owner": (requirements.get("owner") or "").strip() or None,
+        "note": clean_note(requirements.get("note")),
         "error": None,
     }
     with _lock:
@@ -283,7 +293,8 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
 def update_job(job_id: str, changes: dict) -> dict:
     """Priority and quantity can be edited any time; a job still in the queue
     can also be moved one place up or down ({"move": "up"|"down"}, see _move)
-    or cancelled. Nothing else is editable once a job exists (re-add instead)."""
+    or cancelled. The note can be changed whatever state the job is in, also
+    after it has printed. Nothing else is editable once a job exists (re-add instead)."""
     if "move" in changes:
         with _lock:
             jobs = _load()
@@ -295,6 +306,11 @@ def update_job(job_id: str, changes: dict) -> dict:
         jobs = _load()
         for job in jobs:
             if job["id"] == job_id:
+                if "note" in changes:
+                    job["note"] = clean_note(changes["note"])
+                    if set(changes) == {"note"}:
+                        _save(jobs)
+                        return job
                 if job["status"] not in ("queued", "assigned") and changes.get("status") != "cancelled":
                     raise QueueError("That job is no longer in the queue.")
                 if "priority" in changes:

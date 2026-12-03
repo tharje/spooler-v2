@@ -209,6 +209,23 @@ def test_update_job_can_cancel_a_queued_job(tmp_path):
     assert cancelled["status"] == "cancelled"
 
 
+def test_a_job_keeps_its_note_trimmed_and_cut_to_length(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"note": "  support in the tunnel\r\nstart after the flow test  "})
+    assert job["note"] == "support in the tunnel\nstart after the flow test"
+    long = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {"note": "x" * 900})
+    assert len(long["note"]) == job_queue.NOTE_MAX
+    assert job_queue.add_job(_gcode(tmp_path, "c.gcode"), "c.gcode", {"note": "   "})["note"] is None
+
+
+def test_a_note_can_be_written_also_after_the_job_has_printed(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    assert job_queue.update_job(job["id"], {"note": "printed fine at 250 °C"})["note"] == "printed fine at 250 °C"
+    assert job_queue.update_job(job["id"], {"note": ""})["note"] is None
+    with pytest.raises(job_queue.QueueError):          # anything else still needs the job in the queue
+        job_queue.update_job(job["id"], {"note": "x", "priority": 3})
+
+
 def test_update_job_refuses_unknown_job():
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job("nope", {"priority": 1})

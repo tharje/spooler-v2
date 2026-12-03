@@ -1863,6 +1863,18 @@ main {
 .queue-job-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--text-muted); flex: none; }
 .queue-job-added { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .queue-job-error { color: var(--red); font-size: 12px; margin-top: 2px; }
+.queue-job-note { font-size: 13px; margin-top: 6px; padding: 4px 8px; border-left: 3px solid var(--accent);
+  background: var(--surface); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; white-space: pre-wrap; word-break: break-word; }
+.queue-note-edit { margin-top: 6px; }
+.queue-note-input,
+.queue-form-grid textarea {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); font: inherit; font-size: 14px; padding: 8px 10px; width: 100%; outline: none; resize: vertical;
+}
+.queue-note-input:focus,
+.queue-form-grid textarea:focus { border-color: var(--accent); }
+.queue-note-buttons { display: flex; gap: 6px; margin-top: 6px; }
+.queue-form-wide { grid-column: 1 / -1; }
 .queue-job-status { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--surface); color: var(--text-muted); flex: none; }
 .queue-status-assigned { background: rgba(255,107,43,.14); color: var(--accent); }
 .queue-status-printing { background: rgba(59,130,246,.14); color: var(--blue); }
