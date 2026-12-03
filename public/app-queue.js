@@ -641,6 +641,34 @@ document.getElementById("queue-body").addEventListener("input", (ev) => {
   if (ev.target.classList.contains("queue-reference-input") && _noteEdit) _noteEdit.reference = ev.target.value;
 });
 
+// A g-code file dropped anywhere on the queue page goes into the queue with what
+// the Add to queue form says (it may be folded: its fields are there all the same).
+// Only file drags count; dragging a card on the board uses pointer events.
+const _isFileDrag = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+["dragenter", "dragover"].forEach(type => queuePanel.addEventListener(type, (e) => {
+  if (!_isFileDrag(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  document.getElementById("queue-dropzone")?.classList.add("dragover");
+  queuePanel.classList.add("queue-file-over");
+}));
+queuePanel.addEventListener("dragleave", (e) => {
+  if (e.relatedTarget && queuePanel.contains(e.relatedTarget)) return;
+  document.getElementById("queue-dropzone")?.classList.remove("dragover");
+  queuePanel.classList.remove("queue-file-over");
+});
+queuePanel.addEventListener("drop", (e) => {
+  if (!_isFileDrag(e)) return;
+  e.preventDefault();
+  document.getElementById("queue-dropzone")?.classList.remove("dragover");
+  queuePanel.classList.remove("queue-file-over");
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  if (!/\.(gcode|gco|bgcode)$/i.test(f.name)) { toast("Only .gcode files can go in the queue", true); return; }
+  if (!_queueFormOpen) { _queueFormOpen = true; renderQueue(); }    // show the progress while it uploads
+  _uploadToQueue(f);
+});
+
 document.getElementById("queue-body").addEventListener("change", (ev) => {
   if (ev.target.id === "queue-file-input" && ev.target.files[0]) {
     _uploadToQueue(ev.target.files[0]);
