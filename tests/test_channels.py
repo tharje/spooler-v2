@@ -153,6 +153,8 @@ async def test_a_queued_print_takes_its_reference_project_and_note_into_the_hist
     job_queue.update_job(job_id, {"reference": "ORD-1043"})
     saved = next(e for e in persistence.load_history() if e["id"] == "h1")
     assert saved["reference"] == "ORD-1043" and saved["project"] == "Garmin"
+    job_queue.update_job(job_id, {"result": "failed"})               # the person's own verdict goes along too
+    assert next(e for e in persistence.load_history() if e["id"] == "h1")["verdict"] == "failed"
 
 
 async def test_a_print_not_from_the_queue_gets_no_labels(tmp_path):

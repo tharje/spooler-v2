@@ -154,7 +154,20 @@ function _jobColoursHtml(j) {
 // The slicer's preview picture, or an empty square when the file has none
 // (or the job is a file on the printer's own storage). A single filament's
 // colour shows as a dot on it; several get their own line (_jobColoursHtml).
+// The picture taken when a queued print ended, from its history entry, if one was kept.
+function _jobEndPicture(j) {
+  if (!j.history_id || !featureEnabled("print_snapshot")) return null;
+  const e = (typeof history !== "undefined" ? history : []).find(x => x.id === j.history_id);
+  return e && e.snapshot ? j.history_id : null;
+}
+
 function _jobThumbHtml(j) {
+  const shot = _jobEndPicture(j);
+  if (shot) {
+    return `<button class="queue-job-thumb queue-job-shot" data-snapshot="${escAttr(shot)}"
+      title="Picture taken when the print ended" aria-label="Picture taken when the print ended">
+      <img src="/api/snapshot/${encodeURIComponent(shot)}" alt="" loading="lazy"></button>`;
+  }
   const tools = _usedTools(j);
   const swatches = tools.length === 1 && tools[0].color
     ? `<span class="queue-job-colours"><span class="queue-job-colour"
@@ -267,6 +280,13 @@ function _jobHtml(j, place, count) {
       ${_canWriteNote(j) && !(_noteEdit && _noteEdit.id === j.id)
         ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Details</button>` : ""}
       ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}">Cancel</button>` : ""}
+      ${canRemove && _canWriteNote(j) ? `<button class="btn btn-sm queue-verdict${j.result === "ok" ? " is-ok" : " btn-secondary"}"
+          data-result="ok" data-job-id="${escAttr(j.id)}" aria-pressed="${j.result === "ok"}" title="The print came out fine">✓ OK</button>
+        <button class="btn btn-sm queue-verdict${j.result === "failed" ? " is-failed" : " btn-secondary"}"
+          data-result="failed" data-job-id="${escAttr(j.id)}" aria-pressed="${j.result === "failed"}"
+          title="The print didn't come out right">✗ Failed</button>` : ""}
+      ${canRemove && (window.SPOOLER_PERMS || []).includes("print.queue")
+        ? `<button class="btn btn-secondary btn-sm" data-again="${escAttr(j.id)}">Print again</button>` : ""}
       ${canRemove ? `<button class="btn btn-secondary btn-sm" data-remove="${escAttr(j.id)}">Remove</button>` : ""}
     </div>
   </div>`;
@@ -390,6 +410,17 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     renderQueue();
     const input = document.querySelector(".queue-note-input");
     if (input) input.focus();
+  } else if (t.dataset.result) {
+    const job = _queueJobs.find(j => j.id === t.dataset.jobId);
+    const value = job && job.result === t.dataset.result ? null : t.dataset.result;   // tap again to clear
+    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.jobId)}`, { result: value })
+      .then(loadQueue).catch(e => toast(e.message, true));
+  } else if (t.dataset.again) {
+    _queueCall("POST", `/api/queue/${encodeURIComponent(t.dataset.again)}/again`)
+      .then(d => { toast(`Queued again: ${d.job.filename}`); return loadQueue(); })
+      .catch(e => toast(e.message, true));
+  } else if (t.dataset.snapshot) {
+    openSnapshot(t.dataset.snapshot);
   } else if (t.dataset.projectFilter !== undefined) {
     _queueProject = t.dataset.projectFilter || null;
     renderQueue();
