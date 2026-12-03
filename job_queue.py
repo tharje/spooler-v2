@@ -416,13 +416,17 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
 def update_job(job_id: str, changes: dict) -> dict:
     """Priority and quantity can be edited any time; a job still in the queue
     can also be moved one place up or down ({"move": "up"|"down"}, see _move)
+    or to a place ({"move_to": n}), tied to a printer ({"printer_id": id or ""})
     or cancelled. The note, project and reference can be changed whatever state
     the job is in, also after it has printed; a job already in the history
     takes its print's history entry along. Nothing else is editable once a job exists (re-add instead)."""
-    if "move" in changes:
+    if "move" in changes or "move_to" in changes:
         with _lock:
             jobs = _load()
-            job = _move(jobs, job_id, changes["move"])
+            if "move_to" in changes:
+                job = _move_to(jobs, job_id, changes["move_to"])
+            else:
+                job = _move(jobs, job_id, changes["move"])
             _save(jobs)
         assign_ready_jobs()     # a printer whose job was moved away gets the new first one
         return get_job(job["id"]) or job
@@ -447,6 +451,8 @@ def update_job(job_id: str, changes: dict) -> dict:
                     return job
                 if job["status"] not in ("queued", "assigned") and changes.get("status") != "cancelled":
                     raise QueueError("That job is no longer in the queue.")
+                if "printer_id" in changes:
+                    _set_printer(job, changes["printer_id"])
                 if "priority" in changes:
                     job["priority"] = int(changes["priority"])
                 if "quantity" in changes:
@@ -456,8 +462,13 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["assigned_printer_id"] = None
                     job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
                 _save(jobs)
-                return job
-    raise QueueError("Job not found.")
+                break
+        else:
+            raise QueueError("Job not found.")
+    if "printer_id" in changes:
+        assign_ready_jobs()     # its new printer may be free for it, its old one gets the next job
+        return get_job(job_id) or job
+    return job
 
 
 def _active_order(jobs: list) -> list:
@@ -502,6 +513,38 @@ def _move(jobs: list, job_id: str, direction) -> dict:
                 j["priority"] = last
             last = j.get("priority", 0)
     return order[k]
+
+
+def _move_to(jobs: list, job_id: str, place) -> dict:
+    """Move a job to this place (0 = first) in the list of jobs still in the
+    queue, one swap at a time, so it follows the same rules as _move."""
+    try:
+        place = int(place)
+    except (TypeError, ValueError):
+        raise QueueError("move_to must be a number.")
+    order = _active_order(jobs)
+    i = next((n for n, j in enumerate(order) if j["id"] == job_id), None)
+    if i is None:
+        return _move(jobs, job_id, "up")          # same errors as a one-step move
+    place = max(0, min(place, len(order) - 1))
+    job = order[i]
+    for _ in range(abs(place - i)):
+        job = _move(jobs, job_id, "up" if place < i else "down")
+    return job
+
+
+def _set_printer(job: dict, printer_id) -> None:
+    """Tie a job still in the queue to one printer, or to none (""/None: any
+    matching printer). A job ready on another printer goes back to waiting."""
+    printer_id = (printer_id or "").strip() or None
+    if printer_id and printer_id not in state.printers:
+        raise QueueError("No such printer.")
+    if job.get("source") == "printer_file" and printer_id != job["printer_id"]:
+        raise QueueError("This file is on the printer's own storage and can only print there.")
+    job["printer_id"] = printer_id
+    if job["status"] == "assigned" and printer_id and job["assigned_printer_id"] != printer_id:
+        job["status"] = "queued"
+        job["assigned_printer_id"] = None
 
 
 def print_again(job_id: str, owner: str | None = None) -> dict:

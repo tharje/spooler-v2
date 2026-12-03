@@ -2381,6 +2381,7 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
    The board (New → Approved → In queue → Printing → Done, Declined) uses the
    page's full width; the requester's own list stays at the normal width. */
 .side-panel.page.requests-panel .side-panel-body > .req-board { max-width: none; }
+.side-panel.page .side-panel-body > .queue-board { max-width: none; }
 .req-board { display: grid; grid-template-columns: repeat(6, minmax(180px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
 .req-col { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; min-height: 120px; }
 .req-col h4 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
@@ -2422,4 +2423,46 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 @media (max-width: 700px) {
   .req-board { grid-template-columns: 1fr; overflow-x: visible; }
   .req-col { min-height: 0; }
+}
+
+/* ── Queue board (kanban) ───────────────────────────────────────────────── */
+.queue-view-switch { display: inline-flex; gap: 2px; padding: 3px; margin: 14px 0 6px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border); }
+.queue-view-btn { font: inherit; font-size: 13px; font-weight: 600; padding: 5px 14px; border-radius: 999px;
+  border: 0; background: none; color: var(--text-muted); cursor: pointer; }
+.queue-view-btn.is-on { background: var(--surface2); color: var(--text); }
+.queue-board { display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 10px; align-items: start;
+  margin-top: 8px; overflow-x: auto; padding-bottom: 6px; }
+.board-col { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 8px; min-height: 120px; transition: border-color .15s, background .15s; }
+.board-col-h { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 700;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); padding: 4px 6px 8px; }
+.board-count { font-variant-numeric: tabular-nums; background: var(--surface2); border-radius: 999px; padding: 1px 8px; }
+.board-hint { font-size: 12px; color: var(--text-muted); padding: 0 6px 8px; }
+.board-cards { display: grid; gap: 8px; }
+.board-col { min-width: 0; }
+.board-cards > .queue-job, .board-lane > .queue-job { background: var(--surface2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 8px; display: grid; grid-template-columns: 44px minmax(0, 1fr);
+  gap: 6px 10px; align-items: start; }
+.board-cards > .queue-job + .queue-job { border-top: 1px solid var(--border); }
+.queue-board .queue-job-thumb { width: 44px; height: 44px; }
+.queue-board .queue-job-name { font-size: 13px; }
+.queue-board .queue-job-added, .queue-board .queue-job-reqs { display: none; }
+.queue-board .queue-job-status { grid-column: 1 / -1; justify-self: start; }
+.queue-board .queue-job-actions { grid-column: 1 / -1; }
+.queue-board .queue-job-actions .btn { padding: 3px 8px; font-size: 12px; }
+.queue-board .queue-job-note { font-size: 12px; }
+.queue-job[data-drag] { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.queue-job.is-dragging { opacity: .35; }
+.board-ghost { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; opacity: .92;
+  box-shadow: 0 12px 32px rgba(0,0,0,.45); transform-origin: 0 0; cursor: grabbing; }
+.board-lane { border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 8px; display: grid; gap: 8px; }
+.board-lane + .board-lane { margin-top: 8px; }
+.board-lane-h { display: flex; justify-content: space-between; font-weight: 700; font-size: 13px; }
+.board-lane-h span { font-weight: 600; font-size: 12px; color: var(--text-muted); }
+.board-lane.is-off { opacity: .55; }
+.board-empty { font-size: 12px; color: var(--text-muted); text-align: center; padding: 12px 6px; }
+.board-col.is-drop, .board-lane.is-drop { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+@media (max-width: 760px) {
+  .queue-board { grid-template-columns: 1fr; overflow: visible; }
 }

@@ -10,6 +10,8 @@ let _queueUploading = false;
 let _noteEdit = null;   // { id, text, project, reference }
 // Whether "Add to queue" is folded out, kept across re-renders.
 let _queueFormOpen = true;
+// List or board (kanban) view, remembered on this device.
+let _queueView = localStorage.getItem("spooler.queueView") === "board" ? "board" : "list";
 // Show only this project's jobs (null: all of them).
 let _queueProject = null;
 
@@ -247,12 +249,14 @@ function _jobEtaHtml(j) {
 // strings: filenames, free-text requirement fields).
 // place/count: where a job is in the list of those still in the queue (0-based)
 // and how many there are, for the move buttons; left out for finished jobs.
-function _jobHtml(j, place, count) {
+function _jobHtml(j, place, count, draggable = false) {
   const canMove = count > 1 && (window.SPOOLER_PERMS || []).includes("queue.manage");
   const canCancel = j.status === "queued" || j.status === "assigned";
   const canRemove = _FINISHED.includes(j.status);
   const info = _jobInfoText(j);
-  return `<div class="queue-job" data-job="${escAttr(j.id)}">
+  const tied = j.status === "queued" && j.printer_id && j.source !== "printer_file"
+    && (window.SPOOLER_PERMS || []).includes("queue.manage");
+  return `<div class="queue-job" data-job="${escAttr(j.id)}"${draggable ? ' data-drag="1"' : ""}>
     ${_jobThumbHtml(j)}
     <div class="queue-job-main">
       ${j.project ? _projectChipHtml(j.project) : ""}
@@ -279,6 +283,8 @@ function _jobHtml(j, place, count) {
         : ""}
       ${_canWriteNote(j) && !(_noteEdit && _noteEdit.id === j.id)
         ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Details</button>` : ""}
+      ${tied ? `<button class="btn btn-secondary btn-sm" data-any-printer="${escAttr(j.id)}"
+          title="Let any matching printer take it">Any printer</button>` : ""}
       ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}">Cancel</button>` : ""}
       ${canRemove && _canWriteNote(j) ? `<button class="btn btn-sm queue-verdict${j.result === "ok" ? " is-ok" : " btn-secondary"}"
           data-result="ok" data-job-id="${escAttr(j.id)}" aria-pressed="${j.result === "ok"}" title="The print came out fine">✓ OK</button>
@@ -336,6 +342,17 @@ function renderQueue() {
     </details>
     ${_queueTimesHtml(_queuePlan)}
     ${_projectFilterHtml()}
+    <div class="queue-view-switch" role="tablist" aria-label="Queue view">
+      <button class="queue-view-btn${_queueView === "list" ? " is-on" : ""}" data-view="list" role="tab"
+        aria-selected="${_queueView === "list"}">List</button>
+      <button class="queue-view-btn${_queueView === "board" ? " is-on" : ""}" data-view="board" role="tab"
+        aria-selected="${_queueView === "board"}">Board</button>
+    </div>
+    ${_queueView === "board" ? _boardHtml(shown) : _listHtml(printing, active, finished)}`;
+}
+
+function _listHtml(printing, active, finished) {
+  return `
     ${printing.length ? `<div class="service-h">Printing</div>
       <div class="service-card">${printing.map(j => _jobHtml(j)).join("")}</div>` : ""}
     <div class="service-h">In queue</div>
@@ -344,6 +361,139 @@ function renderQueue() {
     ${finished.length ? `<div class="service-h">Finished</div>
       <div class="service-card">${finished.map(j => _jobHtml(j)).join("")}</div>` : ""}`;
 }
+
+// ── Board (kanban) ───────────────────────────────────────────────────────────
+// Waiting → On a printer (one lane per printer: printing now, ready to start)
+// → Check it (printed, no verdict yet) → Finished. Waiting cards can be dragged
+// to another place, or onto a printer to be its next job; a card dragged from
+// Check it to Finished is marked OK. Every move also has a button, for keyboards.
+
+function _boardCol(key, title, count, body, hint = "") {
+  return `<section class="board-col" data-drop="${key}">
+    <header class="board-col-h"><span>${escHtml(title)}</span><span class="board-count">${count}</span></header>
+    ${hint ? `<div class="board-hint">${escHtml(hint)}</div>` : ""}
+    <div class="board-cards">${body}</div></section>`;
+}
+
+function _boardHtml(shown) {
+  const waiting = shown.filter(j => j.status === "queued");
+  const check = shown.filter(j => ["done", "error", "stopped"].includes(j.status) && !j.result);
+  const finished = shown.filter(j => j.status === "cancelled" || (_FINISHED.includes(j.status) && j.result));
+  const canMove = (window.SPOOLER_PERMS || []).includes("queue.manage");
+  const lanes = Object.values(printers).map(p => {
+    const here = shown.filter(j => (j.status === "printing" || j.status === "assigned") && j.assigned_printer_id === p.id);
+    const off = p.connected === false || p.state === "offline";
+    return `<div class="board-lane${off ? " is-off" : ""}" data-drop="printer" data-printer="${escAttr(p.id)}">
+      <div class="board-lane-h">${escHtml(p.name)}<span>${escHtml(off ? "offline" : (p.state || ""))}</span></div>
+      ${here.map(j => _jobHtml(j)).join("") || `<div class="board-empty">${canMove ? "Drop a job here to print it next" : "Nothing here"}</div>`}
+    </div>`;
+  }).join("");
+  return `<div class="queue-board">
+    ${_boardCol("waiting", "Waiting", waiting.length,
+      waiting.map((j, n) => _jobHtml(j, n, waiting.length, canMove)).join("") || '<div class="board-empty">Nothing waiting.</div>')}
+    ${_boardCol("printers", "On a printer", shown.filter(j => j.status === "printing" || j.status === "assigned").length, lanes)}
+    ${_boardCol("check", "Check it", check.length, check.map(j => _jobHtml(j, undefined, undefined, _canWriteNote(j))).join("") || '<div class="board-empty">Nothing to check.</div>',
+      check.length ? "Take it off the plate and say how it came out" : "")}
+    ${_boardCol("finished", "Finished", finished.length, finished.slice(0, 20).map(j => _jobHtml(j)).join("") || '<div class="board-empty">—</div>')}
+  </div>`;
+}
+
+// Where a waiting card dropped at this height lands: the job it goes before.
+function _boardDropBefore(col, y, dragId) {
+  const cards = [...col.querySelectorAll(".queue-job[data-job]")].filter(c => c.dataset.job !== dragId);
+  const next = cards.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  return next ? next.dataset.job : null;
+}
+
+async function _boardDrop(jobId, target, beforeId, printerId) {
+  const job = _queueJobs.find(j => j.id === jobId);
+  if (!job) return;
+  const id = encodeURIComponent(jobId);
+  try {
+    if (target === "waiting" && job.status === "queued") {
+      const order = _queueJobs.filter(j => j.status === "queued" && j.id !== jobId);
+      const nAssigned = _queueJobs.filter(j => j.status === "assigned").length;
+      const at = beforeId ? order.findIndex(j => j.id === beforeId) : order.length;
+      await _queueCall("PATCH", `/api/queue/${id}`, { move_to: nAssigned + Math.max(0, at) });
+    } else if (target === "printer" && job.status === "queued" && printerId) {
+      const r = await _queueCall("PATCH", `/api/queue/${id}`, { printer_id: printerId });
+      // still waiting (the printer is busy): put it first among the waiting ones, after
+      // the jobs already ready on a printer, so it is that printer's next
+      if (r.job && r.job.status === "queued") {
+        const nAssigned = _queueJobs.filter(j => j.status === "assigned").length;
+        await _queueCall("PATCH", `/api/queue/${id}`, { move_to: nAssigned });
+      }
+      toast(`Next on ${_printerName(printerId)}: ${job.filename}`);
+    } else if (target === "finished" && _FINISHED.includes(job.status) && !job.result && job.status !== "cancelled") {
+      await _queueCall("PATCH", `/api/queue/${id}`, { result: "ok" });
+    } else {
+      return;
+    }
+  } catch (e) { toast(e.message, true); }
+  loadQueue();
+}
+
+// Pointer dragging, for mouse and touch alike: a mouse drags once it has moved
+// a little, a finger after holding the card for a moment (so the page still scrolls).
+let _drag = null;
+function _dragStart(ev) {
+  const card = ev.target.closest(".queue-job[data-drag]");
+  if (!card || ev.button > 0 || ev.target.closest("button, input, textarea, select, a")) return;
+  _drag = { card, id: card.dataset.job, x: ev.clientX, y: ev.clientY, on: false, pointer: ev.pointerId,
+            timer: ev.pointerType === "touch" ? setTimeout(() => _dragBegin(), 350) : null };
+}
+function _dragBegin() {
+  if (!_drag || _drag.on) return;
+  _drag.on = true;
+  const r = _drag.card.getBoundingClientRect();
+  const ghost = _drag.card.cloneNode(true);
+  ghost.classList.add("board-ghost");
+  ghost.style.width = `${r.width}px`;
+  document.body.appendChild(ghost);
+  _drag.ghost = ghost; _drag.dx = _drag.x - r.left; _drag.dy = _drag.y - r.top;
+  _drag.card.classList.add("is-dragging");
+  _dragMoveTo(_drag.x, _drag.y);
+  if (navigator.vibrate) navigator.vibrate(15);
+}
+function _dragMoveTo(x, y) {
+  _drag.ghost.style.transform = `translate(${x - _drag.dx}px, ${y - _drag.dy}px)`;
+  document.querySelectorAll(".is-drop").forEach(e => e.classList.remove("is-drop"));
+  const under = document.elementFromPoint(x, y);
+  const zone = under && (under.closest(".board-lane[data-drop]") || under.closest(".board-col[data-drop]"));
+  if (zone) zone.classList.add("is-drop");
+  _drag.zone = zone;
+}
+document.addEventListener("pointermove", (ev) => {
+  if (!_drag || ev.pointerId !== _drag.pointer) return;
+  if (!_drag.on) {
+    const far = Math.hypot(ev.clientX - _drag.x, ev.clientY - _drag.y) > 6;
+    if (far && _drag.timer) { clearTimeout(_drag.timer); _drag = null; return; }   // a finger scrolling
+    if (far) _dragBegin(); else return;
+  }
+  _dragMoveTo(ev.clientX, ev.clientY);
+});
+document.addEventListener("touchmove", (ev) => { if (_drag && _drag.on) ev.preventDefault(); }, { passive: false });
+function _dragEnd(ev) {
+  if (!_drag) return;
+  clearTimeout(_drag.timer);
+  const d = _drag; _drag = null;
+  if (!d.on) return;
+  d.ghost.remove();
+  d.card.classList.remove("is-dragging");
+  document.querySelectorAll(".is-drop").forEach(e => e.classList.remove("is-drop"));
+  const zone = d.zone;
+  if (!zone) return;
+  const target = zone.dataset.drop;
+  const before = target === "waiting" ? _boardDropBefore(zone, ev.clientY, d.id) : null;
+  _boardDrop(d.id, target, before, zone.dataset.printer);
+}
+document.addEventListener("pointerup", _dragEnd);
+document.addEventListener("pointercancel", _dragEnd);
+document.getElementById("queue-body").addEventListener("pointerdown", _dragStart);
+// The browser's own drag of a card's picture would cancel ours (pointercancel).
+document.getElementById("queue-body").addEventListener("dragstart", (ev) => {
+  if (ev.target.closest && ev.target.closest(".queue-job[data-drag]")) ev.preventDefault();
+});
 
 function _uploadToQueue(file) {
   if (_queueUploading) return;
@@ -410,6 +560,13 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     renderQueue();
     const input = document.querySelector(".queue-note-input");
     if (input) input.focus();
+  } else if (t.dataset.view) {
+    _queueView = t.dataset.view;
+    localStorage.setItem("spooler.queueView", _queueView);
+    renderQueue();
+  } else if (t.dataset.anyPrinter) {
+    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.anyPrinter)}`, { printer_id: "" })
+      .then(loadQueue).catch(e => toast(e.message, true));
   } else if (t.dataset.result) {
     const job = _queueJobs.find(j => j.id === t.dataset.jobId);
     const value = job && job.result === t.dataset.result ? null : t.dataset.result;   // tap again to clear
