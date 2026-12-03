@@ -1864,6 +1864,12 @@ main {
 .queue-job-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--text-muted); flex: none; }
 .queue-job-added { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .queue-job-error { color: var(--red); font-size: 12px; margin-top: 2px; }
+.queue-job-eta { font-size: 12px; margin-top: 2px; color: var(--accent); font-weight: 600; }
+.queue-times { display: grid; gap: 4px; margin: 14px 0 4px; padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--surface); font-size: 13px; font-variant-numeric: tabular-nums; }
+.queue-times-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.queue-times-name { font-weight: 700; min-width: 4em; }
+.queue-times-end { margin-left: auto; color: var(--accent); font-weight: 600; }
 .queue-job-warn { color: var(--yellow, #eab308); font-size: 12px; font-weight: 600; margin-top: 4px; }
 .queue-job-note { font-size: 13px; margin-top: 6px; padding: 4px 8px; border-left: 3px solid var(--accent);
   background: var(--surface); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; white-space: pre-wrap; word-break: break-word; }

@@ -45,6 +45,60 @@ const _STATUS_LABEL = {
 };
 const _FINISHED = ["done", "error", "stopped", "cancelled"];
 
+// When each job still in the queue should be done, if the printers work through
+// it in order with no time between prints (clearing the plate isn't counted).
+// A printer busy now is free when its print is; a job that could go to several
+// printers goes to the one free first. Offline printers take nothing.
+// Returns { jobs: {id: {printer, end}}, printers: {id: {count, secs, end, unsure}} },
+// times in ms; a job with no print time in its file has no end, and every job
+// after it on that printer is marked unsure.
+function queueSchedule(jobs, printers, now) {
+  const free = {}, out = { jobs: {}, printers: {} };
+  for (const p of Object.values(printers)) {
+    if (p.connected === false || p.state === "offline") continue;
+    const busy = ["preparing", "printing", "pausing", "paused", "stopping"].includes(p.state);
+    const left = busy ? (p.time_remaining || p.status?.PrintInfo?.RemainTime || 0) : 0;
+    free[p.id] = now + left * 1000;
+    out.printers[p.id] = { count: 0, secs: 0, end: free[p.id], unsure: false };
+  }
+  for (const j of jobs) {
+    if (j.status === "printing" && free[j.assigned_printer_id] != null) {
+      out.jobs[j.id] = { printer: j.assigned_printer_id, end: free[j.assigned_printer_id] };
+    }
+  }
+  for (const j of jobs) {
+    if (j.status !== "queued" && j.status !== "assigned") continue;
+    const ids = j.status === "assigned" ? [j.assigned_printer_id]
+      : Object.keys(free).filter(id => (!j.printer_id || id === j.printer_id)
+          && (!j.printer_type || (printers[id] || {}).printer_type === j.printer_type));
+    const usable = ids.filter(id => free[id] != null);
+    if (!usable.length) continue;
+    const pid = usable.reduce((a, b) => (free[b] < free[a] ? b : a));
+    const secs = (j.print_info?.print_time || 0) * (j.quantity || 1);
+    const sum = out.printers[pid];
+    sum.count += 1;
+    if (!secs) sum.unsure = true;
+    sum.secs += secs;
+    free[pid] += secs * 1000;
+    sum.end = free[pid];
+    out.jobs[j.id] = { printer: pid, end: sum.unsure ? null : free[pid] };
+  }
+  return out;
+}
+
+// "Done ~14:30", "Done tomorrow 02:10" for a time in ms.
+function _doneAt(ms) { return formatFinishAt(Math.max(60, (ms - Date.now()) / 1000)); }
+
+// One line per printer with something to do: "CC1 · 3 jobs · 3h 59m · Done ~15:10".
+function _queueTimesHtml(plan) {
+  const rows = Object.entries(plan.printers).filter(([, s]) => s.count);
+  if (!rows.length) return "";
+  return `<div class="queue-times">${rows.map(([id, s]) => `<div class="queue-times-row">
+      <span class="queue-times-name">${escHtml(_printerName(id))}</span>
+      <span>${s.count} job${s.count === 1 ? "" : "s"} · ${escHtml(formatTime(s.secs))}${s.unsure ? " +?" : ""}</span>
+      <span class="queue-times-end">${escHtml(_doneAt(s.end) || "")}${s.unsure ? " or later" : ""}</span></div>`).join("")}</div>`;
+}
+
 function _printerName(id) { return (printers[id] || {}).name || id; }
 
 function _jobRequirementsText(j) {
@@ -165,6 +219,16 @@ function _jobNoteHtml(j) {
   return j.note ? `<div class="queue-job-note">${escHtml(j.note)}</div>` : "";
 }
 
+// The schedule renderQueue() worked out, for the job cards.
+let _queuePlan = { jobs: {}, printers: {} };
+
+function _jobEtaHtml(j) {
+  const at = _queuePlan.jobs[j.id];
+  if (!at || !at.end) return "";
+  const where = j.status === "queued" && !j.printer_id ? ` on ${_printerName(at.printer)}` : "";
+  return `<div class="queue-job-eta">${escHtml(_doneAt(at.end) + where)}</div>`;
+}
+
 // All text interpolated below is escaped with escHtml/escAttr (same helpers
 // used by app-service.js and app-stats.js for the same kind of user-entered
 // strings: filenames, free-text requirement fields).
@@ -185,6 +249,7 @@ function _jobHtml(j, place, count) {
       ${_jobColoursHtml(j)}
       <div class="queue-job-reqs">${escHtml(j.status === "printing"
         ? `On ${_printerName(j.assigned_printer_id)}` : _jobRequirementsText(j))}</div>
+      ${_jobEtaHtml(j)}
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}
       ${j.error ? `<div class="queue-job-error">${escHtml(j.error)}</div>` : ""}
       ${j.filament_warning ? `<div class="queue-job-warn">⚠ ${escHtml(j.filament_warning)}</div>` : ""}
@@ -216,6 +281,7 @@ function renderQueue() {
   // the server sends them next-first: what's printing, jobs ready on a printer, then the waiting ones in order
   if (_queueProject && !_queueProjects().includes(_queueProject)) _queueProject = null;
   const shown = _queueJobs.filter(j => !_queueProject || j.project === _queueProject);
+  _queuePlan = queueSchedule(_queueJobs, printers, Date.now());
   const printing = shown.filter(j => j.status === "printing");
   const active = shown.filter(j => j.status === "queued" || j.status === "assigned");
   const finished = shown.filter(j => _FINISHED.includes(j.status));
@@ -248,6 +314,7 @@ function renderQueue() {
         <span id="queue-upload-status"></span>
       </div>
     </details>
+    ${_queueTimesHtml(_queuePlan)}
     ${_projectFilterHtml()}
     ${printing.length ? `<div class="service-h">Printing</div>
       <div class="service-card">${printing.map(j => _jobHtml(j)).join("")}</div>` : ""}

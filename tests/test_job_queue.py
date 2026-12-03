@@ -525,8 +525,8 @@ def test_queue_upload_route_takes_its_query():
     assert calls == ["print.queue", "upload"]
 
 
-def _run_queue_js(script: str) -> str:
-    """Run _jobAddedText from public/app-queue.js under node."""
+def _run_queue_js(script: str, fn_name: str = "_jobAddedText") -> str:
+    """Run one function from public/app-queue.js under node."""
     import re
     import shutil
     import subprocess
@@ -535,7 +535,7 @@ def _run_queue_js(script: str) -> str:
     if not node:
         pytest.skip("node is not installed")
     src = (Path(__file__).resolve().parent.parent / "public" / "app-queue.js").read_text()
-    fn = re.search(r"function _jobAddedText\(j\) \{.*?\n\}\n", src, re.S).group(0)
+    fn = re.search(rf"function {fn_name}\(.*?\n\}}\n", src, re.S).group(0)
     out = subprocess.run([node, "-e", fn + script], capture_output=True, text=True, timeout=20)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
@@ -868,4 +868,48 @@ def test_loaded_spools_uses_the_slots_or_else_the_spools_location(monkeypatch):
     monkeypatch.setattr(state, "tray_map", {"b": {"0": 6, "1": None}})
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("a"))] == [5]
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("b"))] == [6]
+
+
+# ── when the jobs should be done (queueSchedule in app-queue.js) ─────────────
+
+def _schedule(jobs, printers, now=0):
+    import json
+    out = _run_queue_js(f"""
+      const r = queueSchedule({json.dumps(jobs)}, {json.dumps(printers)}, {now});
+      console.log(JSON.stringify(r));""", "queueSchedule")
+    return json.loads(out)
+
+
+def _qjob(id, secs, status="queued", printer_type="cc1", printer_id=None, assigned=None, quantity=1):
+    return {"id": id, "status": status, "printer_type": printer_type, "printer_id": printer_id,
+            "assigned_printer_id": assigned, "quantity": quantity, "print_info": {"print_time": secs}}
+
+
+def test_the_schedule_runs_the_queue_after_the_print_on_now():
+    printers = {"cc1": {"id": "cc1", "printer_type": "cc1", "state": "printing", "time_remaining": 600}}
+    jobs = [_qjob("p", 3600, "printing", assigned="cc1"), _qjob("a", 1000), _qjob("b", 2000, quantity=2)]
+    r = _schedule(jobs, printers)
+    assert r["jobs"]["p"]["end"] == 600_000
+    assert r["jobs"]["a"]["end"] == 1_600_000 and r["jobs"]["b"]["end"] == 5_600_000
+    assert r["printers"]["cc1"] == {"count": 2, "secs": 5000, "end": 5_600_000, "unsure": False}
+
+
+def test_a_job_any_printer_can_take_goes_to_the_one_free_first():
+    printers = {"x": {"id": "x", "printer_type": "cc1", "state": "printing", "time_remaining": 3000},
+                "y": {"id": "y", "printer_type": "cc1", "state": "idle"},
+                "z": {"id": "z", "printer_type": "cc2", "state": "idle"},
+                "off": {"id": "off", "printer_type": "cc1", "state": "offline", "connected": False}}
+    jobs = [_qjob("a", 1000), _qjob("b", 1000), _qjob("c", 1000, printer_id="off"), _qjob("d", 500, printer_type="cc2")]
+    r = _schedule(jobs, printers)
+    assert r["jobs"]["a"] == {"printer": "y", "end": 1_000_000}
+    assert r["jobs"]["b"] == {"printer": "y", "end": 2_000_000}       # y is still free before x
+    assert "c" not in r["jobs"]                                         # its printer is offline
+    assert r["jobs"]["d"] == {"printer": "z", "end": 500_000}
+
+
+def test_a_job_without_a_print_time_makes_the_rest_unsure():
+    printers = {"cc1": {"id": "cc1", "printer_type": "cc1", "state": "idle"}}
+    r = _schedule([_qjob("a", 0), _qjob("b", 100)], printers)
+    assert r["jobs"]["a"]["end"] is None and r["jobs"]["b"]["end"] is None
+    assert r["printers"]["cc1"]["unsure"] is True and r["printers"]["cc1"]["secs"] == 100
 
