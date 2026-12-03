@@ -226,6 +226,21 @@ def test_a_note_can_be_written_also_after_the_job_has_printed(tmp_path):
         job_queue.update_job(job["id"], {"note": "x", "priority": 3})
 
 
+def test_a_job_keeps_its_project_on_one_line(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"project": "  Kalibrering\n  CC1  "})
+    assert job["project"] == "Kalibrering CC1"
+    assert len(job_queue.clean_project("p" * 99)) == job_queue.PROJECT_MAX
+    assert job_queue.clean_project(" ") is None
+
+
+def test_project_and_note_can_be_changed_together_after_printing(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"project": "Borreguide"})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    changed = job_queue.update_job(job["id"], {"project": "Kalibrering", "note": "ok"})
+    assert changed["project"] == "Kalibrering" and changed["note"] == "ok"
+    assert job_queue.list_jobs()[0]["project"] == "Kalibrering"
+
+
 def test_update_job_refuses_unknown_job():
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job("nope", {"priority": 1})
