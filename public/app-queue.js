@@ -187,6 +187,7 @@ function _jobHtml(j, place, count) {
         ? `On ${_printerName(j.assigned_printer_id)}` : _jobRequirementsText(j))}</div>
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}
       ${j.error ? `<div class="queue-job-error">${escHtml(j.error)}</div>` : ""}
+      ${j.filament_warning ? `<div class="queue-job-warn">⚠ ${escHtml(j.filament_warning)}</div>` : ""}
       ${_jobNoteHtml(j)}
     </div>
     <div class="queue-job-status queue-status-${j.status}">${_STATUS_LABEL[j.status] || j.status}</div>

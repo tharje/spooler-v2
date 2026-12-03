@@ -803,3 +803,69 @@ def test_one_filament_gets_no_grams_per_tool(tmp_path):
     path = tmp_path / "one.gcode"
     path.write_bytes(b"; filament used [g] = 12.3\n; filament_colour = #F2754E\n; filament_type = PETG\n")
     assert "g" not in job_queue.add_job(path, "one.gcode", {})["print_info"]["color_map"][0]
+
+
+# ── filament check ───────────────────────────────────────────────────────────
+
+def _job(material=None, g=46.0, tools=None, gcode_type="PETG"):
+    return {"id": "j", "status": "queued", "material": material, "gcode_filament_type": gcode_type,
+            "printer_id": None, "printer_type": None, "assigned_printer_id": None, "gcode_printer_model": None,
+            "print_info": {"filament_g": g, "color_map": tools or []}}
+
+
+def test_filament_problem_names_the_wrong_material():
+    msg = job_queue.filament_problem(_job(), "CC1", [{"name": "Elegoo PLA", "material": "PLA", "remaining_g": 900}])
+    assert msg == "CC1 has PLA loaded, the job needs PETG."
+
+
+def test_filament_problem_treats_variants_as_the_same_material():
+    spools = [{"name": "Elegoo RAPID PETG", "material": "PETG HF", "remaining_g": 500}]
+    assert job_queue.filament_problem(_job(material="PETG"), "CC1", spools) is None
+
+
+def test_filament_problem_says_when_the_spool_is_too_light():
+    spools = [{"name": "Elegoo PETG", "material": "PETG", "remaining_g": 40}]
+    assert job_queue.filament_problem(_job(g=46), "CC1", spools) == (
+        "Too little filament: Elegoo PETG in CC1 has 40 g left, the job needs 46 g.")
+    # within the margin is still too little; a second spool with enough is fine
+    assert job_queue.filament_problem(_job(g=39), "CC1", spools) is not None
+    spools.append({"name": "Elegoo PETG", "material": "PETG", "remaining_g": 300})
+    assert job_queue.filament_problem(_job(g=46), "CC2", spools) is None
+
+
+def test_filament_problem_cannot_tell_without_spools_or_weights():
+    assert job_queue.filament_problem(_job(), "CC1", []) is None
+    assert job_queue.filament_problem(_job(), "CC1", [{"material": "PETG", "remaining_g": None}]) is None
+
+
+def test_filament_problem_checks_each_material_of_a_multicolour_print():
+    tools = [{"name": "PLA", "g": 10}, {"name": "TPU", "g": 2}, {"name": "PETG", "g": 0}]
+    spools = [{"material": "PLA", "remaining_g": 5}]
+    assert job_queue.filament_problem(_job(tools=tools), "CC2", spools) == "CC2 has PLA loaded, the job needs TPU."
+    spools.append({"material": "TPU", "remaining_g": 1})
+    assert job_queue.filament_problem(_job(tools=tools), "CC2", spools) is None   # amounts: the start dialog's job
+
+
+def test_filament_warnings_warn_only_when_no_possible_printer_has_it(tmp_path, monkeypatch):
+    state.printers["a"] = FakePrinter("a", "cc1")
+    state.printers["b"] = FakePrinter("b", "cc1")
+    loaded = {"a": [{"material": "PLA", "remaining_g": 900}], "b": [{"material": "PETG", "remaining_g": 900}]}
+    monkeypatch.setattr(job_queue, "loaded_spools", lambda p: loaded[p.id])
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"printer_type": "cc1", "material": "PETG"})
+    assert job_queue.filament_warnings(job_queue.list_jobs()) == {}
+    loaded["b"] = [{"material": "PLA", "remaining_g": 900}]
+    assert job_queue.filament_warnings(job_queue.list_jobs()) == {job["id"]: "Printer a has PLA loaded, the job needs PETG."}
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    assert job_queue.filament_warnings(job_queue.list_jobs()) == {}       # finished jobs aren't checked
+
+
+def test_loaded_spools_uses_the_slots_or_else_the_spools_location(monkeypatch):
+    import spoolman
+    index = {5: {"name": "Black PETG", "material": "PETG", "remaining_g": 508, "location": "Printer a", "archived": False},
+             6: {"name": "Grey PETG", "material": "PETG", "remaining_g": 74, "location": None, "archived": False}}
+    monkeypatch.setattr(spoolman, "get_spool_index", lambda: index)
+    features.set_enabled("spoolman", True)
+    monkeypatch.setattr(state, "tray_map", {"b": {"0": 6, "1": None}})
+    assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("a"))] == [5]
+    assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("b"))] == [6]
+

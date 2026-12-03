@@ -1864,6 +1864,7 @@ main {
 .queue-job-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--text-muted); flex: none; }
 .queue-job-added { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .queue-job-error { color: var(--red); font-size: 12px; margin-top: 2px; }
+.queue-job-warn { color: var(--yellow, #eab308); font-size: 12px; font-weight: 600; margin-top: 4px; }
 .queue-job-note { font-size: 13px; margin-top: 6px; padding: 4px 8px; border-left: 3px solid var(--accent);
   background: var(--surface); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; white-space: pre-wrap; word-break: break-word; }
 .queue-note-edit { margin-top: 6px; }

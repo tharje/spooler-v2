@@ -207,6 +207,84 @@ def _spool_material(printer) -> str | None:
         return None
 
 
+# A spool needs this much more than the slicer's figure before the queue calls it enough.
+FILAMENT_MARGIN = 1.05
+
+
+def _same_material(a: str | None, b: str | None) -> bool:
+    """PETG and PETG HF, PLA and PLA+ are the same here: one name starts with the other."""
+    a, b = (a or "").strip().upper(), (b or "").strip().upper()
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
+def _job_materials(job: dict) -> list:
+    """The materials a job asks for: its own requirement, else what the slicer wrote."""
+    if job.get("material"):
+        return [job["material"]]
+    used = [t for t in (job.get("print_info") or {}).get("color_map") or [] if t.get("g") is None or t["g"] > 0]
+    names = [t.get("name") for t in used if t.get("name")]
+    return list(dict.fromkeys(names)) or ([job["gcode_filament_type"]] if job.get("gcode_filament_type") else [])
+
+
+def filament_problem(job: dict, printer_name: str, spools: list) -> str | None:
+    """Why the spools in a printer can't take this job, or None when they can or
+    it can't be told (no spools known). spools: [{name, material, remaining_g}].
+    Pure: no Spoolman or printer access."""
+    if not spools:
+        return None
+    wanted = _job_materials(job)
+    for material in wanted:
+        if not any(_same_material(sp.get("material"), material) for sp in spools):
+            loaded = ", ".join(dict.fromkeys(sp.get("material") or "?" for sp in spools))
+            return f"{printer_name} has {loaded} loaded, the job needs {material}."
+    need = (job.get("print_info") or {}).get("filament_g")
+    if not need or len(wanted) > 1:
+        return None      # several filaments: which slot feeds which tool is the start dialog's business
+    fitting = [sp for sp in spools if not wanted or _same_material(sp.get("material"), wanted[0])]
+    known = [sp for sp in fitting if sp.get("remaining_g") is not None]
+    if fitting and len(known) == len(fitting) and all(sp["remaining_g"] < need * FILAMENT_MARGIN for sp in known):
+        best = max(known, key=lambda sp: sp["remaining_g"])
+        return (f"Too little filament: {best.get('name') or 'the spool'} in {printer_name} has "
+                f"{best['remaining_g']:.0f} g left, the job needs {need:.0f} g.")
+    return None
+
+
+def loaded_spools(printer) -> list:
+    """The spools in this printer now, from Spoolman: the ones linked to its
+    Canvas/AMS slots, else the one whose location is the printer's name. []
+    when Spoolman is off, unreachable or knows of none. Blocking."""
+    if not is_enabled("spoolman"):
+        return []
+    from spoolman import get_spool_index
+    index = get_spool_index()
+    ids = [sid for sid in (state.tray_map.get(printer.id) or {}).values() if sid is not None]
+    if not ids:
+        ids = [sid for sid, sp in index.items() if sp.get("location") == printer.name and not sp.get("archived")]
+    return [dict(index[sid], id=sid) for sid in ids if sid in index]
+
+
+def filament_warnings(jobs: list) -> dict:
+    """{job id: warning} for the jobs still in the queue whose printer, or every
+    printer that could take them, doesn't have the filament they need loaded.
+    Blocking (Spoolman, cached a minute)."""
+    out: dict = {}
+    spools_of: dict = {}
+    for job in jobs:
+        if job["status"] not in ("queued", "assigned"):
+            continue
+        target = job.get("assigned_printer_id") or job.get("printer_id")
+        printers = ([state.printers[target]] if target in state.printers
+                    else [p for p in state.printers.values() if _matches(job, p)])
+        problems = []
+        for p in printers:
+            if p.id not in spools_of:
+                spools_of[p.id] = loaded_spools(p)
+            problems.append(filament_problem(job, p.name, spools_of[p.id]))
+        if problems and all(problems):
+            out[job["id"]] = problems[0]
+    return out
+
+
 def clean_note(text) -> str | None:
     """A job's note as stored: trimmed, cut to NOTE_MAX characters, None when empty."""
     text = str(text or "").replace("\r\n", "\n").strip()

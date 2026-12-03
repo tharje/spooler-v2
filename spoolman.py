@@ -119,9 +119,10 @@ SPOOL_INDEX_TTL = 60.0
 
 
 def get_spool_index() -> dict:
-    """{spool id: {name, material, vendor, color_hex}} for every spool in
-    Spoolman (archived ones too), cached for a minute. {} when Spoolman can't
-    be reached. Blocking: call from a request thread or executor."""
+    """{spool id: {name, material, vendor, color_hex, remaining_g, location,
+    archived}} for every spool in Spoolman (archived ones too), cached for a
+    minute. {} when Spoolman can't be reached (asked again after a minute, not
+    on every call). Blocking: call from a request thread or executor."""
     global _spool_index_cache
     at, cached = _spool_index_cache
     if cached and time.time() - at < SPOOL_INDEX_TTL:
@@ -138,10 +139,14 @@ def get_spool_index() -> dict:
                 "material": f.get("material") or None,
                 "vendor": (f.get("vendor") or {}).get("name") or None,
                 "color_hex": f.get("color_hex") or None,
+                "remaining_g": sp.get("remaining_weight"),
+                "location": sp.get("location") or None,
+                "archived": bool(sp.get("archived")),
             }
         _spool_index_cache = (time.time(), index)
         return index
     except Exception:
+        _spool_index_cache = (time.time(), cached)
         return cached or {}
 
 
