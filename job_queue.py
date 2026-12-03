@@ -22,6 +22,7 @@ queue.json (the job list, in the same shape list_jobs() returns).
 import asyncio
 import json
 import re
+import shutil
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -54,8 +55,10 @@ NOTE_MAX = 500
 PROJECT_MAX = 40
 # What can be changed on a job whatever state it is in, also after it has printed.
 # They follow the print into its history entry (reference is the history's own
-# "Reference number", e.g. an order number).
-LABEL_FIELDS = ("note", "project", "reference")
+# "Reference number", e.g. an order number; result is the person's own verdict
+# on the print, "ok" or "failed", whatever the printer said).
+LABEL_FIELDS = ("note", "project", "reference", "result")
+RESULTS = ("ok", "failed")
 _lock = threading.Lock()
 # printer id -> the job whose print just ended there, until its history entry is written
 _just_ended: dict[str, str] = {}
@@ -307,7 +310,17 @@ def clean_reference(value) -> str | None:
 
 def _history_labels(job: dict) -> dict:
     """The job's labels as they go into its print's history entry."""
-    return {"reference": job.get("reference") or "", "project": job.get("project"), "note": job.get("note")}
+    return {"reference": job.get("reference") or "", "project": job.get("project"), "note": job.get("note"),
+            "verdict": job.get("result")}
+
+
+def clean_result(value) -> str | None:
+    """The person's verdict on a finished print: "ok", "failed", or None to clear it."""
+    if value in (None, ""):
+        return None
+    if value not in RESULTS:
+        raise QueueError("The result must be ok or failed.")
+    return value
 
 
 def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
@@ -423,6 +436,10 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["project"] = clean_project(changes["project"])
                 if "reference" in changes:
                     job["reference"] = clean_reference(changes["reference"])
+                if "result" in changes:
+                    if job["status"] not in FINISHED:
+                        raise QueueError("Only a finished print can be marked OK or failed.")
+                    job["result"] = clean_result(changes["result"])
                 if changes and set(changes) <= set(LABEL_FIELDS):
                     _save(jobs)
                     if job.get("history_id"):
@@ -485,6 +502,33 @@ def _move(jobs: list, job_id: str, direction) -> dict:
                 j["priority"] = last
             last = j.get("priority", 0)
     return order[k]
+
+
+def print_again(job_id: str, owner: str | None = None) -> dict:
+    """Queue a finished job's file once more, with its requirements, project,
+    reference and note, at the end of the queue. The old job stays as it is."""
+    with _lock:
+        jobs = _load()
+        old = next((j for j in jobs if j["id"] == job_id), None)
+    if old is None:
+        raise QueueError("Job not found.")
+    if old["status"] not in FINISHED:
+        raise QueueError("That job is still in the queue.")
+    requirements = {k: old.get(k) for k in ("printer_type", "printer_id", "material", "colour",
+                                              "note", "project", "reference")}
+    requirements.update(quantity=1, priority=old.get("priority", 0), owner=owner or old.get("owner"))
+    if old.get("source") == "printer_file":
+        return add_existing_job(old["printer_id"], old["filename"], requirements)
+    src = QUEUE_DIR / f"{old.get('run_of') or old['id']}.gcode"
+    if not src.exists():
+        raise QueueError("The file is no longer kept: add it to the queue again.")
+    QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    copy = QUEUE_DIR / f"again-{uuid.uuid4().hex}.gcode"
+    shutil.copyfile(src, copy)
+    try:
+        return add_job(copy, old["filename"], requirements)
+    finally:
+        copy.unlink(missing_ok=True)      # add_job moved it in; this only cleans up after a failure
 
 
 def delete_job(job_id: str) -> None:

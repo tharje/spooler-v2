@@ -249,6 +249,40 @@ def test_a_job_takes_an_order_number_by_the_historys_rules(tmp_path):
         job_queue.update_job(job["id"], {"reference": "x" * 41})
 
 
+def test_a_finished_print_can_be_marked_ok_or_failed(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
+    with pytest.raises(job_queue.QueueError):              # not printed yet
+        job_queue.update_job(job["id"], {"result": "ok"})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    assert job_queue.update_job(job["id"], {"result": "failed"})["result"] == "failed"
+    assert job_queue.update_job(job["id"], {"result": None})["result"] is None
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(job["id"], {"result": "meh"})
+
+
+def test_print_again_queues_the_same_file_with_its_labels(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode",
+                             {"material": "PETG", "project": "Garmin", "reference": "ORD-7", "note": "tree", "owner": "anna"})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    again = job_queue.print_again(job["id"], owner="bob")
+    assert again["id"] != job["id"] and again["status"] == "queued" and again["filename"] == "a.gcode"
+    assert (again["material"], again["project"], again["reference"], again["note"]) == ("PETG", "Garmin", "ORD-7", "tree")
+    assert again["owner"] == "bob" and again.get("result") is None
+    assert (job_queue.QUEUE_DIR / f"{again['id']}.gcode").read_bytes() == (job_queue.QUEUE_DIR / f"{job['id']}.gcode").read_bytes()
+    assert not list(job_queue.QUEUE_DIR.glob("again-*"))
+    assert job_queue.get_job(job["id"])["status"] == "cancelled"       # the old one is left as it was
+
+
+def test_print_again_refuses_a_job_still_in_the_queue_or_without_its_file(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
+    with pytest.raises(job_queue.QueueError):
+        job_queue.print_again(job["id"])
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    (job_queue.QUEUE_DIR / f"{job['id']}.gcode").unlink()
+    with pytest.raises(job_queue.QueueError, match="no longer kept"):
+        job_queue.print_again(job["id"])
+
+
 def test_update_job_refuses_unknown_job():
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job("nope", {"priority": 1})

@@ -516,6 +516,7 @@ function _renderPrintDetail() {
     facts.append(_fact("Layers", `${atLayer} / ${e.total_layers}`));
   }
   if (e.owner) facts.append(_fact("Started by", e.owner));
+  if (e.verdict) facts.append(_fact("Checked", e.verdict === "ok" ? "✓ Came out fine" : "✗ Didn't come out right"));
   if (e.project) facts.append(_fact("Project", e.project));
   if (e.note) facts.append(_fact("Queue note", e.note));
   if (e.material || e.vendor) facts.append(_fact("Material", [e.vendor, e.material].filter(Boolean).join(" ")));

@@ -1912,7 +1912,11 @@ main {
 .queue-status-error { background: rgba(239,68,68,.14); color: var(--red); }
 .queue-status-stopped,
 .queue-status-cancelled { color: var(--text-dim-strong); }
-.queue-job-actions { display: flex; gap: 6px; flex: none; }
+.queue-job-actions { display: flex; gap: 6px; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
+.queue-job-shot { padding: 0; border: 1px solid var(--border); cursor: zoom-in; }
+.queue-job-shot img { object-fit: cover; }
+.queue-verdict.is-ok { background: rgba(34,197,94,.18); color: var(--green); border: 1px solid var(--green); }
+.queue-verdict.is-failed { background: rgba(239,68,68,.16); color: var(--red); border: 1px solid var(--red); }
 
 .service-code { padding: 2px 0; }
 .service-code + .service-code { border-top: 1px solid var(--border); }

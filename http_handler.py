@@ -827,6 +827,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         elif self.path == "/api/queue/from-printer":
             if self._require("print.queue"):
                 self._handle_queue_from_printer()
+        elif self.path.startswith("/api/queue/") and self.path.endswith("/again"):
+            if self._require("print.queue"):
+                self._handle_queue_again()
         elif self.path.startswith("/api/queue/") and self.path.endswith("/confirm"):
             if self._require("print.start"):
                 self._handle_queue_confirm()

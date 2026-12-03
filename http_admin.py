@@ -432,7 +432,7 @@ class AdminMixin:
 
     @requires_feature("job_queue")
     def _handle_queue_update(self):
-        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?, reference?}"""
+        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?, reference?, result: "ok"|"failed"|null?}"""
         job_id = urllib.parse.unquote(self.path[len("/api/queue/"):])
         try:
             changes = json.loads(self._read_body() or b"{}")
@@ -445,6 +445,26 @@ class AdminMixin:
             self._json({"error": str(e)}, 404 if "not found" in str(e).lower() else 400)
         except Exception as e:
             self._json({"error": f"Could not update the job: {e}"}, 500)
+
+    @requires_feature("job_queue")
+    def _handle_queue_again(self):
+        """POST /api/queue/<job id>/again -- queue a finished job's file once more,
+        as the person asking."""
+        job_id = urllib.parse.unquote(self.path[len("/api/queue/"):-len("/again")])
+        try:
+            old = job_queue.get_job(job_id)
+            if old is None:
+                self._json({"error": "Job not found"}, 404)
+                return
+            if old.get("printer_id") and not self._can_see_printer(old["printer_id"]):
+                self._json({"error": "Printer not found"}, 404)
+                return
+            job = job_queue.print_again(job_id, owner=current_user(self))
+            self._json({"ok": True, "job": job})
+        except job_queue.QueueError as e:
+            self._json({"error": str(e)}, 400)
+        except Exception as e:
+            self._json({"error": f"Could not queue it again: {e}"}, 500)
 
     @requires_feature("job_queue")
     def _handle_queue_delete(self):
@@ -461,7 +481,7 @@ class AdminMixin:
         """Authorise cancelling/removing a queued job by its owner. Reordering or
         re-prioritising (not cancelling) needs the general queue.manage permission;
         cancelling needs job.cancel_own (for your own) or job.cancel_any. Writing
-        the job's note, project or reference (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
+        the job's note, project, reference or result (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
         error response and returns False when not allowed. No-ops (returns True)
         when login is off or the request carries no identity (single-admin/tests)."""
         from auth import AUTH_ENABLED
