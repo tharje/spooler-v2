@@ -341,7 +341,16 @@ class AdminMixin:
 
     @requires_feature("job_queue")
     def _handle_queue_list(self):
-        self._json({"jobs": job_queue.list_jobs()})
+        jobs = job_queue.list_jobs()
+        try:
+            warnings = job_queue.filament_warnings(jobs)
+        except Exception as e:      # a check that can't be made is no reason to hide the queue
+            print(f"[Queue] filament check failed: {e}")
+            warnings = {}
+        for job in jobs:
+            if job["id"] in warnings:
+                job["filament_warning"] = warnings[job["id"]]
+        self._json({"jobs": jobs})
 
     @requires_feature("job_queue")
     def _handle_queue_thumbnail(self):
