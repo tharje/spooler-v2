@@ -472,6 +472,15 @@ def test_progress_from_a_tick_ratio_is_clamped_too(printer):
     assert printer.to_dict()["progress"] == 100
 
 
+def test_a_cc1s_own_progress_is_the_progress(printer):
+    """Seen 2026-12-03: layer 20 of 206 is 10 %, the CC1 itself said 13 %."""
+    printer.status = {"PrintInfo": {"Status": 13, "Progress": 13, "CurrentTicks": 720, "TotalTicks": 4428,
+                                    "CurrentLayer": 20, "TotalLayer": 206}}
+    assert printer.to_dict()["progress"] == 13
+    printer.status["PrintInfo"].update(Progress=0, CurrentLayer=206)     # finished: reads 0 again
+    assert printer.to_dict()["progress"] == 100
+
+
 async def test_base_control_stubs_report_unsupported(printer):
     """The base class carries the 'not supported' answer for every control
     command; only subclasses with real support override them. The advanced
