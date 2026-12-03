@@ -151,11 +151,16 @@ def _first_num(d: dict, *keys, default=None):
 
 def _progress_percent(pi: dict):
     """Port of the frontend's getProgress(): TotalTicks == 100 means
-    CurrentTicks IS the percentage (CC2/Moonraker/PrusaLink); layers come
-    next, raw tick fractions last (layers understate, issue #56). Layers
+    CurrentTicks IS the percentage (CC2/Moonraker/PrusaLink); a CC1's own
+    Progress next; then layers, raw tick fractions last (layers understate, issue #56). Layers
     apply as soon as TotalLayer > 0 — layer 0 of 200 is 0 %, like the card."""
     if pi.get("TotalTicks") == 100:
         return max(0, min(100, round(pi.get("CurrentTicks") or 0)))
+    # CC1 sends its own percentage, the one on its screen, as Progress (its ticks
+    # are seconds). 0 is skipped: a finished CC1 print reads 0 again, layers then decide.
+    own = pi.get("Progress")
+    if isinstance(own, (int, float)) and not isinstance(own, bool) and own > 0:
+        return max(0, min(100, round(own)))
     if (pi.get("TotalLayer") or 0) > 0:
         return min(100, round((pi.get("CurrentLayer") or 0) / pi["TotalLayer"] * 100))
     if (pi.get("TotalTicks") or 0) > 0 and pi.get("CurrentTicks") is not None:

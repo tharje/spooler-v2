@@ -566,6 +566,10 @@ function getProgress(printer) {
   // understate it, as the first layers take longest (issue #56). CC1 ticks are seconds.
   if (pi.TotalTicks === 100)
     return Math.max(0, Math.min(100, Math.round(pi.CurrentTicks ?? 0)));
+  // CC1 sends its own percentage as Progress (its ticks are seconds): the one on
+  // its screen. 0 is skipped, as a finished CC1 print reads 0 again.
+  if (typeof pi.Progress === "number" && pi.Progress > 0)
+    return Math.max(0, Math.min(100, Math.round(pi.Progress)));
   if ((pi.TotalLayer ?? 0) > 0)
     return Math.min(100, Math.round((pi.CurrentLayer / pi.TotalLayer) * 100));
   if ((pi.TotalTicks ?? 0) > 0)
