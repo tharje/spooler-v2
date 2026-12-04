@@ -202,8 +202,9 @@ Printer configs are saved and reconnect automatically on restart.
 
 ## Backup & restore
 
-Settings → **Backup** lets you download a zip of your printers, history, spool-tray links and notification settings, and restore from one later.
+Settings → **Backup** lets you download a zip of what Spooler keeps, and restore from one later: printers, history, spool-tray links, users and roles, feature switches and integration settings, notification settings and channels, webhook buttons, the print queue's jobs (with their projects, notes, priorities, due dates and reference numbers), print requests, the service log and the Spoolman retry ledger.
 
+- **Include files** adds the large content too: the queue's g-code files and previews, the files sent with print requests, and the pictures of finished prints. Off by default; automatic backups leave them out.
 - Printer access codes (CC2 MQTT password, Moonraker/PrusaLink API key) are left out of the download by default — check **Include secrets** if you want them included.
 - Restoring overwrites current data with the backup's contents. A safety copy of whatever was there before is taken automatically first, in case you need to undo it.
 - Spooler **restarts immediately** after a successful restore to apply it everywhere — your browser will reconnect on its own after a few seconds.

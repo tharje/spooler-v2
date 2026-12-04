@@ -863,10 +863,16 @@
 
         <div class="backup-section">
           <h4>Download backup</h4>
-          <p class="backup-desc">Printers, history, spool-tray links and notification settings.</p>
+          <p class="backup-desc">Printers, history, spool links, users, settings, notifications, the print queue's
+            jobs and print requests.</p>
           <label class="backup-checkbox-row">
             <input type="checkbox" id="backup-include-secrets" />
             <span>Include secrets (printer access codes) — off by default; without them, codes must be re-entered after restoring</span>
+          </label>
+          <label class="backup-checkbox-row">
+            <input type="checkbox" id="backup-include-files" />
+            <span>Include files — the queue's g-code files and previews, files sent with print requests and pictures of
+              finished prints. Can make the backup large. Automatic backups leave them out.</span>
           </label>
           <button id="btn-backup-download" class="btn btn-primary">Download backup</button>
         </div>
@@ -1028,7 +1034,7 @@
   <script src="/config.js"></script>
   <script src="app-core.js?v=103"></script>
   <script src="app-render.js?v=99"></script>
-  <script src="app-settings.js?v=111"></script>
+  <script src="app-settings.js?v=112"></script>
   <script src="app-files.js?v=91"></script>
   <script src="app-integrations.js?v=106"></script>
   <script src="app-stats.js?v=92"></script>

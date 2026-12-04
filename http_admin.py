@@ -533,27 +533,31 @@ class AdminMixin:
         qs = urllib.parse.urlparse(self.path).query
         params = urllib.parse.parse_qs(qs)
         include_secrets = params.get("include_secrets", ["0"])[0].lower() in ("1", "true", "yes")
+        include_files = params.get("include_files", ["0"])[0].lower() in ("1", "true", "yes")
         tmp_fd, tmp_name = tempfile.mkstemp(suffix=".zip")
         os.close(tmp_fd)
         try:
-            manifest = create_backup_zip(Path(tmp_name), include_secrets=include_secrets)
-            data = Path(tmp_name).read_bytes()
-        except Exception as e:
-            self._json({"error": f"Backup failed: {e}"}, 500)
-            return
+            try:
+                manifest = create_backup_zip(Path(tmp_name), include_secrets=include_secrets,
+                                             include_files=include_files)
+            except Exception as e:
+                self._json({"error": f"Backup failed: {e}"}, 500)
+                return
+            date = time.strftime("%Y-%m-%d")
+            filename = f"spooler-backup-{manifest['spooler_version']}-{date}.zip"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(os.path.getsize(tmp_name)))
+            self.end_headers()
+            with open(tmp_name, "rb") as f:       # streamed: with the g-code files it can be large
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    self.wfile.write(chunk)
         finally:
             try:
                 os.unlink(tmp_name)
             except OSError:
                 pass
-        date = time.strftime("%Y-%m-%d")
-        filename = f"spooler-backup-{manifest['spooler_version']}-{date}.zip"
-        self.send_response(200)
-        self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
 
     @requires_feature("backup")
     def _handle_backup_file_download(self):

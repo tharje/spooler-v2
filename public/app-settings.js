@@ -586,8 +586,10 @@ document.getElementById("btn-settings-goto-integrations")?.addEventListener("cli
 document.getElementById("btn-settings-back-integrations")?.addEventListener("click", _backToSettingsMenu);
 
 document.getElementById("btn-backup-download")?.addEventListener("click", () => {
-  const includeSecrets = document.getElementById("backup-include-secrets")?.checked;
-  const url = `/api/backup${includeSecrets ? "?include_secrets=1" : ""}`;
+  const q = new URLSearchParams();
+  if (document.getElementById("backup-include-secrets")?.checked) q.set("include_secrets", "1");
+  if (document.getElementById("backup-include-files")?.checked) q.set("include_files", "1");
+  const url = `/api/backup${q.toString() ? `?${q}` : ""}`;
   const a = document.createElement("a");
   a.href = url;
   a.download = "";

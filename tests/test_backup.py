@@ -14,6 +14,7 @@ import persistence
 
 def _write(name: str, content):
     path = persistence.DATA_DIR / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(content) if not isinstance(content, str) else content)
 
 
@@ -287,3 +288,98 @@ def test_maybe_daily_backup_skipped_when_feature_off():
     features.set_enabled("backup", False)
     backup.maybe_daily_backup()
     assert list(backup.BACKUP_DIR.glob("daily-*.zip")) == []
+
+
+# ── what a backup covers ─────────────────────────────────────────────────────
+
+HEX = "0123456789abcdef" * 2
+
+
+def _bytes(name: str, data: bytes):
+    path = persistence.DATA_DIR / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def test_the_queue_users_and_settings_are_always_in_a_backup():
+    for name in ("users.json", "features.json", "integrations.json", "buttons.json",
+                 "queue/queue.json", "requests/requests.json"):
+        _write(name, {"name": name})
+    _bytes(f"queue/{HEX}.gcode", b"G28\n")
+    manifest = backup.create_backup_zip(persistence.DATA_DIR / "b.zip", include_secrets=True)
+    names = {f["name"] for f in manifest["files"]}
+    assert {"users.json", "features.json", "integrations.json", "buttons.json",
+            "queue/queue.json", "requests/requests.json"} <= names
+    assert f"queue/{HEX}.gcode" not in names and manifest["includes_files"] is False
+
+
+def test_files_come_along_when_asked_and_are_restored():
+    _write("queue/queue.json", [{"id": HEX}])
+    files = {f"queue/{HEX}.gcode": b"G28\n" * 1000, f"queue/{HEX}.thumb.png": b"\x89PNG",
+             f"requests/{HEX}/model (2).stl": b"solid x", f"snapshots/{HEX}.jpg": b"\xff\xd8jpeg"}
+    for name, data in files.items():
+        _bytes(name, data)
+    _bytes("queue/stray.tmp", b"not a queue file")                   # left out: matches no pattern
+    zip_path = persistence.DATA_DIR / "b.zip"
+    manifest = backup.create_backup_zip(zip_path, include_files=True)
+    names = {f["name"] for f in manifest["files"]}
+    assert set(files) <= names and "queue/stray.tmp" not in names and manifest["includes_files"] is True
+
+    for name in files:
+        (persistence.DATA_DIR / name).unlink()
+    backup.restore_from_zip(zip_path)
+    for name, data in files.items():
+        assert (persistence.DATA_DIR / name).read_bytes() == data
+
+
+@pytest.mark.parametrize("name", [
+    "queue/../../etc/passwd.gcode", f"queue/{HEX}.gcode/../../x", f"requests/{HEX}/..",
+    f"requests/{HEX}/../../../x.stl", f"snapshots/{HEX}.jpg.sh", "queue/queue.json/../x", "/etc/passwd",
+    f"requests/{HEX}/.hidden.stl", f"queue/{HEX[:-1]}.gcode",
+])
+def test_names_outside_the_patterns_are_refused(name):
+    path = persistence.DATA_DIR / "b.zip"
+    manifest = {"spooler_version": "1.0.0", "created_at": "x", "includes_secrets": False,
+                "files": [{"name": name, "sha256": "x"}]}
+    _make_manifest_zip(path, manifest, extra_members={name: "x"})
+    with pytest.raises(backup.RestoreError, match="Unrecognised"):
+        backup.validate_backup_zip(path)
+
+
+# ── nothing Spooler keeps in DATA_DIR is left out by mistake ─────────────────
+
+def _names_written_in_data_dir() -> set:
+    """Every name the code puts directly under DATA_DIR: DATA_DIR / "x" and
+    DATA_DIR / f"x{...}y" (the {...} part becomes *), in every module."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    pattern = re.compile(r"""DATA_DIR\s*/\s*(f?)(["'])([^"']+)\2""")
+    names = set()
+    for py in root.rglob("*.py"):
+        rel = py.relative_to(root).parts
+        if rel[0] in ("tests", "venv", ".venv", "scripts") or "site-packages" in rel:
+            continue
+        for fstring, _, name in pattern.findall(py.read_text(encoding="utf-8")):
+            names.add(re.sub(r"\{[^}]*\}", "*", name) if fstring else name)
+    return names
+
+
+def _covered(name: str) -> bool:
+    import fnmatch
+    if name in backup.BACKUP_FILES or any(fnmatch.fnmatch(name, ex) for ex in backup.BACKUP_EXCLUDED):
+        return True
+    folder = name + "/"           # a folder: covered when files in it are backed up or it is excluded
+    return (folder in backup.BACKUP_EXCLUDED
+            or any(f.startswith(folder) for f in backup.BACKUP_FILES)
+            or any(p.pattern.startswith(folder) for p, _ in backup.OPTIONAL_FILES))
+
+
+def test_every_file_spooler_writes_in_data_dir_is_backed_up_or_left_out_on_purpose():
+    """When a feature gets its own file in DATA_DIR, add it to BACKUP_FILES,
+    OPTIONAL_FILES or BACKUP_EXCLUDED (with the reason) in backup.py."""
+    names = _names_written_in_data_dir()
+    assert {"printers.json", "users.json", "queue", "cc2_serial_*.txt"} <= names   # the scan itself works
+    missing = sorted(n for n in names if not _covered(n))
+    assert missing == [], f"Not in the backup and not left out on purpose: {missing}"
+
