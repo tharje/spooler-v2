@@ -2498,3 +2498,12 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 .queue-prio-edit select { background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
   color: var(--text); font-size: 14px; padding: 6px 8px; }
 
+/* A coloured line down the left of a waiting job: its priority at a glance.
+   (class number = level + 1: 3 Urgent, 2 High, 1 Normal, 0 Low) */
+.queue-job[class*="queue-prio-line-"] { box-shadow: inset 4px 0 0 var(--prio-line); padding-left: 12px; }
+.service-card > .queue-job[class*="queue-prio-line-"] { margin-left: -4px; padding-left: 14px; border-radius: 4px; }
+.queue-prio-line-3 { --prio-line: var(--red); }
+.queue-prio-line-2 { --prio-line: var(--accent); }
+.queue-prio-line-1 { --prio-line: var(--blue); }
+.queue-prio-line-0 { --prio-line: var(--text-muted); }
+

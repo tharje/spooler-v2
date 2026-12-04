@@ -359,7 +359,8 @@ function _jobHtml(j, place, count, draggable = false) {
   const info = _jobInfoText(j);
   const tied = j.status === "queued" && j.printer_id && j.source !== "printer_file"
     && (window.SPOOLER_PERMS || []).includes("queue.manage");
-  return `<div class="queue-job" data-job="${escAttr(j.id)}"${draggable ? ' data-drag="1"' : ""}>
+  const prioClass = ["queued", "assigned"].includes(j.status) ? ` queue-prio-line-${_priorityLevel(j.priority) + 1}` : "";
+  return `<div class="queue-job${prioClass}" data-job="${escAttr(j.id)}"${draggable ? ' data-drag="1"' : ""}>
     ${_jobThumbHtml(j)}
     <div class="queue-job-main">
       ${j.project ? _projectChipHtml(j.project) : ""}
