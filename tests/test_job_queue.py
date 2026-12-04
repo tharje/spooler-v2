@@ -316,6 +316,35 @@ def test_raising_a_jobs_priority_puts_it_first_and_lowering_it_last(tmp_path):
     assert [j["id"] for j in job_queue.list_jobs()] == [ids[2], ids[1], ids[0]]
 
 
+def test_due_priority_follows_the_slack_left():
+    day = 24 * 3600
+    job = {"due": 1_000_000.0 + 10 * day, "print_info": {"print_time": 2 * 3600}, "quantity": 1}
+    assert job_queue.due_priority(job, 1_000_000.0) == 0                     # 10 days: Normal
+    assert job_queue.due_priority(job, 1_000_000.0 + 8 * day) == 1           # 2 days left: High
+    assert job_queue.due_priority(job, 1_000_000.0 + 9 * day) == 2           # under a day once printed: Urgent
+    assert job_queue.due_priority(job, 1_000_000.0 + 11 * day) == 2          # late: still Urgent
+    assert job_queue.due_priority(job, 1_000_000.0 - 10 * day) == -1         # three weeks: Low
+    assert job_queue.due_priority({"due": None}, 0) is None
+    copies = dict(job, quantity=24)                                          # 24 x 2 h = 2 days of printing
+    assert job_queue.due_priority(copies, 1_000_000.0 + 6 * day) == 1        # 4 days left, 2 of printing
+    assert job_queue.due_priority(copies, 1_000_000.0 + 7.5 * day) == 2
+
+
+def test_a_due_date_sets_and_keeps_the_priority(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    a = job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
+    b = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {"due": now[0] + 5 * 24 * 3600})
+    assert b["priority"] == 0 and b["due"] == now[0] + 5 * 24 * 3600
+    now[0] += 3 * 24 * 3600                                                 # two days left now
+    assert job_queue.apply_due_priorities() is True
+    assert [j["id"] for j in job_queue.list_jobs()] == [b["id"], a["id"]]    # High goes first
+    assert job_queue.apply_due_priorities() is False                         # nothing more to change
+    assert job_queue.update_job(b["id"], {"due": None})["due"] is None
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(b["id"], {"due": "tomorrow"})
+
+
 def test_update_job_refuses_unknown_job():
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job("nope", {"priority": 1})

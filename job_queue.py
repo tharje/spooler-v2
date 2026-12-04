@@ -57,8 +57,14 @@ PROJECT_MAX = 40
 # They follow the print into its history entry (reference is the history's own
 # "Reference number", e.g. an order number; result is the person's own verdict
 # on the print, "ok" or "failed", whatever the printer said).
-LABEL_FIELDS = ("note", "project", "reference", "result")
+LABEL_FIELDS = ("note", "project", "reference", "result", "due")
 RESULTS = ("ok", "failed")
+# A job with a due date (epoch seconds) gets its priority from the time left:
+# slack = due - now - its print time. Under a day Urgent, under three days High,
+# over two weeks Low, else Normal. assign_loop keeps it current as time goes by.
+DUE_URGENT_S = 24 * 3600
+DUE_HIGH_S = 3 * 24 * 3600
+DUE_LOW_S = 14 * 24 * 3600
 _lock = threading.Lock()
 # printer id -> the job whose print just ended there, until its history entry is written
 _just_ended: dict[str, str] = {}
@@ -308,6 +314,53 @@ def clean_reference(value) -> str | None:
         raise QueueError(str(e))
 
 
+def clean_due(value) -> float | None:
+    """A due date as stored: epoch seconds, None to clear it."""
+    if value in (None, ""):
+        return None
+    try:
+        due = float(value)
+    except (TypeError, ValueError):
+        raise QueueError("The due date must be a time in seconds.")
+    if not 946684800 <= due <= 4102444800:          # 2000 .. 2100: anything else is a mistake
+        raise QueueError("The due date is not a sensible date.")
+    return due
+
+
+def due_priority(job: dict, now: float) -> int | None:
+    """The priority a job's due date gives it (None: it has none). Pure."""
+    due = job.get("due")
+    if not due:
+        return None
+    need = ((job.get("print_info") or {}).get("print_time") or 0) * max(1, job.get("quantity") or 1)
+    slack = due - now - need
+    if slack < DUE_URGENT_S:
+        return 2
+    if slack < DUE_HIGH_S:
+        return 1
+    if slack > DUE_LOW_S:
+        return -1
+    return 0
+
+
+def apply_due_priorities(now: float | None = None) -> bool:
+    """Give every job still in the queue that has a due date the priority it
+    calls for now. True when one changed."""
+    now = time.time() if now is None else now
+    with _lock:
+        jobs = _load()
+        changed = False
+        for j in jobs:
+            if j["status"] in ("queued", "assigned"):
+                want = due_priority(j, now)
+                if want is not None and want != j.get("priority", 0):
+                    j["priority"] = want
+                    changed = True
+        if changed:
+            _save(jobs)
+    return changed
+
+
 def _history_labels(job: dict) -> dict:
     """The job's labels as they go into its print's history entry."""
     return {"reference": job.get("reference") or "", "project": job.get("project"), "note": job.get("note"),
@@ -365,8 +418,11 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
+        "due": clean_due(requirements.get("due")),
         "error": None,
     }
+    if job["due"]:
+        job["priority"] = due_priority(job, time.time())
     with _lock:
         jobs = _load()
         _insert(jobs, job)
@@ -404,8 +460,11 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
+        "due": clean_due(requirements.get("due")),
         "error": None,
     }
+    if job["due"]:
+        job["priority"] = due_priority(job, time.time())
     with _lock:
         jobs = _load()
         _insert(jobs, job)
@@ -440,6 +499,10 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["project"] = clean_project(changes["project"])
                 if "reference" in changes:
                     job["reference"] = clean_reference(changes["reference"])
+                if "due" in changes:
+                    job["due"] = clean_due(changes["due"])
+                    if job["due"] and job["status"] in ("queued", "assigned"):
+                        job["priority"] = due_priority(job, time.time())
                 if "result" in changes:
                     if job["status"] not in FINISHED:
                         raise QueueError("Only a finished print can be marked OK or failed.")
@@ -830,6 +893,7 @@ async def assign_loop() -> None:
         await asyncio.sleep(15)
         try:
             expire_unstarted()
+            apply_due_priorities()
             assign_ready_jobs()
         except Exception as e:
             print(f"[Queue] assign_ready_jobs failed: {type(e).__name__}: {e}")

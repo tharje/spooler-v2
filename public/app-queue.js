@@ -23,8 +23,26 @@ function _priorityBadgeHtml(j) {
   return `<span class="queue-prio queue-prio-${lvl > 0 ? "up" : "down"}${lvl === 2 ? " is-urgent" : ""}">${label}</span>`;
 }
 
+// Due dates are epoch seconds on the server, "YYYY-MM-DDTHH:MM" local time in the inputs.
+function _dueToInput(sec) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function _dueFromInput(v) {
+  const t = v ? new Date(v).getTime() : NaN;
+  return isNaN(t) ? "" : Math.round(t / 1000);
+}
+function _jobDueHtml(j) {
+  if (!j.due) return "";
+  const d = new Date(j.due * 1000);
+  const when = d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const late = ["queued", "assigned", "printing"].includes(j.status) && d.getTime() < Date.now();
+  return `<div class="queue-job-due${late ? " is-late" : ""}">${late ? "Late · " : ""}Due ${escHtml(when)}</div>`;
+}
+
 // The note and project being written, kept here so a re-render (a print ending) doesn't lose them.
-let _noteEdit = null;   // { id, text, project, reference, priority }
+let _noteEdit = null;   // { id, text, project, reference, priority, due }
 // Whether "Add to queue" is folded out, kept across re-renders.
 let _queueFormOpen = false;
 // List or board (kanban) view, remembered on this device.
@@ -280,13 +298,17 @@ function _jobNoteHtml(j) {
         <input class="queue-reference-input" type="text" maxlength="40"
           placeholder="Reference no." value="${escAttr(_noteEdit.reference)}" />
       </div>
+      <label class="queue-prio-edit">Due<input class="queue-due-input" type="datetime-local" value="${escAttr(_noteEdit.due)}" /></label>
       ${["queued", "assigned"].includes(j.status) && (window.SPOOLER_PERMS || []).includes("queue.manage")
-        ? `<label class="queue-prio-edit">Priority<select class="queue-priority-input">${_priorityOptionsHtml(_noteEdit.priority)}</select></label>` : ""}
+        ? (_noteEdit.due
+          ? '<div class="queue-prio-edit">Priority: set from the due date</div>'
+          : `<label class="queue-prio-edit">Priority<select class="queue-priority-input">${_priorityOptionsHtml(_noteEdit.priority)}</select></label>`)
+        : ""}
       <textarea class="queue-note-input" maxlength="500" rows="3"
         placeholder="e.g. Support in the tunnel; start after the flow test">${escHtml(_noteEdit.text)}</textarea>
       <div class="queue-note-buttons">
         <button class="btn btn-primary btn-sm" data-note-save="${escAttr(j.id)}">Save</button>
-        <button class="btn btn-secondary btn-sm" data-note-cancel="1">Cancel</button>
+        <button class="btn btn-secondary btn-sm" data-note-cancel="1">Close</button>
       </div></div>`;
   }
   return j.note ? `<div class="queue-job-note">${escHtml(j.note)}</div>` : "";
@@ -350,13 +372,14 @@ function _jobHtml(j, place, count, draggable = false) {
       ${j.status === "assigned" ? `<div class="queue-job-ready">Ready on ${escHtml(_printerName(j.assigned_printer_id))}</div>` : ""}
       ${_jobProgressHtml(j)}
       ${_jobEtaHtml(j)}
+      ${_jobDueHtml(j)}
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}
       ${j.error ? `<div class="queue-job-error">${escHtml(j.error)}</div>` : ""}
       ${j.filament_warning ? `<div class="queue-job-warn">⚠ ${escHtml(j.filament_warning)}</div>` : ""}
       ${_jobNoteHtml(j)}
     </div>
     <div class="queue-job-status queue-status-${j.status}">${_STATUS_LABEL[j.status] || j.status}</div>
-    <div class="queue-job-actions">
+    <div class="queue-job-actions"${_noteEdit && _noteEdit.id === j.id ? " hidden" : ""}>
       ${canMove ? `<button class="btn btn-secondary btn-sm" data-move="up" data-job-id="${escAttr(j.id)}"
           title="Move up" aria-label="Move up"${place === 0 ? " disabled" : ""}>▲</button>
         <button class="btn btn-secondary btn-sm" data-move="down" data-job-id="${escAttr(j.id)}"
@@ -368,7 +391,7 @@ function _jobHtml(j, place, count, draggable = false) {
         ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Details</button>` : ""}
       ${tied ? `<button class="btn btn-secondary btn-sm" data-any-printer="${escAttr(j.id)}"
           title="Let any matching printer take it">Any printer</button>` : ""}
-      ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}">Cancel</button>` : ""}
+      ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}" title="Take this job out of the queue">Cancel job</button>` : ""}
       ${canRemove && _canWriteNote(j) ? `<button class="btn btn-sm queue-verdict${j.result === "ok" ? " is-ok" : " btn-secondary"}"
           data-result="ok" data-job-id="${escAttr(j.id)}" aria-pressed="${j.result === "ok"}" title="The print came out fine">✓ OK</button>
         <button class="btn btn-sm queue-verdict${j.result === "failed" ? " is-failed" : " btn-secondary"}"
@@ -411,6 +434,7 @@ function renderQueue() {
         <label>Colour<input id="q-colour" type="text" maxlength="40" placeholder="e.g. Black" /></label>
         <label>Quantity<input id="q-quantity" type="number" min="1" value="1" /></label>
         <label>Priority<select id="q-priority">${_priorityOptionsHtml(0)}</select></label>
+        <label>Due<input id="q-due" type="datetime-local" title="With a due date the priority is set from it" /></label>
         <label>Project<input id="q-project" type="text" maxlength="40" list="queue-project-list"
           placeholder="e.g. Calibration" /></label>
         <label>Reference no.<input id="q-reference" type="text" maxlength="40"
@@ -598,7 +622,7 @@ function _uploadToQueue(file) {
   const params = new URLSearchParams({
     name: file.name, printer_type: v("q-printer-type"), printer_id: v("q-printer-id"),
     material: v("q-material"), colour: v("q-colour"), quantity: v("q-quantity"), note: v("q-note"), project: v("q-project"),
-    reference: v("q-reference"), priority: v("q-priority"),
+    reference: v("q-reference"), priority: v("q-priority"), due: _dueFromInput(v("q-due")),
   });
   const prog = document.getElementById("queue-upload-progress");
   const bar = document.getElementById("queue-upload-bar");
@@ -624,6 +648,7 @@ function _uploadToQueue(file) {
       status.textContent = "Added to queue";
       document.getElementById("q-note").value = "";
       document.getElementById("q-reference").value = "";
+      document.getElementById("q-due").value = "";
       toast(`Added to queue: ${file.name}`);
       loadQueue();
     } else {
@@ -654,6 +679,7 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     const job = _queueJobs.find(j => j.id === t.dataset.note);
     _noteEdit = { id: t.dataset.note, text: (job && job.note) || "", project: (job && job.project) || "",
                   priority: _priorityLevel(job && job.priority),
+                  due: _dueToInput(job && job.due),
                   reference: (job && job.reference) || "" };
     renderQueue();
     const input = document.querySelector(".queue-note-input");
@@ -690,9 +716,10 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     const id = encodeURIComponent(t.dataset.noteSave);
     const job = _queueJobs.find(x => x.id === t.dataset.noteSave);
     // the labels are the job owner's to write; the priority is queue.manage's, so it goes on its own
-    const prio = edit.priority != null && job && _priorityLevel(job.priority) !== edit.priority
+    const prio = !edit.due && edit.priority != null && job && _priorityLevel(job.priority) !== edit.priority
       ? _queueCall("PATCH", `/api/queue/${id}`, { priority: edit.priority }) : Promise.resolve();
-    prio.then(() => _queueCall("PATCH", `/api/queue/${id}`, { note: edit.text, project: edit.project, reference: edit.reference }))
+    prio.then(() => _queueCall("PATCH", `/api/queue/${id}`, { note: edit.text, project: edit.project, reference: edit.reference,
+                                                          due: _dueFromInput(edit.due) || null }))
       .then(() => { _noteEdit = null; return loadQueue(); }).catch(e => toast(e.message, true));
   } else if (t.dataset.remove) {
     _queueCall("DELETE", `/api/queue/${encodeURIComponent(t.dataset.remove)}`)
@@ -709,6 +736,11 @@ document.getElementById("queue-body").addEventListener("input", (ev) => {
   if (ev.target.classList.contains("queue-project-input") && _noteEdit) _noteEdit.project = ev.target.value;
   if (ev.target.classList.contains("queue-reference-input") && _noteEdit) _noteEdit.reference = ev.target.value;
   if (ev.target.classList.contains("queue-priority-input") && _noteEdit) _noteEdit.priority = Number(ev.target.value);
+  if (ev.target.classList.contains("queue-due-input") && _noteEdit) {
+    const had = !!_noteEdit.due;
+    _noteEdit.due = ev.target.value;
+    if (had !== !!_noteEdit.due) renderQueue();        // priority turns automatic, or back to a choice
+  }
 });
 
 // A g-code file dropped anywhere on the queue page goes into the queue with what
