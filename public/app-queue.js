@@ -6,14 +6,51 @@ const queuePanel = document.getElementById("panel-queue");
 const btnQueue    = document.getElementById("btn-queue");
 let _queueJobs = [];
 let _queueUploading = false;
+// How urgent a job is: the queue's own priority number (higher goes sooner).
+// Normal (0) shows no badge.
+const _PRIORITIES = [[2, "Urgent"], [1, "High"], [0, "Normal"], [-1, "Low"]];
+function _priorityLevel(n) {
+  n = Number(n) || 0;
+  return n >= 2 ? 2 : n <= -1 ? -1 : n;
+}
+function _priorityOptionsHtml(cur) {
+  return _PRIORITIES.map(([v, label]) => `<option value="${v}"${v === _priorityLevel(cur) ? " selected" : ""}>${label}</option>`).join("");
+}
+function _priorityBadgeHtml(j) {
+  const lvl = _priorityLevel(j.priority);
+  if (!lvl || !["queued", "assigned"].includes(j.status)) return "";
+  const label = _PRIORITIES.find(([v]) => v === lvl)[1];
+  return `<span class="queue-prio queue-prio-${lvl > 0 ? "up" : "down"}${lvl === 2 ? " is-urgent" : ""}">${label}</span>`;
+}
+
+// Due dates are epoch seconds on the server, "YYYY-MM-DDTHH:MM" local time in the inputs.
+function _dueToInput(sec) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function _dueFromInput(v) {
+  const t = v ? new Date(v).getTime() : NaN;
+  return isNaN(t) ? "" : Math.round(t / 1000);
+}
+function _jobDueHtml(j) {
+  if (!j.due) return "";
+  const d = new Date(j.due * 1000);
+  const when = d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const late = ["queued", "assigned", "printing"].includes(j.status) && d.getTime() < Date.now();
+  return `<div class="queue-job-due${late ? " is-late" : ""}">${late ? "Late · " : ""}Due ${escHtml(when)}</div>`;
+}
+
 // The note and project being written, kept here so a re-render (a print ending) doesn't lose them.
-let _noteEdit = null;   // { id, text, project, reference }
+let _noteEdit = null;   // { id, text, project, reference, priority, due }
 // Whether "Add to queue" is folded out, kept across re-renders.
 let _queueFormOpen = false;
 // List or board (kanban) view, remembered on this device.
 let _queueView = localStorage.getItem("spooler.queueView") === "board" ? "board" : "list";
 // Show only this project's jobs (null: all of them).
 let _queueProject = null;
+// Filament and printer filters above the list and board ("" = all).
+let _queueMaterial = "", _queuePrinter = "";
 
 async function _queueCall(method, path, body) {
   const r = await fetch(path, {
@@ -69,7 +106,7 @@ function queueSchedule(jobs, printers, now) {
     }
   }
   for (const j of jobs) {
-    if (j.status !== "queued" && j.status !== "assigned") continue;
+    if ((j.status !== "queued" && j.status !== "assigned") || j.inbox) continue;    // the inbox isn't in line yet
     const ids = j.status === "assigned" ? [j.assigned_printer_id]
       : Object.keys(free).filter(id => (!j.printer_id || id === j.printer_id)
           && (!j.printer_type || (printers[id] || {}).printer_type === j.printer_type));
@@ -215,6 +252,43 @@ function _projectFilterHtml() {
     ${names.map(n => _projectChipHtml(n, _queueProject === n ? " is-on" : "")).join("")}</div>`;
 }
 
+// The filament types a job uses: its own requirement, else what the slicer wrote.
+function _jobMaterials(j) {
+  if (j.material) return [j.material.trim().toUpperCase()];
+  const used = _usedTools(j).map(t => (t.name || "").trim().toUpperCase()).filter(Boolean);
+  if (used.length) return [...new Set(used)];
+  return j.gcode_filament_type ? [j.gcode_filament_type.trim().toUpperCase()] : [];
+}
+
+// Whether a job belongs with this printer: on it, ready on it, tied to it, or
+// still free for any printer of its type.
+function _jobForPrinter(j, pid) {
+  if (j.assigned_printer_id) return j.assigned_printer_id === pid;
+  if (j.printer_id) return j.printer_id === pid;
+  if (j.status !== "queued") return false;
+  const p = printers[pid];
+  return !j.printer_type || (p && p.printer_type === j.printer_type);
+}
+
+// Pure, for the tests: the jobs that pass the project, filament and printer filters.
+function queueFiltered(jobs, project, material, printerId) {
+  return jobs.filter(j => (!project || j.project === project)
+    && (!material || _jobMaterials(j).includes(material))
+    && (!printerId || _jobForPrinter(j, printerId)));
+}
+
+function _queueFilterBarHtml() {
+  const mats = [...new Set(_queueJobs.flatMap(_jobMaterials))].sort();
+  const opt = (v, label, cur) => `<option value="${escAttr(v)}"${v === cur ? " selected" : ""}>${escHtml(label)}</option>`;
+  const on = _queueMaterial || _queuePrinter || _queueProject;
+  return `<div class="queue-filters">
+    <label>Filament<select id="q-filter-material">${opt("", "All", _queueMaterial)}${mats.map(m => opt(m, m, _queueMaterial)).join("")}</select></label>
+    <label>Printer<select id="q-filter-printer">${opt("", "All", _queuePrinter)}${Object.values(printers)
+      .map(p => opt(p.id, p.name, _queuePrinter)).join("")}</select></label>
+    ${on ? '<button class="btn btn-secondary btn-sm" data-filters-reset="1">Reset filters</button>' : ""}
+  </div>`;
+}
+
 function _jobNoteHtml(j) {
   if (_noteEdit && _noteEdit.id === j.id) {
     return `<div class="queue-note-edit">
@@ -224,11 +298,17 @@ function _jobNoteHtml(j) {
         <input class="queue-reference-input" type="text" maxlength="40"
           placeholder="Reference no." value="${escAttr(_noteEdit.reference)}" />
       </div>
+      <label class="queue-prio-edit">Due<input class="queue-due-input" type="datetime-local" value="${escAttr(_noteEdit.due)}" /></label>
+      ${["queued", "assigned"].includes(j.status) && (window.SPOOLER_PERMS || []).includes("queue.manage")
+        ? (_noteEdit.due
+          ? '<div class="queue-prio-edit">Priority: set from the due date</div>'
+          : `<label class="queue-prio-edit">Priority<select class="queue-priority-input">${_priorityOptionsHtml(_noteEdit.priority)}</select></label>`)
+        : ""}
       <textarea class="queue-note-input" maxlength="500" rows="3"
         placeholder="e.g. Support in the tunnel; start after the flow test">${escHtml(_noteEdit.text)}</textarea>
       <div class="queue-note-buttons">
         <button class="btn btn-primary btn-sm" data-note-save="${escAttr(j.id)}">Save</button>
-        <button class="btn btn-secondary btn-sm" data-note-cancel="1">Cancel</button>
+        <button class="btn btn-secondary btn-sm" data-note-cancel="1">Close</button>
       </div></div>`;
   }
   return j.note ? `<div class="queue-job-note">${escHtml(j.note)}</div>` : "";
@@ -279,11 +359,12 @@ function _jobHtml(j, place, count, draggable = false) {
   const info = _jobInfoText(j);
   const tied = j.status === "queued" && j.printer_id && j.source !== "printer_file"
     && (window.SPOOLER_PERMS || []).includes("queue.manage");
-  return `<div class="queue-job" data-job="${escAttr(j.id)}"${draggable ? ' data-drag="1"' : ""}>
+  const prioClass = ["queued", "assigned"].includes(j.status) ? ` queue-prio-line-${_priorityLevel(j.priority) + 1}` : "";
+  return `<div class="queue-job${prioClass}" data-job="${escAttr(j.id)}"${draggable ? ' data-drag="1"' : ""}>
     ${_jobThumbHtml(j)}
     <div class="queue-job-main">
       ${j.project ? _projectChipHtml(j.project) : ""}
-      <div class="queue-job-name">${escHtml(j.filename)}${j.reference
+      <div class="queue-job-name">${j.inbox ? '<span class="queue-new">New</span>' : ""}${_priorityBadgeHtml(j)}${escHtml(j.filename)}${j.reference
         ? ` <span class="ref-badge" title="Reference number">#${escHtml(j.reference)}</span>` : ""}</div>
       ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
       ${_jobColoursHtml(j)}
@@ -292,13 +373,14 @@ function _jobHtml(j, place, count, draggable = false) {
       ${j.status === "assigned" ? `<div class="queue-job-ready">Ready on ${escHtml(_printerName(j.assigned_printer_id))}</div>` : ""}
       ${_jobProgressHtml(j)}
       ${_jobEtaHtml(j)}
+      ${_jobDueHtml(j)}
       ${_jobAddedText(j) ? `<div class="queue-job-added">${escHtml(_jobAddedText(j))}</div>` : ""}
       ${j.error ? `<div class="queue-job-error">${escHtml(j.error)}</div>` : ""}
       ${j.filament_warning ? `<div class="queue-job-warn">⚠ ${escHtml(j.filament_warning)}</div>` : ""}
       ${_jobNoteHtml(j)}
     </div>
     <div class="queue-job-status queue-status-${j.status}">${_STATUS_LABEL[j.status] || j.status}</div>
-    <div class="queue-job-actions">
+    <div class="queue-job-actions"${_noteEdit && _noteEdit.id === j.id ? " hidden" : ""}>
       ${canMove ? `<button class="btn btn-secondary btn-sm" data-move="up" data-job-id="${escAttr(j.id)}"
           title="Move up" aria-label="Move up"${place === 0 ? " disabled" : ""}>▲</button>
         <button class="btn btn-secondary btn-sm" data-move="down" data-job-id="${escAttr(j.id)}"
@@ -310,7 +392,8 @@ function _jobHtml(j, place, count, draggable = false) {
         ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Details</button>` : ""}
       ${tied ? `<button class="btn btn-secondary btn-sm" data-any-printer="${escAttr(j.id)}"
           title="Let any matching printer take it">Any printer</button>` : ""}
-      ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}">Cancel</button>` : ""}
+      ${j.inbox && _canWriteNote(j) ? `<button class="btn btn-primary btn-sm" data-to-queue="${escAttr(j.id)}">To queue</button>` : ""}
+      ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}" title="Take this job out of the queue">Cancel job</button>` : ""}
       ${canRemove && _canWriteNote(j) ? `<button class="btn btn-sm queue-verdict${j.result === "ok" ? " is-ok" : " btn-secondary"}"
           data-result="ok" data-job-id="${escAttr(j.id)}" aria-pressed="${j.result === "ok"}" title="The print came out fine">✓ OK</button>
         <button class="btn btn-sm queue-verdict${j.result === "failed" ? " is-failed" : " btn-secondary"}"
@@ -331,10 +414,12 @@ function renderQueue() {
   const host = document.getElementById("queue-body");
   // the server sends them next-first: what's printing, jobs ready on a printer, then the waiting ones in order
   if (_queueProject && !_queueProjects().includes(_queueProject)) _queueProject = null;
-  const shown = _queueJobs.filter(j => !_queueProject || j.project === _queueProject);
+  if (_queuePrinter && !printers[_queuePrinter]) _queuePrinter = "";
+  const shown = queueFiltered(_queueJobs, _queueProject, _queueMaterial, _queuePrinter);
   _queuePlan = queueSchedule(_queueJobs, printers, Date.now());
   const printing = shown.filter(j => j.status === "printing");
-  const active = shown.filter(j => j.status === "queued" || j.status === "assigned");
+  const inbox = shown.filter(j => j.status === "queued" && j.inbox);
+  const active = shown.filter(j => (j.status === "queued" || j.status === "assigned") && !j.inbox);
   const finished = shown.filter(j => _FINISHED.includes(j.status));
   host.innerHTML = `
     <details class="queue-form"${_queueFormOpen ? " open" : ""}>
@@ -351,6 +436,8 @@ function renderQueue() {
         <label>Material<input id="q-material" type="text" maxlength="40" placeholder="e.g. PLA" /></label>
         <label>Colour<input id="q-colour" type="text" maxlength="40" placeholder="e.g. Black" /></label>
         <label>Quantity<input id="q-quantity" type="number" min="1" value="1" /></label>
+        <label>Priority<select id="q-priority">${_priorityOptionsHtml(0)}</select></label>
+        <label>Due<input id="q-due" type="datetime-local" title="With a due date the priority is set from it" /></label>
         <label>Project<input id="q-project" type="text" maxlength="40" list="queue-project-list"
           placeholder="e.g. Calibration" /></label>
         <label>Reference no.<input id="q-reference" type="text" maxlength="40"
@@ -366,6 +453,7 @@ function renderQueue() {
       </div>
     </details>
     ${_queueTimesHtml(_queuePlan)}
+    ${_queueFilterBarHtml()}
     ${_projectFilterHtml()}
     <div class="queue-view-switch" role="tablist" aria-label="Queue view">
       <button class="queue-view-btn${_queueView === "list" ? " is-on" : ""}" data-view="list" role="tab"
@@ -373,11 +461,13 @@ function renderQueue() {
       <button class="queue-view-btn${_queueView === "board" ? " is-on" : ""}" data-view="board" role="tab"
         aria-selected="${_queueView === "board"}">Board</button>
     </div>
-    ${_queueView === "board" ? _boardHtml(shown) : _listHtml(printing, active, finished)}`;
+    ${_queueView === "board" ? _boardHtml(shown) : _listHtml(printing, active, finished, inbox)}`;
 }
 
-function _listHtml(printing, active, finished) {
+function _listHtml(printing, active, finished, inbox) {
   return `
+    ${inbox.length ? `<div class="service-h queue-inbox-h">Inbox · sent from a slicer, sort before it's queued</div>
+      <div class="service-card queue-inbox">${inbox.map(j => _jobHtml(j)).join("")}</div>` : ""}
     ${printing.length ? `<div class="service-h">Printing</div>
       <div class="service-card">${printing.map(j => _jobHtml(j)).join("")}</div>` : ""}
     <div class="service-h">In queue</div>
@@ -403,7 +493,8 @@ function _boardCol(key, title, count, body, hint = "") {
 }
 
 function _boardHtml(shown) {
-  const waiting = [...shown.filter(j => j.status === "assigned"), ...shown.filter(j => j.status === "queued")];
+  const inbox = shown.filter(j => j.status === "queued" && j.inbox);
+  const waiting = [...shown.filter(j => j.status === "assigned"), ...shown.filter(j => j.status === "queued" && !j.inbox)];
   const check = shown.filter(j => ["done", "error", "stopped"].includes(j.status) && !j.result);
   const finished = shown.filter(j => j.status === "cancelled" || (_FINISHED.includes(j.status) && j.result));
   const perms = window.SPOOLER_PERMS || [];
@@ -417,7 +508,10 @@ function _boardHtml(shown) {
       ${here.map(j => _jobHtml(j)).join("") || `<div class="board-empty">${canStart && !off ? "Drop a job here to start it" : "Nothing printing"}</div>`}
     </div>`;
   }).join("");
-  return `<div class="queue-board">
+  return `<div class="queue-board${inbox.length ? " has-inbox" : ""}">
+    ${inbox.length ? _boardCol("inbox", "Inbox", inbox.length,
+      inbox.map(j => _jobHtml(j, undefined, undefined, _canWriteNote(j))).join(""),
+      "Sent from a slicer: set what it needs, then drag it to Waiting or press To queue") : ""}
     ${_boardCol("waiting", "Waiting", waiting.length,
       waiting.map((j, n) => _jobHtml(j, n, waiting.length,
         canMove || (j.status === "assigned" && canStart))).join("") || '<div class="board-empty">Nothing waiting.</div>')}
@@ -440,13 +534,16 @@ async function _boardDrop(jobId, target, beforeId, printerId) {
   if (!job) return;
   const id = encodeURIComponent(jobId);
   try {
-    if (target === "waiting" && (job.status === "queued" || job.status === "assigned")) {
+    if (target === "waiting" && job.inbox) {
+      await _queueCall("PATCH", `/api/queue/${id}`, { inbox: false });
+    } else if (target === "waiting" && (job.status === "queued" || job.status === "assigned")) {
       // the place in the whole queue as the server counts it: ready jobs first, then the waiting ones
-      const order = [..._queueJobs.filter(j => j.status === "assigned"), ..._queueJobs.filter(j => j.status === "queued")]
+      const order = [..._queueJobs.filter(j => j.status === "assigned"), ..._queueJobs.filter(j => j.status === "queued" && !j.inbox)]
         .filter(j => j.id !== jobId);
       const at = beforeId ? order.findIndex(j => j.id === beforeId) : order.length;
       await _queueCall("PATCH", `/api/queue/${id}`, { move_to: Math.max(0, at) });
     } else if (target === "printer" && printerId && (job.status === "queued" || job.status === "assigned")) {
+      if (job.inbox) await _queueCall("PATCH", `/api/queue/${id}`, { inbox: false });   // sorted by being dropped there
       let ready = job;
       if (!(job.status === "assigned" && job.assigned_printer_id === printerId)) {
         // tie it to that printer and put it first, so the printer takes it if it is free
@@ -537,7 +634,7 @@ function _uploadToQueue(file) {
   const params = new URLSearchParams({
     name: file.name, printer_type: v("q-printer-type"), printer_id: v("q-printer-id"),
     material: v("q-material"), colour: v("q-colour"), quantity: v("q-quantity"), note: v("q-note"), project: v("q-project"),
-    reference: v("q-reference"),
+    reference: v("q-reference"), priority: v("q-priority"), due: _dueFromInput(v("q-due")),
   });
   const prog = document.getElementById("queue-upload-progress");
   const bar = document.getElementById("queue-upload-bar");
@@ -563,6 +660,7 @@ function _uploadToQueue(file) {
       status.textContent = "Added to queue";
       document.getElementById("q-note").value = "";
       document.getElementById("q-reference").value = "";
+      document.getElementById("q-due").value = "";
       toast(`Added to queue: ${file.name}`);
       loadQueue();
     } else {
@@ -592,6 +690,8 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
   } else if (t.dataset.note) {
     const job = _queueJobs.find(j => j.id === t.dataset.note);
     _noteEdit = { id: t.dataset.note, text: (job && job.note) || "", project: (job && job.project) || "",
+                  priority: _priorityLevel(job && job.priority),
+                  due: _dueToInput(job && job.due),
                   reference: (job && job.reference) || "" };
     renderQueue();
     const input = document.querySelector(".queue-note-input");
@@ -602,6 +702,9 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     renderQueue();
   } else if (t.dataset.anyPrinter) {
     _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.anyPrinter)}`, { printer_id: "" })
+      .then(loadQueue).catch(e => toast(e.message, true));
+  } else if (t.dataset.toQueue) {
+    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.toQueue)}`, { inbox: false })
       .then(loadQueue).catch(e => toast(e.message, true));
   } else if (t.dataset.result) {
     const job = _queueJobs.find(j => j.id === t.dataset.jobId);
@@ -614,6 +717,9 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
       .catch(e => toast(e.message, true));
   } else if (t.dataset.snapshot) {
     openSnapshot(t.dataset.snapshot);
+  } else if (t.dataset.filtersReset) {
+    _queueMaterial = ""; _queuePrinter = ""; _queueProject = null;
+    renderQueue();
   } else if (t.dataset.projectFilter !== undefined) {
     _queueProject = t.dataset.projectFilter || null;
     renderQueue();
@@ -622,8 +728,13 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     renderQueue();
   } else if (t.dataset.noteSave) {
     const edit = _noteEdit || { text: "", project: "", reference: "" };
-    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.noteSave)}`,
-               { note: edit.text, project: edit.project, reference: edit.reference })
+    const id = encodeURIComponent(t.dataset.noteSave);
+    const job = _queueJobs.find(x => x.id === t.dataset.noteSave);
+    // the labels are the job owner's to write; the priority is queue.manage's, so it goes on its own
+    const prio = !edit.due && edit.priority != null && job && _priorityLevel(job.priority) !== edit.priority
+      ? _queueCall("PATCH", `/api/queue/${id}`, { priority: edit.priority }) : Promise.resolve();
+    prio.then(() => _queueCall("PATCH", `/api/queue/${id}`, { note: edit.text, project: edit.project, reference: edit.reference,
+                                                          due: _dueFromInput(edit.due) || null }))
       .then(() => { _noteEdit = null; return loadQueue(); }).catch(e => toast(e.message, true));
   } else if (t.dataset.remove) {
     _queueCall("DELETE", `/api/queue/${encodeURIComponent(t.dataset.remove)}`)
@@ -639,9 +750,49 @@ document.getElementById("queue-body").addEventListener("input", (ev) => {
   if (ev.target.classList.contains("queue-note-input") && _noteEdit) _noteEdit.text = ev.target.value;
   if (ev.target.classList.contains("queue-project-input") && _noteEdit) _noteEdit.project = ev.target.value;
   if (ev.target.classList.contains("queue-reference-input") && _noteEdit) _noteEdit.reference = ev.target.value;
+  if (ev.target.classList.contains("queue-priority-input") && _noteEdit) _noteEdit.priority = Number(ev.target.value);
+  if (ev.target.classList.contains("queue-due-input") && _noteEdit) {
+    const had = !!_noteEdit.due;
+    _noteEdit.due = ev.target.value;
+    if (had !== !!_noteEdit.due) renderQueue();        // priority turns automatic, or back to a choice
+  }
+});
+
+// A g-code file dropped anywhere on the queue page goes into the queue with what
+// the Add to queue form says (it may be folded: its fields are there all the same).
+// Only file drags count; dragging a card on the board uses pointer events.
+const _isFileDrag = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+["dragenter", "dragover"].forEach(type => queuePanel.addEventListener(type, (e) => {
+  if (!_isFileDrag(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  document.getElementById("queue-dropzone")?.classList.add("dragover");
+  queuePanel.classList.add("queue-file-over");
+}));
+queuePanel.addEventListener("dragleave", (e) => {
+  if (e.relatedTarget && queuePanel.contains(e.relatedTarget)) return;
+  document.getElementById("queue-dropzone")?.classList.remove("dragover");
+  queuePanel.classList.remove("queue-file-over");
+});
+queuePanel.addEventListener("drop", (e) => {
+  if (!_isFileDrag(e)) return;
+  e.preventDefault();
+  document.getElementById("queue-dropzone")?.classList.remove("dragover");
+  queuePanel.classList.remove("queue-file-over");
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  if (!/\.(gcode|gco|bgcode)$/i.test(f.name)) { toast("Only .gcode files can go in the queue", true); return; }
+  if (!_queueFormOpen) { _queueFormOpen = true; renderQueue(); }    // show the progress while it uploads
+  _uploadToQueue(f);
 });
 
 document.getElementById("queue-body").addEventListener("change", (ev) => {
+  if (ev.target.id === "q-filter-material" || ev.target.id === "q-filter-printer") {
+    if (ev.target.id === "q-filter-material") _queueMaterial = ev.target.value;
+    else _queuePrinter = ev.target.value;
+    renderQueue();
+    return;
+  }
   if (ev.target.id === "queue-file-input" && ev.target.files[0]) {
     _uploadToQueue(ev.target.files[0]);
     ev.target.value = "";

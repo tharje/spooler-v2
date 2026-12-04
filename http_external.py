@@ -7,6 +7,9 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 import http_common
 import api_tokens
 import asyncio
+import job_queue
+import slicer_upload
+import uploads
 import json
 import ledger
 import re
@@ -114,6 +117,81 @@ class ExternalRoutesMixin:
         include = (query.get("include") or [""])[0].split(",")
         return stats.public_entry(entry, spool_index=index, include_raw="raw" in include)
 
+    def _octoprint_auth(self) -> dict | None:
+        """The upload key a slicer sent (X-Api-Key, or Authorization: Bearer),
+        or None after answering 401/403/429."""
+        client = self.client_address[0]
+        if api_tokens.is_blocked(client):
+            self._json({"error": "Too many failed attempts, try again later"}, 429)
+            return None
+        header = self.headers.get("Authorization", "")
+        key = (self.headers.get("X-Api-Key") or "").strip() or (header[7:].strip() if header[:7].lower() == "bearer " else "")
+        owner = api_tokens.verify(key)
+        if owner is None:
+            api_tokens.record_failure(client)
+            self._json({"error": "Missing or invalid API key: make one with the scope 'upload' under Settings -> API access"}, 401)
+            return None
+        if owner["scope"] != "upload":
+            self._json({"error": "This key can't upload: make one with the scope 'upload'"}, 403)
+            return None
+        return owner
+
+    def _handle_octoprint(self, method: str) -> None:
+        """The two OctoPrint calls a slicer makes (slicer_upload.py)."""
+        path = urllib.parse.urlparse(self.path).path.rstrip("/")[len(slicer_upload.PREFIX):]
+        if not is_enabled("slicer_upload") or not is_enabled("job_queue"):
+            self._json({"error": "feature_disabled", "feature": "slicer_upload"}, 403)
+            return
+        owner = self._octoprint_auth()
+        if owner is None:
+            return
+        if method == "GET" and path in ("/api/version", "/api/server"):
+            self._json(slicer_upload.VERSION)
+        elif method == "POST" and path == "/api/files/local":
+            self._octoprint_upload(owner)
+        else:
+            self._json({"error": "Not found"}, 404)
+
+    def _octoprint_upload(self, owner: dict) -> None:
+        body = part = None
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            try:
+                # read the whole body first, even one we'll refuse: answering while the
+                # slicer is still sending makes it report a broken connection, not our reason
+                body = uploads.save_stream(self.rfile, length, "slicer-body")
+            except uploads.UploadError as e:
+                self.close_connection = True
+                self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
+                return
+            boundary = slicer_upload.boundary_of(self.headers.get("Content-Type", ""))
+            fields, found = slicer_upload.split_multipart(body, boundary, uploads.UPLOAD_DIR)
+            if found is None:
+                self._json({"error": "No file in the upload"}, 400)
+                return
+            filename, part = found
+            project, name = slicer_upload.project_and_name(filename, fields.get("path", ""))
+            name = uploads.sanitize_filename(name)
+            to_queue = slicer_upload.is_true(fields.get("print"))
+            job = job_queue.add_job(part, name, {
+                "printer_type": "auto", "project": project, "inbox": not to_queue,
+                "owner": f"{owner['name']} (slicer)",       # shows as "Added by OrcaSlicer (slicer)"
+            })
+            part = None                     # add_job moved it into the queue folder
+            print(f"[Queue] {name} sent from a slicer ({owner['name']})"
+                  f"{' into the queue' if to_queue else ' into the inbox'}")
+            self._json({"done": True, "files": {"local": {"name": name, "origin": "local",
+                                                          "refs": {"resource": f"/api/queue/{job['id']}"}}}}, 201)
+        except (slicer_upload.MultipartError, uploads.UploadError, job_queue.QueueError, ValueError) as e:
+            self._json({"error": str(e)}, 400)
+        except Exception as e:
+            print(f"[Queue] upload from a slicer failed: {type(e).__name__}: {e}")
+            self._json({"error": f"Could not add to the queue: {e}"}, 500)
+        finally:
+            for leftover in (body, part):
+                if leftover is not None:
+                    leftover.unlink(missing_ok=True)
+
     def _handle_external(self, method: str) -> None:
         self._cors = True
         base = "/api/external/v1"
@@ -139,6 +217,9 @@ class ExternalRoutesMixin:
             self.wfile.write(body)
             return
 
+        if owner["scope"] == "upload":
+            self._json({"error": "This key can only send files to the queue"}, 403)
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path).rstrip("/")
         q = urllib.parse.parse_qs(parsed.query)
