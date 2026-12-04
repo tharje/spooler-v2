@@ -51,7 +51,6 @@ let history  = []; // print history log
 let spools   = []; // spool inventory from Spoolman
 let trayMap  = {}; // printer_id → { tray_id_str → spoolman_spool_id }
 let buttons  = []; // webhook buttons from buttons.json (see buttons.py)
-let _prevActiveTray = {}; // printer_id → last seen active_tray_id
 let features = {}; // key → {name, description, enabled, locked, missing, risky, requires}
 
 function featureEnabled(key) {
@@ -269,7 +268,6 @@ function handleMessage(msg) {
       if (typeof updateQueueProgress === "function") updateQueueProgress(msg.printer);
       if (msg.printer.id === _currentFilePrinterId) updateUploadUi();
       syncEmptyState();
-      _checkActiveTrayChange(msg.printer);
       break;
     case "printer_removed":
       delete printers[msg.printer_id];
@@ -394,21 +392,6 @@ function renderSidebarButtons() {
        </svg>
        <span>${escHtml(b.label)}</span>
      </button>`).join("");
-}
-
-function _checkActiveTrayChange(printer) {
-  const ci = printer.status?.canvas_info;
-  if (!ci) return;
-  const trayId = ci.active_tray_id ?? -1;
-  const prev   = _prevActiveTray[printer.id] ?? -2;
-  _prevActiveTray[printer.id] = trayId;
-  if (trayId < 0 || trayId === prev) return;
-  // Active tray changed — auto-assign the linked spool if one is set
-  const linked = (trayMap[printer.id] || {})[String(trayId)];
-  if (linked != null) {
-    console.log(`[Tray] Active tray ${trayId} → auto-assigning spool ${linked}`);
-    assignSpool(printer.id, linked);
-  }
 }
 
 // ─── Status helpers ────────────────────────────────────────────────────────────
