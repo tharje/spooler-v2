@@ -309,6 +309,13 @@ def test_a_waiting_job_can_be_tied_to_a_printer_and_back(tmp_path):
         job_queue.update_job(job["id"], {"printer_id": "nope"})
 
 
+def test_raising_a_jobs_priority_puts_it_first_and_lowering_it_last(tmp_path):
+    ids = [job_queue.add_job(_gcode(tmp_path, f"{n}.gcode"), f"{n}.gcode", {})["id"] for n in "abc"]
+    job_queue.update_job(ids[2], {"priority": 2})          # Urgent
+    job_queue.update_job(ids[0], {"priority": -1})         # Low
+    assert [j["id"] for j in job_queue.list_jobs()] == [ids[2], ids[1], ids[0]]
+
+
 def test_update_job_refuses_unknown_job():
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job("nope", {"priority": 1})

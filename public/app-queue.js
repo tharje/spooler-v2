@@ -6,8 +6,25 @@ const queuePanel = document.getElementById("panel-queue");
 const btnQueue    = document.getElementById("btn-queue");
 let _queueJobs = [];
 let _queueUploading = false;
+// How urgent a job is: the queue's own priority number (higher goes sooner).
+// Normal (0) shows no badge.
+const _PRIORITIES = [[2, "Urgent"], [1, "High"], [0, "Normal"], [-1, "Low"]];
+function _priorityLevel(n) {
+  n = Number(n) || 0;
+  return n >= 2 ? 2 : n <= -1 ? -1 : n;
+}
+function _priorityOptionsHtml(cur) {
+  return _PRIORITIES.map(([v, label]) => `<option value="${v}"${v === _priorityLevel(cur) ? " selected" : ""}>${label}</option>`).join("");
+}
+function _priorityBadgeHtml(j) {
+  const lvl = _priorityLevel(j.priority);
+  if (!lvl || !["queued", "assigned"].includes(j.status)) return "";
+  const label = _PRIORITIES.find(([v]) => v === lvl)[1];
+  return `<span class="queue-prio queue-prio-${lvl > 0 ? "up" : "down"}${lvl === 2 ? " is-urgent" : ""}">${label}</span>`;
+}
+
 // The note and project being written, kept here so a re-render (a print ending) doesn't lose them.
-let _noteEdit = null;   // { id, text, project, reference }
+let _noteEdit = null;   // { id, text, project, reference, priority }
 // Whether "Add to queue" is folded out, kept across re-renders.
 let _queueFormOpen = false;
 // List or board (kanban) view, remembered on this device.
@@ -263,6 +280,8 @@ function _jobNoteHtml(j) {
         <input class="queue-reference-input" type="text" maxlength="40"
           placeholder="Reference no." value="${escAttr(_noteEdit.reference)}" />
       </div>
+      ${["queued", "assigned"].includes(j.status) && (window.SPOOLER_PERMS || []).includes("queue.manage")
+        ? `<label class="queue-prio-edit">Priority<select class="queue-priority-input">${_priorityOptionsHtml(_noteEdit.priority)}</select></label>` : ""}
       <textarea class="queue-note-input" maxlength="500" rows="3"
         placeholder="e.g. Support in the tunnel; start after the flow test">${escHtml(_noteEdit.text)}</textarea>
       <div class="queue-note-buttons">
@@ -322,7 +341,7 @@ function _jobHtml(j, place, count, draggable = false) {
     ${_jobThumbHtml(j)}
     <div class="queue-job-main">
       ${j.project ? _projectChipHtml(j.project) : ""}
-      <div class="queue-job-name">${escHtml(j.filename)}${j.reference
+      <div class="queue-job-name">${_priorityBadgeHtml(j)}${escHtml(j.filename)}${j.reference
         ? ` <span class="ref-badge" title="Reference number">#${escHtml(j.reference)}</span>` : ""}</div>
       ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
       ${_jobColoursHtml(j)}
@@ -391,6 +410,7 @@ function renderQueue() {
         <label>Material<input id="q-material" type="text" maxlength="40" placeholder="e.g. PLA" /></label>
         <label>Colour<input id="q-colour" type="text" maxlength="40" placeholder="e.g. Black" /></label>
         <label>Quantity<input id="q-quantity" type="number" min="1" value="1" /></label>
+        <label>Priority<select id="q-priority">${_priorityOptionsHtml(0)}</select></label>
         <label>Project<input id="q-project" type="text" maxlength="40" list="queue-project-list"
           placeholder="e.g. Calibration" /></label>
         <label>Reference no.<input id="q-reference" type="text" maxlength="40"
@@ -578,7 +598,7 @@ function _uploadToQueue(file) {
   const params = new URLSearchParams({
     name: file.name, printer_type: v("q-printer-type"), printer_id: v("q-printer-id"),
     material: v("q-material"), colour: v("q-colour"), quantity: v("q-quantity"), note: v("q-note"), project: v("q-project"),
-    reference: v("q-reference"),
+    reference: v("q-reference"), priority: v("q-priority"),
   });
   const prog = document.getElementById("queue-upload-progress");
   const bar = document.getElementById("queue-upload-bar");
@@ -633,6 +653,7 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
   } else if (t.dataset.note) {
     const job = _queueJobs.find(j => j.id === t.dataset.note);
     _noteEdit = { id: t.dataset.note, text: (job && job.note) || "", project: (job && job.project) || "",
+                  priority: _priorityLevel(job && job.priority),
                   reference: (job && job.reference) || "" };
     renderQueue();
     const input = document.querySelector(".queue-note-input");
@@ -666,8 +687,12 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     renderQueue();
   } else if (t.dataset.noteSave) {
     const edit = _noteEdit || { text: "", project: "", reference: "" };
-    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.noteSave)}`,
-               { note: edit.text, project: edit.project, reference: edit.reference })
+    const id = encodeURIComponent(t.dataset.noteSave);
+    const job = _queueJobs.find(x => x.id === t.dataset.noteSave);
+    // the labels are the job owner's to write; the priority is queue.manage's, so it goes on its own
+    const prio = edit.priority != null && job && _priorityLevel(job.priority) !== edit.priority
+      ? _queueCall("PATCH", `/api/queue/${id}`, { priority: edit.priority }) : Promise.resolve();
+    prio.then(() => _queueCall("PATCH", `/api/queue/${id}`, { note: edit.text, project: edit.project, reference: edit.reference }))
       .then(() => { _noteEdit = null; return loadQueue(); }).catch(e => toast(e.message, true));
   } else if (t.dataset.remove) {
     _queueCall("DELETE", `/api/queue/${encodeURIComponent(t.dataset.remove)}`)
@@ -683,6 +708,7 @@ document.getElementById("queue-body").addEventListener("input", (ev) => {
   if (ev.target.classList.contains("queue-note-input") && _noteEdit) _noteEdit.text = ev.target.value;
   if (ev.target.classList.contains("queue-project-input") && _noteEdit) _noteEdit.project = ev.target.value;
   if (ev.target.classList.contains("queue-reference-input") && _noteEdit) _noteEdit.reference = ev.target.value;
+  if (ev.target.classList.contains("queue-priority-input") && _noteEdit) _noteEdit.priority = Number(ev.target.value);
 });
 
 // A g-code file dropped anywhere on the queue page goes into the queue with what
