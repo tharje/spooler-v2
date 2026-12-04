@@ -430,21 +430,19 @@ main {
   border-color: var(--accent);
   background: rgba(255,107,43,.08);
 }
-.canvas-tray-num {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--text-muted);
-  line-height: 1;
-}
-.canvas-tray-active .canvas-tray-num {
-  color: var(--accent);
-}
-.canvas-tray-dot {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid rgba(255,255,255,.15);
+.canvas-tray-gauge {
+  width: 72px;
+  max-width: 100%;
+  height: auto;
+  display: block;
   flex-shrink: 0;
+}
+.canvas-tray-gauge-num {
+  font-family: inherit;
+  user-select: none;
+}
+.canvas-tray-active .canvas-tray-gauge-num {
+  fill: var(--accent);
 }
 .canvas-tray-label {
   font-size: 10px;
@@ -456,22 +454,31 @@ main {
   color: var(--accent);
 }
 .canvas-tray-spool {
-  display: flex;
-  align-items: center;
-  gap: 3px;
+  display: block;
+  width: 100%;
   font-size: 9px;
+  line-height: 1.15;
   color: var(--text-muted);
-  max-width: 60px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   cursor: pointer;
+  text-align: center;
 }
 .canvas-tray-spool-dot {
+  display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  flex-shrink: 0;
+  margin-right: 4px;
+  vertical-align: middle;
+  position: relative;
+  top: -0.5px;
+}
+.canvas-tray-spool-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .canvas-tray-spool-empty {
   color: var(--text-dim-strong);
@@ -479,6 +486,9 @@ main {
 }
 .canvas-offline .canvas-tray-offline { opacity: .75; }
 .canvas-offline .canvas-tray-count { font-style: italic; }
+/* A slot with no Spoolman link: keep the slot frame, mute its reel and label. */
+.canvas-tray-unlinked .canvas-tray-gauge,
+.canvas-tray-unlinked .canvas-tray-label { opacity: .45; }
 .canvas-tray:hover {
   border-color: var(--accent);
   cursor: pointer;
