@@ -155,14 +155,16 @@ class ExternalRoutesMixin:
     def _octoprint_upload(self, owner: dict) -> None:
         body = part = None
         try:
-            boundary = slicer_upload.boundary_of(self.headers.get("Content-Type", ""))
             length = int(self.headers.get("Content-Length", 0) or 0)
             try:
+                # read the whole body first, even one we'll refuse: answering while the
+                # slicer is still sending makes it report a broken connection, not our reason
                 body = uploads.save_stream(self.rfile, length, "slicer-body")
             except uploads.UploadError as e:
                 self.close_connection = True
                 self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
                 return
+            boundary = slicer_upload.boundary_of(self.headers.get("Content-Type", ""))
             fields, found = slicer_upload.split_multipart(body, boundary, uploads.UPLOAD_DIR)
             if found is None:
                 self._json({"error": "No file in the upload"}, 400)

@@ -164,6 +164,8 @@ def test_moving_jobs_leaves_the_inbox_alone(tmp_path):
         p.write_bytes(b"G28\n")
         ids.append(job_queue.add_job(p, f"{n}.gcode", {"inbox": inbox})["id"])
     job_queue.update_job(ids[2], {"move": "up"})
+    with pytest.raises(job_queue.QueueError, match="inbox"):
+        job_queue.update_job(ids[1], {"move_to": 0})
     jobs = {j["id"]: j for j in job_queue.list_jobs()}
     assert set(jobs) == set(ids) and jobs[ids[1]]["inbox"] is True
     assert [j["id"] for j in job_queue.list_jobs() if not j["inbox"]] == [ids[2], ids[0]]

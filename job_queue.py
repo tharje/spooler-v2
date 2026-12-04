@@ -316,6 +316,18 @@ def clean_reference(value) -> str | None:
         raise QueueError(str(e))
 
 
+PRIORITY_MIN, PRIORITY_MAX = -1, 2          # Low .. Urgent
+
+
+def clean_priority(value) -> int:
+    """A priority as stored: a whole number from Low (-1) to Urgent (2)."""
+    try:
+        n = int(value or 0)
+    except (TypeError, ValueError):
+        raise QueueError("The priority must be a number from -1 (Low) to 2 (Urgent).")
+    return max(PRIORITY_MIN, min(PRIORITY_MAX, n))
+
+
 def clean_due(value) -> float | None:
     """A due date as stored: epoch seconds, None to clear it."""
     if value in (None, ""):
@@ -385,7 +397,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     quantity (default 1), priority (default 0, higher = sooner)."""
     name = sanitize_filename(filename)
     quantity = max(1, int(requirements.get("quantity") or 1))
-    priority = int(requirements.get("priority") or 0)
+    priority = clean_priority(requirements.get("priority"))
     printer_type = (requirements.get("printer_type") or "").strip() or None
     printer_id = (requirements.get("printer_id") or "").strip() or None
     if printer_id and printer_id not in state.printers:
@@ -446,7 +458,7 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
     if printer is None:
         raise QueueError("No such printer.")
     quantity = max(1, int(requirements.get("quantity") or 1))
-    priority = int(requirements.get("priority") or 0)
+    priority = clean_priority(requirements.get("priority"))
     job = {
         "id": uuid.uuid4().hex,
         "source": "printer_file",
@@ -528,7 +540,7 @@ def update_job(job_id: str, changes: dict) -> dict:
                 if "printer_id" in changes:
                     _set_printer(job, changes["printer_id"])
                 if "priority" in changes:
-                    job["priority"] = int(changes["priority"])
+                    job["priority"] = clean_priority(changes["priority"])
                 if "quantity" in changes:
                     job["quantity"] = max(1, int(changes["quantity"]))
                 if changes.get("status") == "cancelled":
@@ -563,6 +575,8 @@ def _move(jobs: list, job_id: str, direction) -> dict:
     order = _active_order(jobs)
     i = next((n for n, j in enumerate(order) if j["id"] == job_id), None)
     if i is None:
+        if any(j["id"] == job_id and j.get("inbox") for j in jobs):
+            raise QueueError("That job is still in the inbox: send it to the queue first.")
         if any(j["id"] == job_id for j in jobs):
             raise QueueError("That job is no longer in the queue.")
         raise QueueError("Job not found.")
@@ -599,6 +613,8 @@ def _move_to(jobs: list, job_id: str, place) -> dict:
     order = _active_order(jobs)
     i = next((n for n, j in enumerate(order) if j["id"] == job_id), None)
     if i is None:
+        if any(j["id"] == job_id and j.get("inbox") for j in jobs):
+            raise QueueError("That job is still in the inbox: send it to the queue first.")
         return _move(jobs, job_id, "up")          # same errors as a one-step move
     place = max(0, min(place, len(order) - 1))
     job = order[i]
@@ -632,7 +648,7 @@ def print_again(job_id: str, owner: str | None = None) -> dict:
     if old["status"] not in FINISHED:
         raise QueueError("That job is still in the queue.")
     requirements = {k: old.get(k) for k in ("printer_type", "printer_id", "material", "colour",
-                                              "note", "project", "reference")}
+                                              "note", "project", "reference", "due")}
     requirements.update(quantity=1, priority=old.get("priority", 0), owner=owner or old.get("owner"))
     if old.get("source") == "printer_file":
         return add_existing_job(old["printer_id"], old["filename"], requirements)

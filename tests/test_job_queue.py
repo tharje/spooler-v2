@@ -62,7 +62,7 @@ def _gcode(tmp_path, name="a.gcode", printer_model=None):
 def test_add_job_stores_file_and_requirements(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode",
                              {"printer_type": "cc2", "material": "PLA", "quantity": 2, "priority": 5})
-    assert job["status"] == "queued" and job["quantity"] == 2 and job["priority"] == 5
+    assert job["status"] == "queued" and job["quantity"] == 2 and job["priority"] == 2    # held to Urgent
     assert job["material"] == "PLA"
     assert (job_queue.QUEUE_DIR / f"{job['id']}.gcode").exists()
     assert job_queue.list_jobs() == [job]
@@ -199,8 +199,11 @@ def test_only_jobs_in_the_queue_can_be_moved(tmp_path):
 
 def test_update_job_changes_priority_and_quantity(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
-    updated = job_queue.update_job(job["id"], {"priority": 7, "quantity": 3})
-    assert updated["priority"] == 7 and updated["quantity"] == 3
+    updated = job_queue.update_job(job["id"], {"priority": 1, "quantity": 3})
+    assert updated["priority"] == 1 and updated["quantity"] == 3
+    assert job_queue.update_job(job["id"], {"priority": -9})["priority"] == -1      # held to Low
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(job["id"], {"priority": "high"})
 
 
 def test_update_job_can_cancel_a_queued_job(tmp_path):
@@ -271,6 +274,13 @@ def test_print_again_queues_the_same_file_with_its_labels(tmp_path):
     assert (job_queue.QUEUE_DIR / f"{again['id']}.gcode").read_bytes() == (job_queue.QUEUE_DIR / f"{job['id']}.gcode").read_bytes()
     assert not list(job_queue.QUEUE_DIR.glob("again-*"))
     assert job_queue.get_job(job["id"])["status"] == "cancelled"       # the old one is left as it was
+
+
+def test_print_again_keeps_the_due_date(tmp_path):
+    due = 4_000_000_000.0
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"due": due})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    assert job_queue.print_again(job["id"])["due"] == due
 
 
 def test_print_again_refuses_a_job_still_in_the_queue_or_without_its_file(tmp_path):
