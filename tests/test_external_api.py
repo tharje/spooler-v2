@@ -301,6 +301,32 @@ def test_printers_list_has_no_secrets(history, monkeypatch):
     assert b"s3cret" not in body and b"10.9.9.9" not in body
 
 
+def test_printers_carry_the_tray_spool_inventory(history, monkeypatch):
+    enable()
+    from printers.cc1 import CC1Connection
+    p = CC1Connection("pid1", "10.9.9.9", "Bench")
+    monkeypatch.setattr(http_handler.state, "printers", {"pid1": p})
+    monkeypatch.setattr(http_handler.state, "tray_spools", {"pid1": [{
+        "tray_id": 0, "spool_id": 7, "name": "Elegoo PETG Pro", "vendor": "Elegoo",
+        "material": "PETG", "color_hex": "#FF0000", "remaining_g": 250.0,
+        "total_g": 1000.0, "remaining_pct": 25, "archived": False,
+        "link_status": "ok", "stale": False,
+    }]})
+    key, _ = api_tokens.create("x", "read")
+
+    d = jcall("GET", "/api/external/v1/printers", key)[1]
+
+    tray = d["items"][0]["trays"][0]
+    assert tray["tray_id"] == 0 and tray["spool_id"] == 7
+    assert tray["name"] == "Elegoo PETG Pro"
+    assert tray["material"] == "PETG" and tray["vendor"] == "Elegoo"
+    assert tray["color_hex"] == "#FF0000"
+    assert tray["remaining_g"] == 250.0 and tray["total_g"] == 1000.0
+    assert tray["remaining_pct"] == 25
+    assert tray["archived"] is False and tray["stale"] is False
+    assert tray["status"] == "ok"
+
+
 def test_list_and_single_have_the_same_shape(history):
     enable()
     key, _ = api_tokens.create("x", "read")

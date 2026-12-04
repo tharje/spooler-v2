@@ -18,6 +18,7 @@ import control
 import persistence
 import push
 import service
+import spoolman
 import state
 
 
@@ -60,6 +61,19 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(gcode, "GCODE_META_FILE", tmp_path / "gcode_meta.json")
     monkeypatch.setattr(job_queue, "QUEUE_DIR", tmp_path / "queue")
     monkeypatch.setattr(job_queue, "QUEUE_FILE", tmp_path / "queue" / "queue.json")
+    # Shared in-memory runtime state: tray links/spools and the Spoolman
+    # snapshot would otherwise leak between tests (and the index cache too).
+    # Printers are reset in place: a fake printer left in state.printers by an
+    # earlier test made later tests (diagnostics) see an object that is not a
+    # real PrinterConnection.
+    state.printers.clear()
+    state.browser_clients.clear()
+    monkeypatch.setattr(state, "tray_map", {})
+    monkeypatch.setattr(state, "tray_spools", {})
+    monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
+    monkeypatch.setattr(spoolman, "_spool_snapshot", {})
+    monkeypatch.setattr(spoolman, "_spool_snapshot_at", 0.0)
+    monkeypatch.setattr(spoolman, "_spool_snapshot_stale", False)
     # Event bus: reset subscriptions, then wire the real channels the way
     # server startup does, so every test exercises the wired system.
     monkeypatch.setattr(state, "_subscriptions", {})

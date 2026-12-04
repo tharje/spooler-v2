@@ -174,7 +174,27 @@ chosen from the length of the period; `series` has one entry per bucket includin
 ### `GET /printers`
 
 Your printers: `id`, `name`, `type` (`cc1`, `cc2`, `prusa`, `moonraker`), `connected` and `state`. No addresses or
-access codes. The `id` matches `printer_id` on the prints.
+access codes. The `id` matches `printer_id` on the prints. `trays` lists the Spoolman spools linked to the printer's
+Canvas slots (empty for printers without slots or links).
+
+```json
+{
+  "items": [{
+    "id": "42b27b5a…", "name": "CC2", "type": "cc2", "connected": true, "state": "idle",
+    "trays": [{
+      "tray_id": 0, "spool_id": 12, "name": "Elegoo PETG Pro", "material": "PETG", "vendor": "Elegoo",
+      "color_hex": "#FF0000", "remaining_g": 412.0, "total_g": 1000.0, "remaining_pct": 41,
+      "archived": false, "stale": false, "status": "ok"
+    }]
+  }]
+}
+```
+
+Tray fields: `tray_id` is 0-based (the printer's screen shows slot 1); `status` is `ok`, `unlinked`, `missing`
+(the linked spool no longer exists), `archived`, `unreachable` (Spoolman has not answered yet) or `disabled`
+(the Spoolman integration is off). `stale` is `true` when the last Spoolman refresh failed and the last-known values
+are being served. Spool fields are `null` when unknown; `remaining_pct` is `null` when the spool's initial weight is
+unknown.
 
 ## Reference numbers
 

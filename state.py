@@ -26,6 +26,11 @@ browser_clients: set = set()
 # { printer_id: { str(tray_id): spoolman_spool_id } }
 tray_map: dict = {}
 
+# { printer_id: [ {tray_id, spool_id, name, ..., link_status, stale} ] }
+# The joined tray→Spoolman inventory (spoolman.rebuild_tray_spools()); a plain
+# memory read for to_dict() and the channels, never a network call.
+tray_spools: dict = {}
+
 
 # ── event bus ────────────────────────────────────────────────────────────────
 # Printers publish; channels subscribe. Fire-and-

@@ -90,6 +90,7 @@ class CC1Connection(PrinterConnection):
     # SDCP command. Limits are assumed (printer.cfg allows more).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber",
                               "move", "home", "home_axes"})
+    tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True}}
 
     def __init__(self, *args, **kwargs):

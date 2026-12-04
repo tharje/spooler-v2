@@ -172,7 +172,7 @@ def test_external_printer_list_exposes_state_only(monkeypatch):
     key, _ = api_tokens.create("r", "read")
     status, body = _call("GET", "/api/external/v1/printers", key)
     item = json.loads(body)["items"][0]
-    assert status == 200 and set(item) == {"id", "name", "type", "connected", "state"}
+    assert status == 200 and set(item) == {"id", "name", "type", "connected", "state", "trays"}
     assert b"s3cret" not in body and b"10.9.9.9" not in body
 
 
