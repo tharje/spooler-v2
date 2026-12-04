@@ -493,6 +493,28 @@ main {
   border-color: var(--accent);
   cursor: pointer;
 }
+/* A printer without a Canvas: its one spool as a slot, reel left, text right. */
+.canvas-tray-single {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 12px;
+  cursor: pointer;
+}
+.canvas-tray-single .canvas-tray-gauge { width: 56px; }
+.canvas-tray-single-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.canvas-tray-single .canvas-tray-spool,
+.canvas-tray-single .canvas-tray-spool-name,
+.canvas-tray-single .canvas-tray-label { text-align: left; }
+.canvas-tray-single .canvas-tray-spool { font-size: 12px; color: var(--text); }
+.canvas-tray-single .canvas-tray-spool-empty { color: var(--text-muted); }
+.canvas-tray-single .canvas-tray-label { font-size: 11px; }
+.canvas-tray-single.spool-empty { border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.06); }
+.canvas-tray-single.spool-low   { border-color: rgba(234,179,8,.5);  background: rgba(234,179,8,.06); }
 
 /* Temperatures */
 .card-temps {
@@ -839,15 +861,6 @@ main {
 .history-table .col-date { color: var(--text-muted); white-space: nowrap; }
 
 /* ─── Spool section in printer card ──────────────────────────────────────── */
-.card-spool {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
-  min-height: 48px;
-}
-
 .spool-dot {
   width: 12px;
   height: 12px;
@@ -884,11 +897,6 @@ main {
   transition: width .4s ease;
 }
 
-.spool-none { font-size: 13px; color: var(--text-muted); flex: 1; }
-.spool-assign-btn { margin-left: auto; flex-shrink: 0; }
-
-.card-spool.spool-empty { background: rgba(239,68,68,.06); }
-.card-spool.spool-low   { background: rgba(234,179,8,.06); }
 
 .spool-tag {
   display: inline-block;
