@@ -57,7 +57,7 @@ PROJECT_MAX = 40
 # They follow the print into its history entry (reference is the history's own
 # "Reference number", e.g. an order number; result is the person's own verdict
 # on the print, "ok" or "failed", whatever the printer said).
-LABEL_FIELDS = ("note", "project", "reference", "result", "due")
+LABEL_FIELDS = ("note", "project", "reference", "result", "due", "inbox")
 RESULTS = ("ok", "failed")
 # A job with a due date (epoch seconds) gets its priority from the time left:
 # slack = due - now - its print time. Under a day Urgent, under three days High,
@@ -151,11 +151,13 @@ def _seconds(text) -> int | None:
 
 
 def _queue_order(jobs: list) -> list:
-    """The waiting jobs, next one first. The queue's order is the order of the
+    """The waiting jobs, next one first (not those still in the inbox, which
+    wait to be sorted and are never given a printer). The queue's order is the order of the
     records in queue.json; priority only decides where a new job is put in
     (see _insert). The sort is stable, so files from before manual ordering keep
     their old priority-then-age order."""
-    return sorted((j for j in jobs if j["status"] == "queued"), key=lambda j: -j.get("priority", 0))
+    return sorted((j for j in jobs if j["status"] == "queued" and not j.get("inbox")),
+                  key=lambda j: -j.get("priority", 0))
 
 
 def _insert(jobs: list, job: dict) -> None:
@@ -378,7 +380,8 @@ def clean_result(value) -> str | None:
 
 def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     """Validate, move the file into the queue folder and append a job record.
-    requirements: printer_type, printer_id, material, colour, note, project, reference (all optional/None),
+    requirements: printer_type ("auto": from the file's printer model), printer_id, material, colour,
+    note, project, reference, due, inbox (all optional/None),
     quantity (default 1), priority (default 0, higher = sooner)."""
     name = sanitize_filename(filename)
     quantity = max(1, int(requirements.get("quantity") or 1))
@@ -392,6 +395,8 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     except Exception as e:
         raise QueueError(f"Could not read the g-code file: {type(e).__name__}")
     gcode_model = first_value(meta, "printer_model")
+    if printer_type == "auto":                  # from the file: what the slicer was set up for
+        printer_type = family_of_model(gcode_model)
     job_id = uuid.uuid4().hex
     dest = QUEUE_DIR / f"{job_id}.gcode"
     QUEUE_DIR.mkdir(parents=True, exist_ok=True)
@@ -419,6 +424,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
         "due": clean_due(requirements.get("due")),
+        "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
     if job["due"]:
@@ -461,6 +467,7 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
         "due": clean_due(requirements.get("due")),
+        "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
     if job["due"]:
@@ -499,6 +506,10 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["project"] = clean_project(changes["project"])
                 if "reference" in changes:
                     job["reference"] = clean_reference(changes["reference"])
+                if "inbox" in changes:
+                    if changes["inbox"]:
+                        raise QueueError("A job can only be taken out of the inbox.")
+                    job["inbox"] = False
                 if "due" in changes:
                     job["due"] = clean_due(changes["due"])
                     if job["due"] and job["status"] in ("queued", "assigned"):
@@ -558,7 +569,7 @@ def _move(jobs: list, job_id: str, direction) -> dict:
     k = i - 1 if direction == "up" else i + 1
     if not 0 <= k < len(order):
         return order[i]
-    slots = [n for n, j in enumerate(jobs) if j["status"] in ("assigned", "queued")]
+    slots = [n for n, j in enumerate(jobs) if j["status"] in ("assigned", "queued") and not j.get("inbox")]
     order[i], order[k] = order[k], order[i]
     order[k]["priority"] = order[i].get("priority", 0)
     for j in (order[i], order[k]):
@@ -571,7 +582,7 @@ def _move(jobs: list, job_id: str, direction) -> dict:
         jobs[n] = j
     last = None
     for j in jobs:
-        if j["status"] == "queued":
+        if j["status"] == "queued" and not j.get("inbox"):
             if last is not None and j.get("priority", 0) > last:
                 j["priority"] = last
             last = j.get("priority", 0)
@@ -658,6 +669,14 @@ _MODEL_HINTS = {
     "prusa": ("prusa",),
     "moonraker": ("klipper", "voron", "ratrig"),  # Moonraker runs many different machines
 }
+
+
+def family_of_model(gcode_printer_model: str | None) -> str | None:
+    """The printer type a slicer's printer model points at ("Elegoo Centauri
+    Carbon" -> cc1), by the longest matching hint; None when it can't tell."""
+    text = (gcode_printer_model or "").lower()
+    matches = [(hint, family) for family, hints in _MODEL_HINTS.items() for hint in hints if hint in text]
+    return max(matches, key=lambda hf: len(hf[0]))[1] if matches else None
 
 
 def _model_matches(gcode_printer_model: str | None, printer_type: str) -> bool:

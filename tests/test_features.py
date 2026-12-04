@@ -10,7 +10,7 @@ from features import FeatureError, is_enabled, on_change, requires_feature, set_
 
 
 # Features that must be switched on deliberately (they open Spooler to other programs).
-DEFAULT_OFF = {"external_api", "spaghetti_detection", "dataset_collection", "update_check", "job_queue", "advanced_control",
+DEFAULT_OFF = {"external_api", "slicer_upload", "spaghetti_detection", "dataset_collection", "update_check", "job_queue", "advanced_control",
                "print_requests", "telegram_commands"}
 
 

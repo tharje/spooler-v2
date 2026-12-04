@@ -2507,3 +2507,11 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 .queue-prio-line-1 { --prio-line: var(--blue); }
 .queue-prio-line-0 { --prio-line: var(--text-muted); }
 
+/* The inbox: jobs sent from a slicer, waiting to be sorted */
+.queue-new { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; margin-right: 6px; border-radius: 999px;
+  vertical-align: 1px; color: #fff; background: var(--blue); }
+.queue-inbox-h { color: var(--blue); }
+.service-card.queue-inbox { border: 1px dashed var(--blue); }
+.queue-board.has-inbox { grid-template-columns: repeat(5, minmax(190px, 1fr)); }
+.board-col[data-drop="inbox"] { border-style: dashed; border-color: var(--blue); }
+

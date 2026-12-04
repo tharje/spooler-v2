@@ -36,7 +36,7 @@ function _renderApiTokens() {
     const info = _el("div", "api-key-info");
     info.append(_el("strong", null, t.name));
     info.append(_el("span", "api-key-meta",
-      `${t.scope === "write" ? "Read + change references" : "Read only"} · ${t.hint} · created ${_fmtWhen(t.created).slice(0, 10)} · ` +
+      `${({ write: "Read + change references", upload: "Upload to the queue" })[t.scope] || "Read only"} · ${t.hint} · created ${_fmtWhen(t.created).slice(0, 10)} · ` +
       (t.last_used ? `last used ${_fmtWhen(t.last_used)}` : "never used")));
     const del = _el("button", "btn btn-secondary btn-sm", "Revoke");
     del.type = "button";
@@ -92,8 +92,16 @@ document.getElementById("btn-api-create")?.addEventListener("click", async () =>
   box.replaceChildren(_el("strong", null, `Key for "${d.token.name}" — copy it now`),
                       _el("p", "report-desc", "This is the only time it is shown. If you lose it, revoke it and create a new one."),
                       code, copy);
+  if (scope === "upload") {
+    // what to type in the slicer's physical printer dialog
+    box.append(_el("p", "report-desc",
+      `In the slicer, add a physical printer: Host Type "Octo/Klipper" (OctoPrint), URL ${location.origin}/octoprint, ` +
+      "and this key as the API key. Upload sends a file to the queue's Inbox; Upload and print puts it straight in the queue."));
+  }
   box.hidden = false;
-  if (!featureEnabled("external_api")) toast("The key is created, but API access is still switched off above", true);
+  if (scope === "upload" ? !featureEnabled("slicer_upload") : !featureEnabled("external_api"))
+    toast(scope === "upload" ? "The key is created, but Upload from slicer is still switched off under Features"
+                             : "The key is created, but API access is still switched off above", true);
   _apiTokens.push(d.token);
   _renderApiTokens();
 });
@@ -364,7 +372,7 @@ const _FEATURE_GROUPS = [
   { title: "Notifications", keys: ["notifications"] },
   { title: "Integrations",  keys: ["mqtt_integration", "telegram_commands"] },
   { title: "Data",          keys: ["backup", "statistics", "service_log"] },
-  { title: "Printing",      keys: ["job_queue", "print_requests", "webhook_buttons", "advanced_control"] },
+  { title: "Printing",      keys: ["job_queue", "slicer_upload", "print_requests", "webhook_buttons", "advanced_control"] },
   { title: "Services",      keys: ["spoolman", "update_check"] },
 ];
 

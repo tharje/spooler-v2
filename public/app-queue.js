@@ -106,7 +106,7 @@ function queueSchedule(jobs, printers, now) {
     }
   }
   for (const j of jobs) {
-    if (j.status !== "queued" && j.status !== "assigned") continue;
+    if ((j.status !== "queued" && j.status !== "assigned") || j.inbox) continue;    // the inbox isn't in line yet
     const ids = j.status === "assigned" ? [j.assigned_printer_id]
       : Object.keys(free).filter(id => (!j.printer_id || id === j.printer_id)
           && (!j.printer_type || (printers[id] || {}).printer_type === j.printer_type));
@@ -364,7 +364,7 @@ function _jobHtml(j, place, count, draggable = false) {
     ${_jobThumbHtml(j)}
     <div class="queue-job-main">
       ${j.project ? _projectChipHtml(j.project) : ""}
-      <div class="queue-job-name">${_priorityBadgeHtml(j)}${escHtml(j.filename)}${j.reference
+      <div class="queue-job-name">${j.inbox ? '<span class="queue-new">New</span>' : ""}${_priorityBadgeHtml(j)}${escHtml(j.filename)}${j.reference
         ? ` <span class="ref-badge" title="Reference number">#${escHtml(j.reference)}</span>` : ""}</div>
       ${info ? `<div class="queue-job-info">${escHtml(info)}</div>` : ""}
       ${_jobColoursHtml(j)}
@@ -392,6 +392,7 @@ function _jobHtml(j, place, count, draggable = false) {
         ? `<button class="btn btn-secondary btn-sm" data-note="${escAttr(j.id)}">Details</button>` : ""}
       ${tied ? `<button class="btn btn-secondary btn-sm" data-any-printer="${escAttr(j.id)}"
           title="Let any matching printer take it">Any printer</button>` : ""}
+      ${j.inbox && _canWriteNote(j) ? `<button class="btn btn-primary btn-sm" data-to-queue="${escAttr(j.id)}">To queue</button>` : ""}
       ${canCancel ? `<button class="btn btn-secondary btn-sm" data-cancel="${escAttr(j.id)}" title="Take this job out of the queue">Cancel job</button>` : ""}
       ${canRemove && _canWriteNote(j) ? `<button class="btn btn-sm queue-verdict${j.result === "ok" ? " is-ok" : " btn-secondary"}"
           data-result="ok" data-job-id="${escAttr(j.id)}" aria-pressed="${j.result === "ok"}" title="The print came out fine">✓ OK</button>
@@ -417,7 +418,8 @@ function renderQueue() {
   const shown = queueFiltered(_queueJobs, _queueProject, _queueMaterial, _queuePrinter);
   _queuePlan = queueSchedule(_queueJobs, printers, Date.now());
   const printing = shown.filter(j => j.status === "printing");
-  const active = shown.filter(j => j.status === "queued" || j.status === "assigned");
+  const inbox = shown.filter(j => j.status === "queued" && j.inbox);
+  const active = shown.filter(j => (j.status === "queued" || j.status === "assigned") && !j.inbox);
   const finished = shown.filter(j => _FINISHED.includes(j.status));
   host.innerHTML = `
     <details class="queue-form"${_queueFormOpen ? " open" : ""}>
@@ -459,11 +461,13 @@ function renderQueue() {
       <button class="queue-view-btn${_queueView === "board" ? " is-on" : ""}" data-view="board" role="tab"
         aria-selected="${_queueView === "board"}">Board</button>
     </div>
-    ${_queueView === "board" ? _boardHtml(shown) : _listHtml(printing, active, finished)}`;
+    ${_queueView === "board" ? _boardHtml(shown) : _listHtml(printing, active, finished, inbox)}`;
 }
 
-function _listHtml(printing, active, finished) {
+function _listHtml(printing, active, finished, inbox) {
   return `
+    ${inbox.length ? `<div class="service-h queue-inbox-h">Inbox · sent from a slicer, sort before it's queued</div>
+      <div class="service-card queue-inbox">${inbox.map(j => _jobHtml(j)).join("")}</div>` : ""}
     ${printing.length ? `<div class="service-h">Printing</div>
       <div class="service-card">${printing.map(j => _jobHtml(j)).join("")}</div>` : ""}
     <div class="service-h">In queue</div>
@@ -489,7 +493,8 @@ function _boardCol(key, title, count, body, hint = "") {
 }
 
 function _boardHtml(shown) {
-  const waiting = [...shown.filter(j => j.status === "assigned"), ...shown.filter(j => j.status === "queued")];
+  const inbox = shown.filter(j => j.status === "queued" && j.inbox);
+  const waiting = [...shown.filter(j => j.status === "assigned"), ...shown.filter(j => j.status === "queued" && !j.inbox)];
   const check = shown.filter(j => ["done", "error", "stopped"].includes(j.status) && !j.result);
   const finished = shown.filter(j => j.status === "cancelled" || (_FINISHED.includes(j.status) && j.result));
   const perms = window.SPOOLER_PERMS || [];
@@ -503,7 +508,10 @@ function _boardHtml(shown) {
       ${here.map(j => _jobHtml(j)).join("") || `<div class="board-empty">${canStart && !off ? "Drop a job here to start it" : "Nothing printing"}</div>`}
     </div>`;
   }).join("");
-  return `<div class="queue-board">
+  return `<div class="queue-board${inbox.length ? " has-inbox" : ""}">
+    ${inbox.length ? _boardCol("inbox", "Inbox", inbox.length,
+      inbox.map(j => _jobHtml(j, undefined, undefined, _canWriteNote(j))).join(""),
+      "Sent from a slicer: set what it needs, then drag it to Waiting or press To queue") : ""}
     ${_boardCol("waiting", "Waiting", waiting.length,
       waiting.map((j, n) => _jobHtml(j, n, waiting.length,
         canMove || (j.status === "assigned" && canStart))).join("") || '<div class="board-empty">Nothing waiting.</div>')}
@@ -526,13 +534,16 @@ async function _boardDrop(jobId, target, beforeId, printerId) {
   if (!job) return;
   const id = encodeURIComponent(jobId);
   try {
-    if (target === "waiting" && (job.status === "queued" || job.status === "assigned")) {
+    if (target === "waiting" && job.inbox) {
+      await _queueCall("PATCH", `/api/queue/${id}`, { inbox: false });
+    } else if (target === "waiting" && (job.status === "queued" || job.status === "assigned")) {
       // the place in the whole queue as the server counts it: ready jobs first, then the waiting ones
-      const order = [..._queueJobs.filter(j => j.status === "assigned"), ..._queueJobs.filter(j => j.status === "queued")]
+      const order = [..._queueJobs.filter(j => j.status === "assigned"), ..._queueJobs.filter(j => j.status === "queued" && !j.inbox)]
         .filter(j => j.id !== jobId);
       const at = beforeId ? order.findIndex(j => j.id === beforeId) : order.length;
       await _queueCall("PATCH", `/api/queue/${id}`, { move_to: Math.max(0, at) });
     } else if (target === "printer" && printerId && (job.status === "queued" || job.status === "assigned")) {
+      if (job.inbox) await _queueCall("PATCH", `/api/queue/${id}`, { inbox: false });   // sorted by being dropped there
       let ready = job;
       if (!(job.status === "assigned" && job.assigned_printer_id === printerId)) {
         // tie it to that printer and put it first, so the printer takes it if it is free
@@ -691,6 +702,9 @@ document.getElementById("queue-body").addEventListener("click", (ev) => {
     renderQueue();
   } else if (t.dataset.anyPrinter) {
     _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.anyPrinter)}`, { printer_id: "" })
+      .then(loadQueue).catch(e => toast(e.message, true));
+  } else if (t.dataset.toQueue) {
+    _queueCall("PATCH", `/api/queue/${encodeURIComponent(t.dataset.toQueue)}`, { inbox: false })
       .then(loadQueue).catch(e => toast(e.message, true));
   } else if (t.dataset.result) {
     const job = _queueJobs.find(j => j.id === t.dataset.jobId);
