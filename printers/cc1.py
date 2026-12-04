@@ -14,7 +14,7 @@ from printers.protocol import (
     CMD_ATTRS, CMD_CAMERA, CMD_CANVAS, CMD_HOME_AXIS, CMD_LIGHT, CMD_LIST_FILES, CMD_MOVE_AXIS, CMD_SET_STATUS,
     CMD_PAUSE, CMD_RESUME, CMD_START, CMD_STATUS, CMD_STOP, decode_printinfo, make_msg,
 )
-from spoolman import spoolman_assign, spoolman_set_location
+from spoolman import spoolman_set_location
 
 try:
     from websockets.asyncio.client import connect as ws_connect
@@ -314,16 +314,13 @@ class CC1Connection(PrinterConnection):
                 spoolman_set_location(spool_id, self.id)
 
     def _apply_canvas(self, ci: dict) -> None:
-        """Store canvas_info in status and auto-assign spool on tray change."""
+        """Store canvas_info in status and account for a tray change."""
         self.status["canvas_info"] = ci
         active_tray = ci.get("active_tray_id", -1)
         if active_tray != self._prev_active_tray_id:
             from_idle = self._prev_active_tray_id < 0
             self._prev_active_tray_id = active_tray
             spool_id = (state.tray_map.get(self.id) or {}).get(str(active_tray)) if active_tray >= 0 else None
-            loop = asyncio.get_running_loop()
-            if active_tray >= 0:
-                loop.run_in_executor(None, spoolman_assign, self.id, spool_id)
             self._on_tray_change(spool_id, from_idle=from_idle)
             print(f"[Printer {self.name}] Active tray changed → {active_tray}, spool {spool_id}")
 

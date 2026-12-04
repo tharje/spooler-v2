@@ -161,20 +161,51 @@ def last_spool_info(printer_id: str) -> dict:
     return dict(_last_spool_info.get(printer_id) or {})
 
 
-def get_spool_density(printer_id: str) -> float:
-    """Return the filament density (g/cm³) for the spool assigned to this printer.
+def _tray_filament_target(printer_id: str) -> tuple[bool, int | None]:
+    """(is a tray printer, the active tray's linked spool id).
 
-    Falls back to the PLA default if Spoolman is unreachable or no spool is assigned.
-    Designed to run in a thread pool executor.
+    A printer is a tray printer when it reports Canvas trays or has tray links.
+    On one, the filament feeding the extruder is the active tray's linked
+    spool — not "whichever spool Spoolman returns first for the printer's
+    location", which is ambiguous once every linked spool shares that
+    location."""
+    p = _state.printers.get(printer_id)
+    ci = (getattr(p, "status", None) or {}).get("canvas_info") or {}
+    links = _state.tray_map.get(printer_id) or {}
+    is_tray = bool(ci.get("canvas_list")) or bool(links)
+    active = ci.get("active_tray_id", -1)
+    spool_id = links.get(str(active)) if isinstance(active, int) and active >= 0 else None
+    return is_tray, spool_id
+
+
+def get_spool_density(printer_id: str) -> float:
+    """Return the filament density (g/cm³) for the filament feeding the printer.
+
+    On a tray printer that is the active tray's linked spool; on a single-spool
+    printer it is the spool whose location is the printer's name. Falls back to
+    the PLA default when no spool is linked/assigned, when Spoolman is
+    unreachable, or when the spool has no density. Designed to run in a thread
+    pool executor.
     """
     loc = _printer_location(printer_id)
     _last_spool_info[printer_id] = {"status": "unreachable"}
     try:
         base = get_spoolman_url()
-        url = f"{base}/api/v1/spool?location={urllib.parse.quote(loc)}"
+        is_tray, spool_id = _tray_filament_target(printer_id)
+        if is_tray and spool_id is None:
+            # Nothing is linked to the active tray. The location is shared by
+            # every linked spool, so picking one would be a guess.
+            _last_spool_info[printer_id] = {"status": "none"}
+            return FILAMENT_DENSITY
+        if spool_id is not None:
+            url = f"{base}/api/v1/spool/{int(spool_id)}"
+        else:
+            url = f"{base}/api/v1/spool?location={urllib.parse.quote(loc)}"
         with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
             data = json.loads(resp.read())
-        if not data:
+        if not isinstance(data, list):
+            data = [data]
+        if not data or not data[0]:
             _last_spool_info[printer_id] = {"status": "none"}
         else:
             filament = data[0].get("filament", {}) or {}
@@ -220,36 +251,30 @@ def spoolman_set_location(spool_id: int, printer_id: str) -> None:
         print(f"[Spoolman] Set location skipped ({e})")
 
 
-def spoolman_assign(printer_id: str, spool_id: int | None) -> None:
-    """Assign a spool to a printer in Spoolman (blocking — run in executor).
+def spoolman_release(spool_id: int, printer_id: str) -> None:
+    """Clear a spool's Spoolman location when it still names this printer.
 
-    Clears the location on any spool currently assigned to this printer, then
-    sets location=printer_name on the new spool (if given).
+    Called when a tray stops linking a spool (unlinked, or relinked to a
+    different one) and no other tray on this printer links it. The location is
+    cleared only if it still names this printer, so a spool moved elsewhere in
+    Spoolman meanwhile is left alone. Blocking — run in an executor.
     """
     loc = _printer_location(printer_id)
     try:
         base = get_spoolman_url()
-        # Find currently assigned spool and clear it
-        url = f"{base}/api/v1/spool?location={urllib.parse.quote(loc)}"
-        with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
-            current = json.loads(resp.read())
-        for s in current:
-            if spool_id is None or s["id"] != spool_id:
-                req = _spoolman_request(
-                    f"{base}/api/v1/spool/{s['id']}",
-                    method="PATCH", body=json.dumps({"location": ""}).encode(),
-                )
-                urllib.request.urlopen(req, timeout=3).close()
-        # Assign the new spool
-        if spool_id is not None:
-            req = _spoolman_request(
-                f"{base}/api/v1/spool/{spool_id}",
-                method="PATCH", body=json.dumps({"location": loc}).encode(),
-            )
-            urllib.request.urlopen(req, timeout=3).close()
-            print(f"[Spoolman] Spool {spool_id} → {loc}")
+        with urllib.request.urlopen(
+                _spoolman_request(f"{base}/api/v1/spool/{int(spool_id)}"), timeout=3) as resp:
+            spool = json.loads(resp.read())
+        if (spool.get("location") or "") != loc:
+            return
+        req = _spoolman_request(
+            f"{base}/api/v1/spool/{int(spool_id)}",
+            method="PATCH", body=json.dumps({"location": ""}).encode(),
+        )
+        urllib.request.urlopen(req, timeout=3).close()
+        print(f"[Spoolman] Spool {spool_id} location cleared (no longer in {loc})")
     except Exception as e:
-        print(f"[Spoolman] Assign skipped ({e})")
+        print(f"[Spoolman] Release skipped ({e})")
 
 
 def _notify_spool_level(

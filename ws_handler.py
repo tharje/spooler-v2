@@ -58,7 +58,7 @@ DEFAULT_ACTION_PERMISSION = "printer.control"
 from discovery import discover_cc2_printers, discover_printers
 from persistence import save_printers, save_tray_map
 from printers import PRINTER_TYPES, make_printer
-from spoolman import spoolman_set_location
+from spoolman import spoolman_release, spoolman_set_location
 
 MAX_WS_MSG = 1 * 1024 * 1024  # 1 MB
 
@@ -381,12 +381,12 @@ async def handle_browser_message(ws, raw: str) -> None:
         if pid is None or tray_id is None or not _ws_can_see(ws, pid):
             return
         key = str(tray_id)
-        if pid not in state.tray_map:
-            state.tray_map[pid] = {}
+        links = state.tray_map.setdefault(pid, {})
+        previous = links.get(key)
         if spool_id is None:
-            state.tray_map[pid].pop(key, None)
+            links.pop(key, None)
         else:
-            state.tray_map[pid][key] = spool_id
+            links[key] = spool_id
         await loop.run_in_executor(None, save_tray_map, state.tray_map)
         await state.broadcast_to_browsers({"type": "tray_map", "tray_map": state.tray_map})
         p = state.printers.get(pid)
@@ -394,6 +394,10 @@ async def handle_browser_message(ws, raw: str) -> None:
             loop.run_in_executor(None, p._update_filament_density)
             if spool_id is not None:
                 loop.run_in_executor(None, spoolman_set_location, spool_id, pid)
+        # The spool that just left this tray is no longer physically at this
+        # printer unless another tray here still links it.
+        if previous is not None and previous != spool_id and previous not in links.values():
+            loop.run_in_executor(None, spoolman_release, previous, pid)
         return
 
     if action in ("list_buttons", "save_button", "delete_button", "run_button"):
