@@ -57,8 +57,14 @@ PROJECT_MAX = 40
 # They follow the print into its history entry (reference is the history's own
 # "Reference number", e.g. an order number; result is the person's own verdict
 # on the print, "ok" or "failed", whatever the printer said).
-LABEL_FIELDS = ("note", "project", "reference", "result")
+LABEL_FIELDS = ("note", "project", "reference", "result", "due", "inbox")
 RESULTS = ("ok", "failed")
+# A job with a due date (epoch seconds) gets its priority from the time left:
+# slack = due - now - its print time. Under a day Urgent, under three days High,
+# over two weeks Low, else Normal. assign_loop keeps it current as time goes by.
+DUE_URGENT_S = 24 * 3600
+DUE_HIGH_S = 3 * 24 * 3600
+DUE_LOW_S = 14 * 24 * 3600
 _lock = threading.Lock()
 # printer id -> the job whose print just ended there, until its history entry is written
 _just_ended: dict[str, str] = {}
@@ -145,11 +151,13 @@ def _seconds(text) -> int | None:
 
 
 def _queue_order(jobs: list) -> list:
-    """The waiting jobs, next one first. The queue's order is the order of the
+    """The waiting jobs, next one first (not those still in the inbox, which
+    wait to be sorted and are never given a printer). The queue's order is the order of the
     records in queue.json; priority only decides where a new job is put in
     (see _insert). The sort is stable, so files from before manual ordering keep
     their old priority-then-age order."""
-    return sorted((j for j in jobs if j["status"] == "queued"), key=lambda j: -j.get("priority", 0))
+    return sorted((j for j in jobs if j["status"] == "queued" and not j.get("inbox")),
+                  key=lambda j: -j.get("priority", 0))
 
 
 def _insert(jobs: list, job: dict) -> None:
@@ -308,6 +316,65 @@ def clean_reference(value) -> str | None:
         raise QueueError(str(e))
 
 
+PRIORITY_MIN, PRIORITY_MAX = -1, 2          # Low .. Urgent
+
+
+def clean_priority(value) -> int:
+    """A priority as stored: a whole number from Low (-1) to Urgent (2)."""
+    try:
+        n = int(value or 0)
+    except (TypeError, ValueError):
+        raise QueueError("The priority must be a number from -1 (Low) to 2 (Urgent).")
+    return max(PRIORITY_MIN, min(PRIORITY_MAX, n))
+
+
+def clean_due(value) -> float | None:
+    """A due date as stored: epoch seconds, None to clear it."""
+    if value in (None, ""):
+        return None
+    try:
+        due = float(value)
+    except (TypeError, ValueError):
+        raise QueueError("The due date must be a time in seconds.")
+    if not 946684800 <= due <= 4102444800:          # 2000 .. 2100: anything else is a mistake
+        raise QueueError("The due date is not a sensible date.")
+    return due
+
+
+def due_priority(job: dict, now: float) -> int | None:
+    """The priority a job's due date gives it (None: it has none). Pure."""
+    due = job.get("due")
+    if not due:
+        return None
+    need = ((job.get("print_info") or {}).get("print_time") or 0) * max(1, job.get("quantity") or 1)
+    slack = due - now - need
+    if slack < DUE_URGENT_S:
+        return 2
+    if slack < DUE_HIGH_S:
+        return 1
+    if slack > DUE_LOW_S:
+        return -1
+    return 0
+
+
+def apply_due_priorities(now: float | None = None) -> bool:
+    """Give every job still in the queue that has a due date the priority it
+    calls for now. True when one changed."""
+    now = time.time() if now is None else now
+    with _lock:
+        jobs = _load()
+        changed = False
+        for j in jobs:
+            if j["status"] in ("queued", "assigned"):
+                want = due_priority(j, now)
+                if want is not None and want != j.get("priority", 0):
+                    j["priority"] = want
+                    changed = True
+        if changed:
+            _save(jobs)
+    return changed
+
+
 def _history_labels(job: dict) -> dict:
     """The job's labels as they go into its print's history entry."""
     return {"reference": job.get("reference") or "", "project": job.get("project"), "note": job.get("note"),
@@ -325,11 +392,12 @@ def clean_result(value) -> str | None:
 
 def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     """Validate, move the file into the queue folder and append a job record.
-    requirements: printer_type, printer_id, material, colour, note, project, reference (all optional/None),
+    requirements: printer_type ("auto": from the file's printer model), printer_id, material, colour,
+    note, project, reference, due, inbox (all optional/None),
     quantity (default 1), priority (default 0, higher = sooner)."""
     name = sanitize_filename(filename)
     quantity = max(1, int(requirements.get("quantity") or 1))
-    priority = int(requirements.get("priority") or 0)
+    priority = clean_priority(requirements.get("priority"))
     printer_type = (requirements.get("printer_type") or "").strip() or None
     printer_id = (requirements.get("printer_id") or "").strip() or None
     if printer_id and printer_id not in state.printers:
@@ -339,6 +407,8 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     except Exception as e:
         raise QueueError(f"Could not read the g-code file: {type(e).__name__}")
     gcode_model = first_value(meta, "printer_model")
+    if printer_type == "auto":                  # from the file: what the slicer was set up for
+        printer_type = family_of_model(gcode_model)
     job_id = uuid.uuid4().hex
     dest = QUEUE_DIR / f"{job_id}.gcode"
     QUEUE_DIR.mkdir(parents=True, exist_ok=True)
@@ -365,8 +435,12 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
+        "due": clean_due(requirements.get("due")),
+        "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
+    if job["due"]:
+        job["priority"] = due_priority(job, time.time())
     with _lock:
         jobs = _load()
         _insert(jobs, job)
@@ -384,7 +458,7 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
     if printer is None:
         raise QueueError("No such printer.")
     quantity = max(1, int(requirements.get("quantity") or 1))
-    priority = int(requirements.get("priority") or 0)
+    priority = clean_priority(requirements.get("priority"))
     job = {
         "id": uuid.uuid4().hex,
         "source": "printer_file",
@@ -404,8 +478,12 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
+        "due": clean_due(requirements.get("due")),
+        "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
+    if job["due"]:
+        job["priority"] = due_priority(job, time.time())
     with _lock:
         jobs = _load()
         _insert(jobs, job)
@@ -440,6 +518,14 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["project"] = clean_project(changes["project"])
                 if "reference" in changes:
                     job["reference"] = clean_reference(changes["reference"])
+                if "inbox" in changes:
+                    if changes["inbox"]:
+                        raise QueueError("A job can only be taken out of the inbox.")
+                    job["inbox"] = False
+                if "due" in changes:
+                    job["due"] = clean_due(changes["due"])
+                    if job["due"] and job["status"] in ("queued", "assigned"):
+                        job["priority"] = due_priority(job, time.time())
                 if "result" in changes:
                     if job["status"] not in FINISHED:
                         raise QueueError("Only a finished print can be marked OK or failed.")
@@ -454,7 +540,7 @@ def update_job(job_id: str, changes: dict) -> dict:
                 if "printer_id" in changes:
                     _set_printer(job, changes["printer_id"])
                 if "priority" in changes:
-                    job["priority"] = int(changes["priority"])
+                    job["priority"] = clean_priority(changes["priority"])
                 if "quantity" in changes:
                     job["quantity"] = max(1, int(changes["quantity"]))
                 if changes.get("status") == "cancelled":
@@ -489,13 +575,15 @@ def _move(jobs: list, job_id: str, direction) -> dict:
     order = _active_order(jobs)
     i = next((n for n, j in enumerate(order) if j["id"] == job_id), None)
     if i is None:
+        if any(j["id"] == job_id and j.get("inbox") for j in jobs):
+            raise QueueError("That job is still in the inbox: send it to the queue first.")
         if any(j["id"] == job_id for j in jobs):
             raise QueueError("That job is no longer in the queue.")
         raise QueueError("Job not found.")
     k = i - 1 if direction == "up" else i + 1
     if not 0 <= k < len(order):
         return order[i]
-    slots = [n for n, j in enumerate(jobs) if j["status"] in ("assigned", "queued")]
+    slots = [n for n, j in enumerate(jobs) if j["status"] in ("assigned", "queued") and not j.get("inbox")]
     order[i], order[k] = order[k], order[i]
     order[k]["priority"] = order[i].get("priority", 0)
     for j in (order[i], order[k]):
@@ -508,7 +596,7 @@ def _move(jobs: list, job_id: str, direction) -> dict:
         jobs[n] = j
     last = None
     for j in jobs:
-        if j["status"] == "queued":
+        if j["status"] == "queued" and not j.get("inbox"):
             if last is not None and j.get("priority", 0) > last:
                 j["priority"] = last
             last = j.get("priority", 0)
@@ -525,6 +613,8 @@ def _move_to(jobs: list, job_id: str, place) -> dict:
     order = _active_order(jobs)
     i = next((n for n, j in enumerate(order) if j["id"] == job_id), None)
     if i is None:
+        if any(j["id"] == job_id and j.get("inbox") for j in jobs):
+            raise QueueError("That job is still in the inbox: send it to the queue first.")
         return _move(jobs, job_id, "up")          # same errors as a one-step move
     place = max(0, min(place, len(order) - 1))
     job = order[i]
@@ -558,7 +648,7 @@ def print_again(job_id: str, owner: str | None = None) -> dict:
     if old["status"] not in FINISHED:
         raise QueueError("That job is still in the queue.")
     requirements = {k: old.get(k) for k in ("printer_type", "printer_id", "material", "colour",
-                                              "note", "project", "reference")}
+                                              "note", "project", "reference", "due")}
     requirements.update(quantity=1, priority=old.get("priority", 0), owner=owner or old.get("owner"))
     if old.get("source") == "printer_file":
         return add_existing_job(old["printer_id"], old["filename"], requirements)
@@ -595,6 +685,14 @@ _MODEL_HINTS = {
     "prusa": ("prusa",),
     "moonraker": ("klipper", "voron", "ratrig"),  # Moonraker runs many different machines
 }
+
+
+def family_of_model(gcode_printer_model: str | None) -> str | None:
+    """The printer type a slicer's printer model points at ("Elegoo Centauri
+    Carbon" -> cc1), by the longest matching hint; None when it can't tell."""
+    text = (gcode_printer_model or "").lower()
+    matches = [(hint, family) for family, hints in _MODEL_HINTS.items() for hint in hints if hint in text]
+    return max(matches, key=lambda hf: len(hf[0]))[1] if matches else None
 
 
 def _model_matches(gcode_printer_model: str | None, printer_type: str) -> bool:
@@ -830,6 +928,7 @@ async def assign_loop() -> None:
         await asyncio.sleep(15)
         try:
             expire_unstarted()
+            apply_due_priorities()
             assign_ready_jobs()
         except Exception as e:
             print(f"[Queue] assign_ready_jobs failed: {type(e).__name__}: {e}")

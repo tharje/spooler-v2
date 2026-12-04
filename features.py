@@ -115,6 +115,13 @@ FEATURES: dict = {
         key="update_check", name="New version notice", default=False,
         description="Check GitHub once a day whether a newer Spooler release exists and show a small notice in the footer. No data about you or your printers is sent.",
     ),
+    "slicer_upload": Feature(
+        key="slicer_upload", name="Upload from slicer", default=False, requires=("job_queue",),
+        requires_auth=True, risky=True,
+        description="Send files from OrcaSlicer, Elegoo Slicer, PrusaSlicer and other slicers straight into the print queue: "
+                    "add Spooler there as an OctoPrint printer (Host Type Octo/Klipper, URL ending in /octoprint) with an "
+                    "upload key from Settings → API access. Sent files wait in the queue's Inbox until you sort them.",
+    ),
     "external_api": Feature(
         key="external_api", name="External API", default=False,
         description="Let other programs read the print history, pictures and statistics, and change reference numbers, using an API key (create keys under Settings → API access).",

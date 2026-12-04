@@ -62,7 +62,7 @@ def _gcode(tmp_path, name="a.gcode", printer_model=None):
 def test_add_job_stores_file_and_requirements(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode",
                              {"printer_type": "cc2", "material": "PLA", "quantity": 2, "priority": 5})
-    assert job["status"] == "queued" and job["quantity"] == 2 and job["priority"] == 5
+    assert job["status"] == "queued" and job["quantity"] == 2 and job["priority"] == 2    # held to Urgent
     assert job["material"] == "PLA"
     assert (job_queue.QUEUE_DIR / f"{job['id']}.gcode").exists()
     assert job_queue.list_jobs() == [job]
@@ -199,8 +199,11 @@ def test_only_jobs_in_the_queue_can_be_moved(tmp_path):
 
 def test_update_job_changes_priority_and_quantity(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
-    updated = job_queue.update_job(job["id"], {"priority": 7, "quantity": 3})
-    assert updated["priority"] == 7 and updated["quantity"] == 3
+    updated = job_queue.update_job(job["id"], {"priority": 1, "quantity": 3})
+    assert updated["priority"] == 1 and updated["quantity"] == 3
+    assert job_queue.update_job(job["id"], {"priority": -9})["priority"] == -1      # held to Low
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(job["id"], {"priority": "high"})
 
 
 def test_update_job_can_cancel_a_queued_job(tmp_path):
@@ -273,6 +276,13 @@ def test_print_again_queues_the_same_file_with_its_labels(tmp_path):
     assert job_queue.get_job(job["id"])["status"] == "cancelled"       # the old one is left as it was
 
 
+def test_print_again_keeps_the_due_date(tmp_path):
+    due = 4_000_000_000.0
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"due": due})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    assert job_queue.print_again(job["id"])["due"] == due
+
+
 def test_print_again_refuses_a_job_still_in_the_queue_or_without_its_file(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
     with pytest.raises(job_queue.QueueError):
@@ -307,6 +317,42 @@ def test_a_waiting_job_can_be_tied_to_a_printer_and_back(tmp_path):
     assert again["printer_id"] is None and again["assigned_printer_id"] == "b"
     with pytest.raises(job_queue.QueueError):
         job_queue.update_job(job["id"], {"printer_id": "nope"})
+
+
+def test_raising_a_jobs_priority_puts_it_first_and_lowering_it_last(tmp_path):
+    ids = [job_queue.add_job(_gcode(tmp_path, f"{n}.gcode"), f"{n}.gcode", {})["id"] for n in "abc"]
+    job_queue.update_job(ids[2], {"priority": 2})          # Urgent
+    job_queue.update_job(ids[0], {"priority": -1})         # Low
+    assert [j["id"] for j in job_queue.list_jobs()] == [ids[2], ids[1], ids[0]]
+
+
+def test_due_priority_follows_the_slack_left():
+    day = 24 * 3600
+    job = {"due": 1_000_000.0 + 10 * day, "print_info": {"print_time": 2 * 3600}, "quantity": 1}
+    assert job_queue.due_priority(job, 1_000_000.0) == 0                     # 10 days: Normal
+    assert job_queue.due_priority(job, 1_000_000.0 + 8 * day) == 1           # 2 days left: High
+    assert job_queue.due_priority(job, 1_000_000.0 + 9 * day) == 2           # under a day once printed: Urgent
+    assert job_queue.due_priority(job, 1_000_000.0 + 11 * day) == 2          # late: still Urgent
+    assert job_queue.due_priority(job, 1_000_000.0 - 10 * day) == -1         # three weeks: Low
+    assert job_queue.due_priority({"due": None}, 0) is None
+    copies = dict(job, quantity=24)                                          # 24 x 2 h = 2 days of printing
+    assert job_queue.due_priority(copies, 1_000_000.0 + 6 * day) == 1        # 4 days left, 2 of printing
+    assert job_queue.due_priority(copies, 1_000_000.0 + 7.5 * day) == 2
+
+
+def test_a_due_date_sets_and_keeps_the_priority(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    a = job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
+    b = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {"due": now[0] + 5 * 24 * 3600})
+    assert b["priority"] == 0 and b["due"] == now[0] + 5 * 24 * 3600
+    now[0] += 3 * 24 * 3600                                                 # two days left now
+    assert job_queue.apply_due_priorities() is True
+    assert [j["id"] for j in job_queue.list_jobs()] == [b["id"], a["id"]]    # High goes first
+    assert job_queue.apply_due_priorities() is False                         # nothing more to change
+    assert job_queue.update_job(b["id"], {"due": None})["due"] is None
+    with pytest.raises(job_queue.QueueError):
+        job_queue.update_job(b["id"], {"due": "tomorrow"})
 
 
 def test_update_job_refuses_unknown_job():
@@ -972,4 +1018,39 @@ def test_a_job_without_a_print_time_makes_the_rest_unsure():
     r = _schedule([_qjob("a", 0), _qjob("b", 100)], printers)
     assert r["jobs"]["a"]["end"] is None and r["jobs"]["b"]["end"] is None
     assert r["printers"]["cc1"]["unsure"] is True and r["printers"]["cc1"]["secs"] == 100
+
+
+# ── the filament and printer filters (queueFiltered in app-queue.js) ─────────
+
+def test_the_queue_filters_by_filament_printer_and_project():
+    import json
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    src = (Path(__file__).resolve().parent.parent / "public" / "app-queue.js").read_text()
+    fns = "".join(re.search(rf"function {n}\(.*?\n\}}\n", src, re.S).group(0)
+                  for n in ("_usedTools", "_jobMaterials", "_jobForPrinter", "queueFiltered"))
+    jobs = [
+        {"id": "a", "status": "queued", "material": "petg", "printer_type": "cc1", "printer_id": None,
+         "assigned_printer_id": None, "project": "Garmin"},
+        {"id": "b", "status": "queued", "material": None, "printer_type": None, "printer_id": "cc2",
+         "assigned_printer_id": None, "print_info": {"color_map": [{"name": "PLA", "g": 5}, {"name": "TPU", "g": 0}]}},
+        {"id": "c", "status": "printing", "material": None, "gcode_filament_type": "PETG", "printer_type": "cc1",
+         "printer_id": None, "assigned_printer_id": "cc1"},
+        {"id": "d", "status": "done", "material": "PLA", "printer_type": None, "printer_id": None,
+         "assigned_printer_id": "cc2"},
+    ]
+    script = fns + f"""
+      const printers = {{cc1: {{id: "cc1", printer_type: "cc1"}}, cc2: {{id: "cc2", printer_type: "cc2"}}}};
+      const jobs = {json.dumps(jobs)};
+      const ids = (...a) => queueFiltered(jobs, ...a).map(j => j.id).join("");
+      console.log(JSON.stringify([ids(null, "PETG", ""), ids(null, "PLA", ""), ids(null, "TPU", ""),
+        ids(null, "", "cc1"), ids(null, "", "cc2"), ids("Garmin", "PETG", "cc1"), ids(null, "PLA", "cc1")]));"""
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["ac", "bd", "", "ac", "bd", "a", ""]
 

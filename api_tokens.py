@@ -16,7 +16,7 @@ import time
 import persistence
 from persistence import _atomic_write
 
-SCOPES = ("read", "write")        # write = read + change reference numbers
+SCOPES = ("read", "write", "upload")   # write = read + change reference numbers; upload = only send files to the queue
 MAX_TOKENS = 20
 MAX_NAME_LEN = 60
 KEY_PREFIX = "spl_"
@@ -57,7 +57,7 @@ def create(name: str, scope: str) -> tuple[str, dict]:
     if not name:
         raise ValueError("Give the key a name, e.g. the program that will use it.")
     if scope not in SCOPES:
-        raise ValueError("Scope must be 'read' or 'write'.")
+        raise ValueError("Scope must be 'read', 'write' or 'upload'.")
     key = KEY_PREFIX + secrets.token_urlsafe(32)
     record = {
         "id": secrets.token_hex(4),
