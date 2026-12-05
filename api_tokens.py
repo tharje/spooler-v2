@@ -16,7 +16,8 @@ import time
 import persistence
 from persistence import _atomic_write
 
-SCOPES = ("read", "write", "upload")   # write = read + change reference numbers; upload = only send files to the queue
+SCOPES = ("read", "write", "upload", "requests")   # write = read + change reference numbers; upload = only send files to the queue;
+#                                                  requests = only ask for prints and follow them (for a public page or a web shop)
 MAX_TOKENS = 20
 MAX_NAME_LEN = 60
 KEY_PREFIX = "spl_"

@@ -346,6 +346,13 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         if self.path.startswith("/octoprint/"):       # a slicer, with its own API key (slicer_upload.py)
             self._handle_octoprint("GET")
             return
+        # Print requests from outside: the request page and one request by its token (http_requests.py)
+        if self.path.split("?")[0] in ("/ask", "/ask.html"):
+            self._handle_ask_page()
+            return
+        if self.path.startswith("/api/public/requests/"):
+            self._handle_public_request()
+            return
         # Camera endpoints sit above the session gate: they carry their own
         # guards — per-user visibility (with the session check the global gate
         # would have done). The snapshot URL is the LIVE CAMERA STILL (it
@@ -746,6 +753,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
     def do_POST(self):
         if self.path.startswith("/octoprint/"):       # a slicer, with its own API key (slicer_upload.py)
             self._handle_octoprint("POST")
+            return
+        if self.path.startswith("/api/external/"):
+            self._handle_external("POST")
             return
         # Auth-exempt
         if self.path == "/api/login":

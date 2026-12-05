@@ -196,6 +196,53 @@ def list_jobs() -> list:
     return active + finished
 
 
+_BUSY_STATES = ("preparing", "printing", "pausing", "paused", "stopping")
+
+
+def schedule(jobs: list, printers: list, now: float) -> dict:
+    """When each job should start and be done, {job id: {"printer", "start",
+    "end"}} in epoch seconds, as the queue page works it out (queueSchedule in
+    app-queue.js): every online printer is free when its current print ends,
+    and the jobs in queue order go to whichever matching printer is free
+    first. printers are to_dict() views. A job with no known print time has no
+    end, and those after it on the same printer neither start nor end; a job
+    no online printer can take is left out.
+    jobs is list_jobs()'s order (on a printer first, then the queue)."""
+    free: dict = {}
+    types: dict = {}
+    for p in printers:
+        if p.get("connected") is False or p.get("state") == "offline":
+            continue
+        busy = p.get("state") in _BUSY_STATES
+        free[p["id"]] = now + (float(p.get("time_remaining") or 0) if busy else 0)
+        types[p["id"]] = p.get("printer_type")
+    unsure = {pid: False for pid in free}
+    out: dict = {}
+    for j in jobs:
+        pid = j.get("assigned_printer_id")
+        if j["status"] == "printing" and pid in free:
+            out[j["id"]] = {"printer": pid, "start": None, "end": free[pid]}
+    for j in jobs:
+        if j["status"] not in ("queued", "assigned") or j.get("inbox"):
+            continue
+        if j["status"] == "assigned":
+            ids = [j.get("assigned_printer_id")]
+        else:
+            ids = [pid for pid in free if (not j.get("printer_id") or pid == j["printer_id"])
+                   and (not j.get("printer_type") or types.get(pid) == j["printer_type"])]
+        usable = [pid for pid in ids if pid in free]
+        if not usable:
+            continue
+        pid = min(usable, key=lambda i: free[i])
+        start = None if unsure[pid] else free[pid]
+        secs = ((j.get("print_info") or {}).get("print_time") or 0) * (j.get("quantity") or 1)
+        if not secs:
+            unsure[pid] = True
+        free[pid] += secs
+        out[j["id"]] = {"printer": pid, "start": start, "end": None if unsure[pid] else free[pid]}
+    return out
+
+
 def get_job(job_id: str) -> dict | None:
     """A single job record by id, or None."""
     with _lock:

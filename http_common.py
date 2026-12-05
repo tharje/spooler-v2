@@ -39,3 +39,6 @@ class HandlerBase(SimpleHTTPRequestHandler):
 
     def _can_see_printer(self, printer_id: str) -> bool:
         raise NotImplementedError
+
+    def _external_requests(self, method: str, scope: str, rest: str, read_body) -> None:   # RequestsMixin
+        raise NotImplementedError

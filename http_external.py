@@ -195,10 +195,33 @@ class ExternalRoutesMixin(HandlerBase):
                 if leftover is not None:
                     leftover.unlink(missing_ok=True)
 
+    def _external_body(self) -> dict | None:
+        """The JSON object sent to the external API, or None after an error was sent."""
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            self._json({"error": "Bad Content-Length"}, 400)
+            return None
+        if length > EXTERNAL_MAX_BODY:
+            self._json({"error": "Request body too large"}, 413)
+            return None
+        try:
+            body = json.loads(self.rfile.read(length) if length else b"{}")
+        except Exception:
+            body = None
+        if not isinstance(body, dict):
+            self._json({"error": "Bad request"}, 400)
+            return None
+        return body
+
     def _handle_external(self, method: str) -> None:
         self._cors = True
         base = "/api/external/v1"
-        if not is_enabled("external_api"):
+        wanted = urllib.parse.unquote(urllib.parse.urlparse(self.path).path).rstrip("/")
+        # Print requests from outside go with the print_requests feature, not API access
+        # (as a slicer's upload goes with slicer_upload): a "requests" key is all they need.
+        asking = wanted == f"{base}/requests" or wanted.startswith(f"{base}/requests/")
+        if not asking and not is_enabled("external_api"):
             self._json({"error": "feature_disabled", "feature": "external_api"}, 403)
             return
         client = self.client_address[0]
@@ -220,15 +243,26 @@ class ExternalRoutesMixin(HandlerBase):
             self.wfile.write(body)
             return
 
+        parsed = urllib.parse.urlparse(self.path)
+        path = urllib.parse.unquote(parsed.path).rstrip("/")
+        # Print requests (http_requests.py): a "requests" key is made to sit in a
+        # public page or a web shop, so it reaches nothing else.
+        if path == f"{base}/requests" or path.startswith(f"{base}/requests/"):
+            self._external_requests(method, owner["scope"], path[len(f"{base}/requests"):], self._external_body)
+            return
+        if owner["scope"] == "requests":
+            self._json({"error": "This key can only ask for prints"}, 403)
+            return
         if owner["scope"] == "upload":
             self._json({"error": "This key can only send files to the queue"}, 403)
             return
-        parsed = urllib.parse.urlparse(self.path)
-        path = urllib.parse.unquote(parsed.path).rstrip("/")
         q = urllib.parse.parse_qs(parsed.query)
         one = lambda k: (q.get(k) or [""])[0].strip() or None
         m = re.fullmatch(re.escape(base) + r"/history/([0-9a-f]{32})(/picture)?", path)
 
+        if method not in ("GET", "PATCH"):              # POST is only for asking for prints, above
+            self._json({"error": "Not found"}, 404)
+            return
         if method == "PATCH":
             if not m or m.group(2):
                 self._json({"error": "Not found"}, 404)
@@ -236,27 +270,18 @@ class ExternalRoutesMixin(HandlerBase):
             if owner["scope"] != "write":
                 self._json({"error": "This key is read-only"}, 403)
                 return
-            try:
-                length = int(self.headers.get("Content-Length", 0) or 0)
-            except ValueError:
-                self._json({"error": "Bad Content-Length"}, 400)
+            changes = self._external_body()
+            if changes is None:
                 return
-            if length > EXTERNAL_MAX_BODY:
-                self._json({"error": "Request body too large"}, 413)
-                return
-            try:
-                body = json.loads(self.rfile.read(length) if length else b"{}")
-            except Exception:
-                self._json({"error": "Bad request"}, 400)
-                return
-            code, payload = self._apply_reference(m.group(1), body)
+            code, payload = self._apply_reference(m.group(1), changes)
             self._json(payload, code)
             return
 
         if path == base:
             self._json({"name": "Spooler external API", "version": 1, "scope": owner["scope"],
                         "endpoints": ["GET /history", "GET /history/{id}", "GET /history/{id}/picture",
-                                      "PATCH /history/{id}", "GET /stats", "GET /printers"]})
+                                      "PATCH /history/{id}", "GET /stats", "GET /printers",
+                                      "POST /requests", "POST /requests/{token}/files", "GET /requests/{token}"]})
         elif path == f"{base}/history":
             try:
                 limit = min(500, max(1, int(one("limit") or 50)))

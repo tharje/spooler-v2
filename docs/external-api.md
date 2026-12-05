@@ -28,6 +28,7 @@ Authorization: Bearer spl_xxxxxxxxxxxxxxxx
 |---|---|
 | `read` ("Read only") | everything except changing anything |
 | `write` ("Read + change reference numbers") | everything `read` can, plus `PATCH /history/{id}` for the reference number |
+| `requests` ("Ask for prints") | only `POST /requests`, its files and `GET /requests/{token}` (see [Print requests](#print-requests)); made to sit in a public page or a web shop |
 
 Copy the key (it starts with `spl_`). It is shown **once**; Spooler stores only a hash of it. Lost it? Revoke it
 and create a new one. **Revoking** (Settings → API access → Revoke) takes effect immediately. At most 20 keys.
@@ -51,7 +52,8 @@ Name, version of the API and the scope of the key you used.
 
 ```json
 {"name": "Spooler external API", "version": 1, "scope": "read",
- "endpoints": ["GET /history", "GET /history/{id}", "GET /history/{id}/picture", "PATCH /history/{id}", "GET /stats", "GET /printers"]}
+ "endpoints": ["GET /history", "GET /history/{id}", "GET /history/{id}/picture", "PATCH /history/{id}", "GET /stats", "GET /printers",
+               "POST /requests", "POST /requests/{token}/files", "GET /requests/{token}"]}
 ```
 
 ### `GET /history`
@@ -195,6 +197,59 @@ Tray fields: `tray_id` is 0-based (the printer's screen shows slot 1); `status` 
 (the Spoolman integration is off). `stale` is `true` when the last Spoolman refresh failed and the last-known values
 are being served. Spool fields are `null` when unknown; `remaining_pct` is `null` when the spool's initial weight is
 unknown.
+
+## Print requests
+
+Someone without a login asks for a print, and follows it until it's done: from Spooler's own request page (`/ask`), the
+same page put on another web server, or a web shop. These endpoints go with the **Print requests** feature, not with
+*Allow API access*: a key with the scope `requests` works with API access switched off, and opens nothing else.
+
+**Spooler's request page.** Create a key with the scope **Ask for prints**: Spooler shows a link,
+`http://<spooler>/ask#key=<key>`. Opened once, the page keeps the key on that device. **Download the page** gives the
+same page with the address and key filled in, to put on any web server (the API answers any origin).
+
+### `POST /requests`
+
+Ask for a print (scope `requests` or `write`). JSON:
+
+| Field | |
+|---|---|
+| `title` | required, what they'd like (at most 120 characters) |
+| `name` | required, who is asking (80) |
+| `email` | optional, shown to whoever handles the request |
+| `link`, `note`, `colour`, `material` | optional; `link` must be `http(s)://` |
+| `quantity` | 1 to 100, default 1 |
+| `needed_by` | optional: epoch seconds, a date `YYYY-MM-DD` (the end of that day, Spooler's time) or an ISO time |
+
+```json
+{"ok": true, "token": "Qm9vX2…", "follow": "/ask?r=Qm9vX2…", "request": {…as GET /requests/{token}…}}
+```
+
+The **token** is the only way back to the request: keep it with your order, and send the person the `follow` link.
+It is never shown anywhere else. At most 100 requests from outside wait at a time.
+
+### `POST /requests/{token}/files?name=<file name>`
+
+A model file or a picture as the raw body (`.stl .3mf .step .stp .obj .zip .png .jpg .jpeg .webp`, at most 100 MB, five
+per request), while the request is still new.
+
+### `GET /requests/{token}`
+
+Where the request is (any key). The same answer comes from `GET /api/public/requests/{token}` with no key at all, which
+is what the follow link uses.
+
+```json
+{"title": "Hook", "name": "Kari", "created_at": "2026-12-05T09:03:26", "stage": "queued",
+ "reply": "Printing it this week", "problem": null, "needed_by": 1924984740,
+ "estimate": {"start": 1796500000, "end": 1796507200},
+ "link": "https://…", "note": "", "colour": "Black", "material": "PETG", "quantity": 2,
+ "files": ["hook.png"], "history": [{"at": "2026-12-05T09:03:26", "stage": "new"}, …]}
+```
+
+`stage` is `new`, `approved`, `queued`, `printing`, `done` or `declined`. `problem` says why a request went back to
+`approved` (its print failed or was cancelled). `estimate` (only while `queued` or `printing`) is when the queue expects
+to start it and be done, epoch seconds; either is `null` when it can't be told (a printer is offline, or a print time is
+unknown).
 
 ## Reference numbers
 

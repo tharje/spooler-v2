@@ -162,6 +162,11 @@ def test_the_external_api_only_has_the_routes_it_documents():
     # the read side may list printers (no control), nothing else touches them
     reads = src[src.index("if path == base:"):]
     assert "send_cmd" not in reads and "upload_file" not in reads and "start_print_file" not in reads
+    # asking for prints (POST) goes only to the print requests, which never touch a printer either
+    assert src.count("self._external_requests(") == 1
+    asking = inspect.getsource(http_handler.SPHandler._external_requests)
+    for forbidden in ("send_cmd", "state.printers", "upload_file", "start_print_file", "set_light", "job_queue"):
+        assert forbidden not in asking
 
 
 def test_external_printer_list_exposes_state_only(monkeypatch):

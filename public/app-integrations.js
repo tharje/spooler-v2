@@ -36,7 +36,7 @@ function _renderApiTokens() {
     const info = _el("div", "api-key-info");
     info.append(_el("strong", null, t.name));
     info.append(_el("span", "api-key-meta",
-      `${({ write: "Read + change references", upload: "Upload to the queue" })[t.scope] || "Read only"} · ${t.hint} · created ${_fmtWhen(t.created).slice(0, 10)} · ` +
+      `${({ write: "Read + change references", upload: "Upload to the queue", requests: "Ask for prints" })[t.scope] || "Read only"} · ${t.hint} · created ${_fmtWhen(t.created).slice(0, 10)} · ` +
       (t.last_used ? `last used ${_fmtWhen(t.last_used)}` : "never used")));
     const del = _el("button", "btn btn-secondary btn-sm", "Revoke");
     del.type = "button";
@@ -98,14 +98,46 @@ document.getElementById("btn-api-create")?.addEventListener("click", async () =>
       `In the slicer, add a physical printer: Host Type "Octo/Klipper" (OctoPrint), URL ${location.origin}/octoprint, ` +
       "and this key as the API key. Upload sends a file to the queue's Inbox; Upload and print puts it straight in the queue."));
   }
+  if (scope === "requests") _requestPageHelp(box, d.key);
   box.hidden = false;
-  if (scope === "upload" ? !featureEnabled("slicer_upload") : !featureEnabled("external_api"))
-    toast(scope === "upload" ? "The key is created, but Upload from slicer is still switched off under Features"
-                             : "The key is created, but API access is still switched off above", true);
+  const needs = { upload: ["slicer_upload", "Upload from slicer is still switched off under Features"],
+                  requests: ["print_requests", "Print requests are still switched off under Features"] }[scope]
+    || ["external_api", "API access is still switched off above"];
+  if (!featureEnabled(needs[0])) toast(`The key is created, but ${needs[1]}`, true);
   _apiTokens.push(d.token);
   _renderApiTokens();
 });
 
+
+// A "requests" key goes in the request page (/ask): a link to Spooler's own
+// copy with the key in it, or the page to download with the key filled in, to
+// put on another web server.
+function _requestPageHelp(box, key) {
+  const link = `${location.origin}/ask#key=${encodeURIComponent(key)}`;
+  const linkCode = _el("code", null, link);
+  const copy = _el("button", "btn btn-secondary btn-sm", "Copy link");
+  copy.type = "button";
+  copy.addEventListener("click", () => navigator.clipboard.writeText(link).then(() => toast("Link copied"),
+                                                                              () => toast("Select and copy the link", true)));
+  const dl = _el("button", "btn btn-secondary btn-sm", "Download the page");
+  dl.type = "button";
+  dl.addEventListener("click", async () => {
+    const html = await (await fetch("/ask")).text();
+    const filled = html.replace('const SPOOLER_URL = "";', `const SPOOLER_URL = ${JSON.stringify(location.origin)};`)
+                       .replace('const API_KEY = "";', `const API_KEY = ${JSON.stringify(key)};`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([filled], { type: "text/html" }));
+    a.download = "ask-for-a-print.html";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  box.append(_el("p", "report-desc",
+    "The request page: share this link. Opened once, the page remembers the key on that device. " +
+    "Anyone with it can ask for prints and follow their own; they land in the queue's Inbox."),
+    linkCode, copy,
+    _el("p", "report-desc", "Or put the page on another web server: download it with this key and address filled in. " +
+      "A web shop uses the same API: POST /api/external/v1/requests with this key."), dl);
+}
 
 // ─── Login-off warning ───────────────────────────────────────────────────────
 // With AUTH_ENABLED=false anyone on the network can use Spooler; say so, for as
