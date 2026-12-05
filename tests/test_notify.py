@@ -45,10 +45,12 @@ def test_master_switch_off_blocks_everything():
 
 
 def test_spam_guard_blocks_repeat_but_not_completion_or_error():
-    _settings(paused={"enabled": True}, finished={"enabled": True}, error={"enabled": True})
-    paused = Notification("print_paused", "p1", "t")
-    assert notify.should_send(paused) and not notify.should_send(paused)
-    assert notify.should_send(Notification("print_paused", "p2", "t"))      # other printer is fine
+    """The guard is for condition-based events that re-fire while the condition
+    persists (a hot nozzle stays hot); one-shot moments always go through."""
+    _settings(nozzle_idle={"enabled": True}, finished={"enabled": True}, error={"enabled": True})
+    hot = Notification("nozzle_hot_idle", "p1", "t")
+    assert notify.should_send(hot) and not notify.should_send(hot)
+    assert notify.should_send(Notification("nozzle_hot_idle", "p2", "t"))   # other printer is fine
     for ev in ("print_complete", "print_complete", "print_error", "print_error"):
         assert notify.should_send(Notification(ev, "p1", "t"))
 
@@ -1142,3 +1144,12 @@ def test_a_users_own_channel_gets_their_settings_lookup():
     finally:
         notifiers.CHANNELS.pop("good", None)
     assert got == ["anna-topic"], "the user's own settings lookup rides to the sender"
+
+
+def test_a_second_pause_in_the_same_print_is_not_suppressed():
+    """A file can carry two pauses (insert two parts). Each pause segment
+    publishes its own event — a resume clears the reason — but the 10-minute
+    guard used to drop the second one as if it were a condition re-firing."""
+    _settings(paused={"enabled": True})
+    assert notify.should_send(Notification("print_paused", "p1", "t"))
+    assert notify.should_send(Notification("print_paused", "p1", "t"))
