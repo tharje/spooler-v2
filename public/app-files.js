@@ -480,8 +480,15 @@ document.getElementById("btn-print-opts-send").addEventListener("click", () => {
     const name = _printOptsName;
     const btn = document.getElementById("btn-print-opts-send");
     btn.disabled = true;
-    _queueCall("POST", `/api/queue/${encodeURIComponent(job.assigned_printer_id)}/confirm`, { print_opts: opts, job_id: job.id })
-      .then(() => { toast(`Starting: ${name}`); closePrintOpts(); loadQueue(); })
+    // the queue's filament check, fresh: a mismatch asks first, it doesn't block
+    // (Spoolman may be the one that is wrong)
+    loadQueue()
+      .then(() => {
+        const warn = (_queueJobs.find(j => j.id === job.id) || {}).filament_warning;
+        if (warn && !confirm(`${warn}\n\nStart anyway?`)) return;
+        return _queueCall("POST", `/api/queue/${encodeURIComponent(job.assigned_printer_id)}/confirm`, { print_opts: opts, job_id: job.id })
+          .then(() => { toast(`Starting: ${name}`); closePrintOpts(); loadQueue(); });
+      })
       .catch(e => toast(e.message, true))
       .finally(() => { btn.disabled = false; });
     return;
