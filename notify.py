@@ -54,8 +54,11 @@ IMAGE_EVENTS = {"print_started", "print_complete", "print_cancelled", "print_pau
 # print_started belongs here because it is one-shot per print (published only on
 # the transition into a genuine new print), so a cancel-and-restart must announce
 # the restart — the guard had been dropping it as if it were a condition re-firing.
-ALWAYS_SEND = {"print_started", "print_complete", "print_cancelled", "print_error",
-               "printer_fault", "spaghetti", "test", "request_new"}
+# print_paused is one per pause segment too (a resume clears the reason, so the
+# next pause publishes a new event): a second pause in one file — to drop in
+# another insert — is exactly the moment the guard must not swallow.
+ALWAYS_SEND = {"print_started", "print_complete", "print_cancelled", "print_paused",
+               "print_error", "printer_fault", "spaghetti", "test", "request_new"}
 MIN_INTERVAL_S = 10 * 60
 
 _executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="notify")
