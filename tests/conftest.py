@@ -79,3 +79,15 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "_subscriptions", {})
     channels.wire()
     yield tmp_path
+
+
+@pytest.fixture(autouse=True)
+def logs_to_stdout():
+    """Give every test the console logging a real run has: the suite captures
+    stdout, so the existing assertions on log lines keep working. The handler
+    resolves sys.stdout per record, so capsys sees the lines."""
+    import logs
+
+    logs.setup()
+    yield
+    logs.reset()

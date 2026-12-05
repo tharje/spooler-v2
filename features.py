@@ -18,12 +18,15 @@ regardless of feature state.
 
 import functools
 import json
+import logging
 import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from persistence import DATA_DIR, _atomic_write
+
+log = logging.getLogger(__name__)
 
 FEATURES_FILE = DATA_DIR / "features.json"
 _lock = threading.Lock()
@@ -287,7 +290,7 @@ def set_enabled(key: str, value: bool) -> list:
             try:
                 cb(is_enabled(changed_key))
             except Exception as e:
-                print(f"[Features] on_change callback for {changed_key!r} failed: {e}")
+                log.warning(f"[Features] on_change callback for {changed_key!r} failed: {e}")
 
     return cascaded
 

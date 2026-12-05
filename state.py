@@ -7,11 +7,11 @@ circular imports: nothing here imports from within this project.
 
 import asyncio
 import json
-import os
+import logging
 import time
 
-# Set DEBUG=1 in the environment to enable verbose MQTT/protocol logging.
-DEBUG: bool = os.environ.get("DEBUG", "").lower() in ("1", "true", "yes")
+log = logging.getLogger(__name__)
+
 
 # Set once, the first time this module is imported — which happens very early
 # in process startup — so (time.time() - START_TIME) is the server's uptime.
@@ -80,7 +80,9 @@ def publish(event: str, printer_id: str = "", printer: dict | None = None,
                "data": data or {}}
     subs = list(_subscriptions.get(event, []))
     if not subs:
+        log.debug("[Events] %s (%s): no subscriber", event, printer_id or "-")
         return
+    log.debug("[Events] %s (%s) -> %d subscriber(s)", event, printer_id or "-", len(subs))
     try:
         loop = asyncio.get_running_loop()
         for cb in subs:
@@ -114,7 +116,10 @@ async def publish_now(event: str, printer_id: str = "", printer: dict | None = N
     else uses publish() (the fire-and-forget mode; publish_now() is the awaited one)."""
     payload = {"printer_id": printer_id, "event": event, "printer": printer,
                "data": data or {}}
-    for cb in list(_subscriptions.get(event, [])):
+    subs = list(_subscriptions.get(event, []))
+    log.debug("[Events] %s (%s) -> %d subscriber(s), awaited",
+              event, printer_id or "-", len(subs))
+    for cb in subs:
         await _dispatch(cb, payload)
 
 
@@ -124,7 +129,7 @@ async def _dispatch(cb, payload: dict) -> None:
         if asyncio.iscoroutine(result):
             await result
     except Exception as e:
-        print(f"[Events] subscriber {getattr(cb, '__name__', repr(cb))} failed "
+        log.warning(f"[Events] subscriber {getattr(cb, '__name__', repr(cb))} failed "
               f"on {payload['event']}: {type(e).__name__}: {e}")
 
 

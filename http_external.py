@@ -5,6 +5,7 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 """
 
 import http_common
+import logging
 from http_common import HandlerBase
 import api_tokens
 import asyncio
@@ -23,6 +24,8 @@ import urllib.request
 from features import is_enabled, requires_feature
 from persistence import load_history, snapshot_path, update_history_entry
 from spoolman import get_spool_index
+
+log = logging.getLogger(__name__)
 
 
 EXTERNAL_MAX_BODY = 16 * 1024  # the external API only ever takes a few bytes of JSON
@@ -181,14 +184,14 @@ class ExternalRoutesMixin(HandlerBase):
                 "owner": f"{owner['name']} (slicer)",       # shows as "Added by OrcaSlicer (slicer)"
             })
             part = None                     # add_job moved it into the queue folder
-            print(f"[Queue] {name} sent from a slicer ({owner['name']})"
+            log.info(f"[Queue] {name} sent from a slicer ({owner['name']})"
                   f"{' into the queue' if to_queue else ' into the inbox'}")
             self._json({"done": True, "files": {"local": {"name": name, "origin": "local",
                                                           "refs": {"resource": f"/api/queue/{job['id']}"}}}}, 201)
         except (slicer_upload.MultipartError, uploads.UploadError, job_queue.QueueError, ValueError) as e:
             self._json({"error": str(e)}, 400)
         except Exception as e:
-            print(f"[Queue] upload from a slicer failed: {type(e).__name__}: {e}")
+            log.warning(f"[Queue] upload from a slicer failed: {type(e).__name__}: {e}")
             self._json({"error": f"Could not add to the queue: {e}"}, 500)
         finally:
             for leftover in (body, part):

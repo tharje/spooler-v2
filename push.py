@@ -3,6 +3,7 @@ Web Push (VAPID) support — key management, subscriptions, and send helpers.
 """
 
 import json
+import logging
 import time
 import os
 
@@ -21,6 +22,8 @@ except ImportError:
 
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write
+
+log = logging.getLogger(__name__)
 
 # Contact address sent to push services (RFC 8292 "sub" claim). Set VAPID_CONTACT
 # to e.g. mailto:you@example.org if you want push providers to be able to reach you.
@@ -41,7 +44,7 @@ _push_subs: list = []
 def init_vapid() -> None:
     global _vapid, _vapid_public_key, _push_subs
     if not WEBPUSH_AVAILABLE:
-        print("[Push] pywebpush not installed — push notifications disabled")
+        log.warning("[Push] pywebpush not installed — push notifications disabled")
         return
     try:
         if VAPID_FILE.exists():
@@ -59,7 +62,7 @@ def init_vapid() -> None:
                 "private_pem": private_pem,
                 "public_key":  _vapid_public_key,
             }), mode=0o600)  # contains the VAPID private key
-            print("[Push] Generated new VAPID key pair")
+            log.info("[Push] Generated new VAPID key pair")
 
         # pywebpush 2.x requires a Vapid02 object, not a raw PEM string
         _vapid = Vapid02.from_pem(private_pem.encode())
@@ -67,9 +70,9 @@ def init_vapid() -> None:
         if PUSH_SUBS_FILE.exists():
             _push_subs = json.loads(PUSH_SUBS_FILE.read_text())
             _adopt_unowned_by_first_admin()
-        print(f"[Push] VAPID ready — public key: {_vapid_public_key[:20]}…")
+        log.info(f"[Push] VAPID ready — public key: {_vapid_public_key[:20]}…")
     except Exception as e:
-        print(f"[Push] VAPID init failed: {e}")
+        log.warning(f"[Push] VAPID init failed: {e}")
 
 
 def get_public_key() -> str:
@@ -218,9 +221,9 @@ def send_push_all(title: str, body: str, key: str | None = None, printer_id: str
             if status in (404, 410):
                 dead.append(sub)
             else:
-                print(f"[Push] WebPush error: {e}")
+                log.warning(f"[Push] WebPush error: {e}")
         except Exception as e:
-            print(f"[Push] Send error: {e}")
+            log.warning(f"[Push] Send error: {e}")
     if dead:
         for d in dead:
             try:

@@ -9,12 +9,15 @@ Pre-releases and drafts are ignored. No popup, nothing is updated for you.
 
 import asyncio
 import json
+import logging
 import re
 import time
 import urllib.request
 
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write, current_version
+
+log = logging.getLogger(__name__)
 
 RELEASE_URL = "https://api.github.com/repos/tharje/spooler-v2/releases/latest"
 CHECK_EVERY_S = 24 * 3600
@@ -85,7 +88,7 @@ def check_now() -> None:
     try:
         latest = fetch_latest()
     except Exception as e:
-        print(f"[Update] Could not check for a new version ({type(e).__name__})")
+        log.warning(f"[Update] Could not check for a new version ({type(e).__name__})")
         data["checked_at"] = time.time()
         _save(data)
         return

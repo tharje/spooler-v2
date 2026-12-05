@@ -17,10 +17,13 @@ Rules that make it safe:
 """
 
 import json
+import logging
 import threading
 import time
 
 import persistence
+
+log = logging.getLogger(__name__)
 
 STATUSES = ("pending", "sending", "sent", "failed", "discarded", "dismissed")
 UNSENT = ("pending", "sending", "failed")
@@ -245,21 +248,29 @@ def process_due(use_fn, find_spool_fn, on_sent=None, now: float | None = None) -
             # Bind via default arg: ruff B023 — the lambda runs synchronously in
             # _update, but binding _sid makes the capture independent of the loop.
             _update(claimed["id"], lambda x, _sid=spool_id: x.update(spool_id=_sid))
+        log.debug("[Ledger] sending %s: %.1f g -> spool %s (attempt %s)",
+                  claimed["id"], claimed.get("grams") or 0, spool_id,
+                  claimed.get("attempts"))
         res = use_fn(spool_id, claimed["grams"])
         kind = res.get("outcome")
         if kind == "ok":
+            log.debug("[Ledger] sent %s: %.1f g -> spool %s",
+                      claimed["id"], claimed.get("grams") or 0, spool_id)
             mark_sent(claimed["id"], now)
             if on_sent:
                 try:
                     on_sent(claimed, res.get("result") or {})
                 except Exception as err:
-                    print(f"[Ledger] after-send hook failed: {type(err).__name__}")
+                    log.warning(f"[Ledger] after-send hook failed: {type(err).__name__}")
         elif kind == "not_found":
             mark_failed(claimed["id"], res.get("message", "Spool not found"), min_wait_s=3600, now=now)
         elif kind == "uncertain":
+            log.debug("[Ledger] uncertain for %s: %s", claimed["id"], res.get("message"))
             mark_failed(claimed["id"], res.get("message", "Unknown whether Spoolman received this"),
                         retry=False, now=now)
         else:
+            log.debug("[Ledger] failed for %s (spool %s): %s",
+                      claimed["id"], spool_id, res.get("message"))
             mark_failed(claimed["id"], res.get("message", "Spoolman did not accept it"), now=now)
     return changed
 
@@ -295,7 +306,7 @@ async def sender_loop(enabled_fn, use_fn, find_spool_fn, on_sent=None, on_change
     set_wake(lambda: loop.call_soon_threadsafe(wake.set))
     recovered = await loop.run_in_executor(None, recover_interrupted)
     if recovered:
-        print(f"[Ledger] {recovered} deduction(s) were interrupted by a restart and now wait for a decision")
+        log.info(f"[Ledger] {recovered} deduction(s) were interrupted by a restart and now wait for a decision")
     last_cleanup = 0.0
     while True:
         try:
@@ -303,14 +314,14 @@ async def sender_loop(enabled_fn, use_fn, find_spool_fn, on_sent=None, on_change
                 last_cleanup = time.time()
                 removed = await loop.run_in_executor(None, cleanup)
                 if removed:
-                    print(f"[Ledger] Forgot {removed} old entr{'y' if removed == 1 else 'ies'}")
+                    log.debug(f"[Ledger] Forgot {removed} old entr{'y' if removed == 1 else 'ies'}")
             if enabled_fn():
                 changed = await loop.run_in_executor(
                     None, lambda: process_due(use_fn, find_spool_fn, on_sent))
                 if changed and on_change:
                     on_change(summary())
         except Exception as e:
-            print(f"[Ledger] sender error: {type(e).__name__}: {e}")
+            log.warning(f"[Ledger] sender error: {type(e).__name__}: {e}")
         try:
             await asyncio.wait_for(wake.wait(), tick_s)
         except TimeoutError:

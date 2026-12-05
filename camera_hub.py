@@ -18,9 +18,12 @@ times one is opened and cut off mid-stream, as low as it can:
 """
 
 import http.client
+import logging
 import threading
 import time
 import urllib.parse
+
+log = logging.getLogger(__name__)
 
 _SOI, _EOI = b"\xff\xd8", b"\xff\xd9"
 MAX_FRAME = 4 * 1024 * 1024
@@ -79,6 +82,7 @@ class _Hub:
         sub = Subscriber(self)
         with self._lock:
             self._subs.append(sub)
+            log.debug("[Camera hub] %s: subscriber added (%d)", self.url, len(self._subs))
             self._ensure_thread()
         return sub
 
@@ -86,6 +90,7 @@ class _Hub:
         with self._lock:
             if sub in self._subs:
                 self._subs.remove(sub)
+                log.debug("[Camera hub] %s: subscriber gone (%d)", self.url, len(self._subs))
 
     def _has_subs(self) -> bool:
         with self._lock:
@@ -149,13 +154,13 @@ class _Hub:
             if parsed.query:
                 path += "?" + parsed.query
             if not parsed.hostname:
-                print(f"[Camera] {self.url}: no host in the camera URL")
+                log.warning(f"[Camera] {self.url}: no host in the camera URL")
                 return False
             conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=READ_TIMEOUT)
             conn.request("GET", path)
             resp = conn.getresponse()
             if resp.status != 200:
-                print(f"[Camera] {parsed.hostname}: the printer's camera answered HTTP {resp.status}")
+                log.warning(f"[Camera] {parsed.hostname}: the printer's camera answered HTTP {resp.status}")
                 return False
             buf = b""
             while self._wanted():
@@ -180,11 +185,11 @@ class _Hub:
                     buf = buf[end + 2:]
         except ConnectionRefusedError:
             if not self._refused:      # said once, not on every retry
-                print(f"[Camera] {self.url}: the printer refuses camera connections "
+                log.warning(f"[Camera] {self.url}: the printer refuses camera connections "
                       "(its camera service has probably stopped; power cycling the printer brings it back)")
             self._refused = True
         except Exception as e:
-            print(f"[Camera] could not read the printer's camera ({type(e).__name__}: {e})")
+            log.warning(f"[Camera] could not read the printer's camera ({type(e).__name__}: {e})")
         finally:
             if conn is not None:
                 try:

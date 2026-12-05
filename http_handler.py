@@ -4,6 +4,7 @@ HTTP request handler: static files + /api/ routes.
 
 import asyncio
 import json
+import logging
 import ssl
 import socket
 import subprocess
@@ -46,6 +47,8 @@ import api_tokens
 import spaghetti
 import update_check
 import notifiers
+
+log = logging.getLogger(__name__)
 
 try:
     import bcrypt as _bcrypt
@@ -106,10 +109,10 @@ def ensure_ssl_cert() -> bool:
             check=True,
             capture_output=True,
         )
-        print(f"[SSL] Certificate generated (IP: {local_ip})")
+        log.info(f"[SSL] Certificate generated (IP: {local_ip})")
         return True
     except Exception as e:
-        print(f"[SSL] Could not generate certificate: {e}")
+        log.warning(f"[SSL] Could not generate certificate: {e}")
         return False
 
 
@@ -295,7 +298,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         self.send_header("Set-Cookie", self._session_cookie(token))
         self.end_headers()
         self.wfile.write(resp)
-        print(f"[Auth] Initial password set for user '{username}'")
+        log.info(f"[Auth] Initial password set for user '{username}'")
 
     def _handle_change_password(self):
         if not BCRYPT_AVAILABLE or not _bcrypt:
@@ -325,7 +328,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         # Anyone signed in with the old password elsewhere is signed out; this session stays.
         auth.sign_out_other_sessions(username, _parse_sid(self.headers.get("Cookie", "")))
         self._json({"ok": True})
-        print(f"[Auth] Password changed for user '{username}'")
+        log.info(f"[Auth] Password changed for user '{username}'")
 
     # ── Camera proxy ──────────────────────────────────────────────────────────
 
@@ -864,6 +867,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
     # ── Response helper ───────────────────────────────────────────────────────
 
     def _json(self, data, code: int = 200):
+        log.debug("[HTTP] %s %s -> %s", self.command, self.path.split("?")[0], code)
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -935,7 +939,7 @@ def _adopt_ws_socket(sock, client_address) -> None:
         try:
             await loop.connect_accepted_socket(_ws_connection_factory, sock)
         except Exception as e:
-            print(f"[WS] Combo adopt failed for {client_address}: {e}")
+            log.warning(f"[WS] Combo adopt failed for {client_address}: {e}")
             try:
                 sock.close()
             except Exception:
@@ -978,7 +982,7 @@ class ComboHTTPServer(ThreadingHTTPServer):
 
 def run_http(port: int) -> None:
     server = ComboHTTPServer(("0.0.0.0", port), SPHandler)
-    print(f"[HTTP] Serving on http://0.0.0.0:{port}")
+    log.info(f"[HTTP] Serving on http://0.0.0.0:{port}")
     server.serve_forever()
 
 
@@ -997,5 +1001,5 @@ def run_https(port: int) -> None:
     ctx.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
     server = HTTPSOnlyServer(("0.0.0.0", port), SPHandler)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    print(f"[HTTPS] Serving on https://0.0.0.0:{port}")
+    log.info(f"[HTTPS] Serving on https://0.0.0.0:{port}")
     server.serve_forever()

@@ -18,6 +18,7 @@ naps end early on a wake but never consume it.
 
 import asyncio
 import json
+import logging
 import os
 import socket
 import time
@@ -33,6 +34,8 @@ import features
 import state
 from notifiers import webhook_payload
 from snapshot import grab_jpeg
+
+log = logging.getLogger(__name__)
 
 NUMERIC_THROTTLE_S = 5.0    # numerics republish at most this often
 PUBLISH_TIMEOUT_S = 10.0    # every publish is bounded: a silently-dead socket (no
@@ -507,14 +510,14 @@ async def _camera_tick(client, wanted) -> None:
         gate = (bool(d.get("connected")), bool(d.get("camera_url")))
         if _camera_gate_logged.get(pid) != gate:
             _camera_gate_logged[pid] = gate
-            print(f"[Bridge camera] {pid}: feeder gate connected={gate[0]} "
+            log.info(f"[Bridge camera] {pid}: feeder gate connected={gate[0]} "
                   f"camera_url={gate[1]} state={d.get('state')}")
         if not gate[0] or not gate[1]:
             # The stream is over: the retained frame must not outlive it.
             if pid in _camera_frame_out:
                 await client.publish(_camera_topic(pid), b"", retain=True, timeout=PUBLISH_TIMEOUT_S)
                 _camera_frame_out.discard(pid)
-                print(f"[Bridge camera] {pid}: frame cleared (stream over)")
+                log.info(f"[Bridge camera] {pid}: frame cleared (stream over)")
             _camera_last_sent.pop(pid, None)
             _event_frame_last.pop(pid, None)
             _event_frame_pending.discard(pid)
@@ -543,7 +546,7 @@ async def _camera_tick(client, wanted) -> None:
             await client.publish(_camera_topic(pid), jpeg, retain=True, timeout=PUBLISH_TIMEOUT_S)
             _camera_frame_out.add(pid)
         else:
-            print(f"[Bridge camera] {pid}: grab returned nothing")
+            log.info(f"[Bridge camera] {pid}: grab returned nothing")
 
 
 def _printer_dict(pr):
@@ -643,7 +646,7 @@ async def sync_lifecycle() -> None:
     deadline = time.monotonic() + ACK_TIMEOUT_S
     while _ledger_outstanding():
         if time.monotonic() > deadline:
-            print("[Bridge] lifecycle: off-clear still in progress "
+            log.warning("[Bridge] lifecycle: off-clear still in progress "
                   "(broker slow or down?) — the owner keeps retrying in the background")
             return
         await asyncio.sleep(0.02)
@@ -662,7 +665,7 @@ async def _owner():
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            print(f"[Bridge] lifecycle error ({type(e).__name__}: {e}) — retrying")
+            log.warning(f"[Bridge] lifecycle error ({type(e).__name__}: {e}) — retrying")
         if _desired_params() is None and (_ledger_outstanding() or _off_clear_failed):
             # parked with retained payloads outstanding (the clear failed —
             # broker down?): keep finishing "off" instead of leaving stale
@@ -721,7 +724,7 @@ async def _hold(wanted) -> None:
                 _ledger_broker = wanted
                 delay = 1.0
                 n = sum(1 for p in state.printers.values())
-                print(f"[Bridge] Connected to {hostname}:{port} — {n} printer(s) bridged")
+                log.info(f"[Bridge] Connected to {hostname}:{port} — {n} printer(s) bridged")
                 if _desired_params() != wanted:
                     break
                 await _announce(client)
@@ -731,7 +734,7 @@ async def _hold(wanted) -> None:
         except (aiomqtt.MqttError, TimeoutError) as e:
             if _desired_params() != wanted:
                 break
-            print(f"[Bridge] Broker connection failed ({type(e).__name__}: {e}) — retrying in {delay:.0f} s")
+            log.warning(f"[Bridge] Broker connection failed ({type(e).__name__}: {e}) — retrying in {delay:.0f} s")
             await _sleep_or_wake(delay)
             delay = min(delay * 2, 30)
         finally:
@@ -830,6 +833,7 @@ async def _sync_discovery(pid: str, d: dict) -> bool:
     msgs = [(t, p) for t, p in _discovery_messages(pid, d) if t not in known]
     if not msgs:
         return False
+    log.debug("[Bridge] %s: %d discovery topic(s) newly due", pid, len(msgs))
     await _publish_discovery(pid, msgs)
     return True
 
@@ -847,7 +851,7 @@ async def on_tray_map_changed(payload: dict) -> None:
         await _sync_discovery(pid, d)
         await _publish_state(pid, bridge_state(d))
     except (aiomqtt.MqttError, TimeoutError) as e:
-        print(f"[Bridge] Tray-link update failed ({type(e).__name__}: {e}) — dropping it")
+        log.warning(f"[Bridge] Tray-link update failed ({type(e).__name__}: {e}) — dropping it")
 
 
 async def on_status(payload: dict) -> None:
@@ -865,7 +869,7 @@ async def on_status(payload: dict) -> None:
         try:
             await _publish_state(pid, fresh)
         except (aiomqtt.MqttError, TimeoutError) as e:
-            print(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
+            log.warning(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
         return
     changed = {k for k in fresh if fresh[k] != sent.json.get(k)}
     immediate = any(k in _IMMEDIATE for k in changed)
@@ -887,7 +891,7 @@ async def on_status(payload: dict) -> None:
     except (aiomqtt.MqttError, TimeoutError) as e:
         # a dead socket times out here instead of hanging forever; the owner's
         # own publish timeout cycles the connection, the next event retries
-        print(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
+        log.warning(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
 
 
 _frame_tasks: set = set()   # strong refs: a GC'd task is a silently dropped frame
@@ -920,18 +924,20 @@ async def _push_frame_now(pid: str, d: dict) -> None:
             await _client.publish(_camera_topic(pid), jpeg, retain=True,
                                   timeout=PUBLISH_TIMEOUT_S)
             _camera_frame_out.add(pid)
-            print(f"[Bridge camera] {pid}: published {len(jpeg)} B (state event)")
+            log.debug(f"[Bridge camera] {pid}: published {len(jpeg)} B (state event)")
         except (aiomqtt.MqttError, TimeoutError) as e:
             # runs as a bus task: a dead socket must not kill it — the owner's
             # own publish timeout cycles the connection, the next event retries
-            print(f"[Bridge camera] {pid}: state-event frame failed ({type(e).__name__}: {e})")
+            log.warning(f"[Bridge camera] {pid}: state-event frame failed ({type(e).__name__}: {e})")
     _camera_last_sent[pid] = time.monotonic()   # the cadence restarts from this frame
 
 
 async def _publish_state(pid: str, fresh: dict) -> None:
     assert _client is not None      # callers checked or hold a live connection
-    await _client.publish(_state_topic(pid), json.dumps(fresh), retain=True,
+    body = json.dumps(fresh)
+    await _client.publish(_state_topic(pid), body, retain=True,
                           timeout=PUBLISH_TIMEOUT_S)
+    log.debug("[Bridge] %s: state published (%d keys, %d B)", pid, len(fresh), len(body))
     sent = _published.setdefault(pid, _Sent())
     sent.json = fresh
     sent.ts = time.monotonic()
@@ -980,7 +986,7 @@ async def _clear_records():
     _off_clear_failed = False
     broker = _ledger_broker or _broker_params()
     if not broker or not broker[1]:
-        print("[Bridge] No broker known to clear discovery on — keeping the records")
+        log.warning("[Bridge] No broker known to clear discovery on — keeping the records")
         return
     try:
         scheme, hostname, port, user, password = broker[:5]   # _ledger_broker carries the flags too
@@ -1008,7 +1014,7 @@ async def _clear_records():
                 await client.publish(_state_topic(pid), b"", qos=1, retain=True, timeout=PUBLISH_TIMEOUT_S)
                 await client.publish(_camera_topic(pid), b"", qos=1, retain=True, timeout=PUBLISH_TIMEOUT_S)
     except aiomqtt.MqttError as e:
-        print(f"[Bridge] Broker unreachable, retained discovery not cleared yet "
+        log.warning(f"[Bridge] Broker unreachable, retained discovery not cleared yet "
               f"({type(e).__name__}: {e}) — retrying")
         _off_clear_failed = True
         return

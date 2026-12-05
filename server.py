@@ -68,6 +68,7 @@ import idle_guard
 import spoolman
 import telegram_commands
 import update_check
+import logs
 import uploads
 from backup import check_startup_backup, daily_backup_loop
 from http_handler import run_http, run_https, set_ws_adopter
@@ -97,6 +98,8 @@ HTTP_PORT     = int(os.getenv("HTTP_PORT",  "8080"))
 HTTPS_PORT    = int(os.getenv("HTTPS_PORT", "8443"))
 WS_PORT       = int(os.getenv("WS_PORT",   "8765"))
 WSS_PORT      = int(os.getenv("WSS_PORT",  "8766"))
+log = logging.getLogger(__name__)
+
 HTTPS_ENABLED = os.getenv("HTTPS_ENABLED", "true").lower() != "false"
 
 # Wire the auth file path now that DATA_DIR is resolved
@@ -104,6 +107,7 @@ auth.set_auth_file(DATA_DIR / "auth.json")
 
 # Create users.json on first run and migrate the legacy single login into it.
 import users
+
 users.ensure_initialised()
 
 
@@ -138,35 +142,36 @@ async def _service_daily() -> None:
 
 async def main() -> None:
     diagnostics.install_log_capture()
+    logs.setup()
     if ws_serve is None:
         print("\n[ERROR] Please install the 'websockets' package first.")
         print("  python3 -m venv venv && . venv/bin/activate && pip install websockets")
         sys.exit(1)
 
     if not AUTH_ENABLED:
-        print("[Auth] WARNING: AUTH_ENABLED=false – Spooler is open to everyone on the network!")
+        log.warning("[Auth] AUTH_ENABLED=false – Spooler is open to everyone on the network!")
     elif not BCRYPT_AVAILABLE:
-        print("[Auth] WARNING: 'bcrypt' package not installed – authentication will not work.")
+        log.warning("[Auth] 'bcrypt' package not installed – authentication will not work.")
         print("       Install it: pip install bcrypt")
     elif not users.any_users():
-        print("[Auth] No users configured – first-time setup required via the web UI")
+        log.info("[Auth] No users configured – first-time setup required via the web UI")
     else:
         n = len(users.list_users())
-        print(f"[Auth] Authentication enabled ({n} user{'s' if n != 1 else ''})")
+        log.info(f"[Auth] Authentication enabled ({n} user{'s' if n != 1 else ''})")
 
     init_vapid()
     check_startup_backup()
     migrate_history_ids()
     removed = cleanup_orphan_snapshots()
     if removed:
-        print(f"[Snapshots] Removed {removed} orphaned picture file(s)")
+        log.info(f"[Snapshots] Removed {removed} orphaned picture file(s)")
     uploads.remove_stale_uploads()
 
     # Load saved printers
     for entry in load_printers():
         ptype = entry.get("printer_type", "cc1")
         if ptype not in PRINTER_TYPES:
-            print(f"[Config] Skipping unknown printer type '{ptype}' for {entry.get('name')}")
+            log.warning(f"[Config] Skipping unknown printer type '{ptype}' for {entry.get('name')}")
             continue
         pc = make_printer(
             ptype,
@@ -179,7 +184,7 @@ async def main() -> None:
         state.printers[pc.id] = pc
         pc._task = asyncio.create_task(pc.start())
     if state.printers:
-        print(f"[Config] Loaded {len(state.printers)} saved printer(s)")
+        log.info(f"[Config] Loaded {len(state.printers)} saved printer(s)")
 
     state.tray_map = load_tray_map()
     # Keep the shared Spoolman inventory fresh in the background; the config,
@@ -262,9 +267,9 @@ async def main() -> None:
 
             set_ws_adopter(asyncio.get_running_loop(), _combo_connection_factory)
         except Exception as e:
-            print(f"[WS] Combo (same-port) WebSocket support failed to initialize: {e}")
+            log.warning(f"[WS] Combo (same-port) WebSocket support failed to initialize: {e}")
     else:
-        print("[WS] Combo (same-port) WebSocket support unavailable — needs a newer 'websockets' package.")
+        log.warning("[WS] Combo (same-port) WebSocket support unavailable — needs a newer 'websockets' package.")
 
     http_thread = threading.Thread(target=run_http, args=(HTTP_PORT,), daemon=True)
     http_thread.start()
@@ -279,14 +284,14 @@ async def main() -> None:
                 ssl_ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
                 ssl_ctx.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
             except Exception as e:
-                print(f"[WSS] SSL context error: {e}")
+                log.warning(f"[WSS] SSL context error: {e}")
 
         https_thread = threading.Thread(target=run_https, args=(HTTPS_PORT,), daemon=True)
         https_thread.start()
 
-    print(f"[WS]   Browser WebSocket on ws://0.0.0.0:{WS_PORT}")
+    log.info(f"[WS]   Browser WebSocket on ws://0.0.0.0:{WS_PORT}")
     if ssl_ctx:
-        print(f"[WSS]  Browser WebSocket on wss://0.0.0.0:{WSS_PORT}")
+        log.info(f"[WSS]  Browser WebSocket on wss://0.0.0.0:{WSS_PORT}")
 
     async with contextlib.AsyncExitStack() as stack:
         await stack.enter_async_context(
@@ -317,8 +322,8 @@ async def main() -> None:
             try:
                 p.save_accounting_now()
             except Exception as e:
-                print(f"[Shutdown] Could not save accounting for {p.name}: {e}")
-        print("Shutting down.")
+                log.warning(f"[Shutdown] Could not save accounting for {p.name}: {e}")
+        log.info("Shutting down.")
 
 
 if __name__ == "__main__":

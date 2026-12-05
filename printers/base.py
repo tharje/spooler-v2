@@ -7,6 +7,7 @@ Subclasses (CC1Connection, CC2Connection, …) must implement:
 """
 
 import asyncio
+import logging
 import time
 
 import gcode
@@ -26,6 +27,8 @@ import dataset
 import spaghetti
 from printaccount import PrintAccounting, clear_active, load_active, save_active
 from spoolman import get_spool_density, last_spool_info
+
+log = logging.getLogger(__name__)
 
 # Raw SDCP-style status codes. Shared by the pure transition classifier below
 # and (for PRINTING) by _check_notifications's "was it actively printing"
@@ -233,7 +236,7 @@ def classify_display_state(connected: bool, status_code, busy_between_prints: bo
         return state_str
     if status_code not in _logged_unknown_display_codes:
         _logged_unknown_display_codes.add(status_code)
-        print(f"[State] Unrecognised raw status code {status_code!r} — showing as 'unknown'. "
+        log.info(f"[State] Unrecognised raw status code {status_code!r} — showing as 'unknown'. "
               f"Please report this on GitHub (include the printer type) so it can be mapped.")
     return "unknown"
 
@@ -556,7 +559,7 @@ class PrinterConnection:
         seen = self._plog_seen.get(msg)
         now = time.monotonic()
         if seen is None or now - seen >= _PLOG_HEARTBEAT_S:
-            print(f"[Printer {self.name}] {msg}")
+            log.info(f"[Printer {self.name}] {msg}")
             self._plog_seen[msg] = now
 
     # ── Subclass contract ──────────────────────────────────────────────────────
@@ -596,7 +599,7 @@ class PrinterConnection:
             return
         total = self._decoded_printinfo().get("TotalExtrusion", 0) or 0
         if self._acct.observe(total):
-            print(f"[Printer {self.name}] Extrusion counter went back (to {float(total):.0f} mm); "
+            log.info(f"[Printer {self.name}] Extrusion counter went back (to {float(total):.0f} mm); "
                   f"adding the earlier {self._acct.carry_mm:.0f} mm to this print's total")
         self._save_accounting()
 
@@ -661,7 +664,7 @@ class PrinterConnection:
         try:
             save_active(self.id, a)
         except OSError as e:
-            print(f"[Printer {self.name}] Could not save print accounting: {e}")
+            log.warning(f"[Printer {self.name}] Could not save print accounting: {e}")
 
     async def _capture_start_spool(self, acct: PrintAccounting) -> None:
         """Remember which spool Spoolman has at this printer when the print starts,
@@ -693,7 +696,7 @@ class PrinterConnection:
         await self._record_deductions(saved, per, density, note="The print ended while Spooler was not running; "
                                                               "this is the amount seen before it stopped.")
         clear_active(self.id)
-        print(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
+        log.info(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
 
     async def _record_deductions(self, acct: PrintAccounting, per: dict, density: float,
                                  note: str | None = None) -> list:
@@ -731,7 +734,7 @@ class PrinterConnection:
         if any(r[3] == "pending" for r in rows):
             ledger.kick()
         for spool_id, grams, mm, st, _reason in rows:
-            print(f"[Ledger] {self.name}: {mm:.0f} mm / {grams} g -> "
+            log.info(f"[Ledger] {self.name}: {mm:.0f} mm / {grams} g -> "
                   f"{('spool ' + str(spool_id)) if spool_id is not None else 'unknown spool'} ({st})")
         return used
 
@@ -763,7 +766,7 @@ class PrinterConnection:
         try:
             await self.set_light(on)
         except Exception as e:
-            print(f"[Printer {self.name}] Auto light {'on' if on else 'off'} failed: {type(e).__name__}")
+            log.warning(f"[Printer {self.name}] Auto light {'on' if on else 'off'} failed: {type(e).__name__}")
 
     async def _finish_print_extras(self, entry_id: str | None) -> None:
         """After a print ends: the end picture first (the light must still be
@@ -814,14 +817,14 @@ class PrinterConnection:
                     await self.set_light(True)
                     await asyncio.sleep(settle_s)     # let the camera adjust to the light
                 except Exception as e:
-                    print(f"[Printer {self.name}] Could not turn the light on for the picture: {type(e).__name__}")
+                    log.warning(f"[Printer {self.name}] Could not turn the light on for the picture: {type(e).__name__}")
             return await self._camera_picture(force=we_turned_it_on, max_age_s=5)
         finally:
             if we_turned_it_on:
                 try:
                     await self.set_light(False)
                 except Exception as e:
-                    print(f"[Printer {self.name}] Could not turn the light back off after the picture: {type(e).__name__}")
+                    log.warning(f"[Printer {self.name}] Could not turn the light back off after the picture: {type(e).__name__}")
 
     async def _save_print_picture(self, entry_id: str) -> None:
         """Keep a picture of the finished print with its history entry. Runs
@@ -852,7 +855,7 @@ class PrinterConnection:
                 except Exception as e:
                     # the command may still have reached the printer (a timeout
                     # raises after the wire) — the finally's light-off must run
-                    print(f"[Printer {self.name}] Could not turn the light on for the picture: {type(e).__name__}")
+                    log.warning(f"[Printer {self.name}] Could not turn the light on for the picture: {type(e).__name__}")
             jpeg = await self._camera_picture(force=True)
             if not jpeg:
                 return
@@ -864,13 +867,13 @@ class PrinterConnection:
                 from persistence import delete_snapshots
                 delete_snapshots([entry_id])   # entry vanished meanwhile
         except Exception as e:
-            print(f"[Printer {self.name}] Print picture skipped: {type(e).__name__}")
+            log.warning(f"[Printer {self.name}] Print picture skipped: {type(e).__name__}")
         finally:
             if we_tried_the_light:
                 try:
                     await self.set_light(False)
                 except Exception as e:
-                    print(f"[Printer {self.name}] Could not turn the light back off after the picture: {type(e).__name__}")
+                    log.warning(f"[Printer {self.name}] Could not turn the light back off after the picture: {type(e).__name__}")
 
     def _announce_service_due(self) -> None:
         """After a print has been added to the history: tell about service reminders that came due."""
@@ -882,7 +885,7 @@ class PrinterConnection:
                               data={"task": t["name"], "since": t["since"],
                                     "unit": t["unit"], "interval": t["interval"]})
         except Exception as e:
-            print(f"[Printer {self.name}] Service reminder skipped: {type(e).__name__}")
+            log.warning(f"[Printer {self.name}] Service reminder skipped: {type(e).__name__}")
 
     def _notify_reason(self, reason: dict) -> None:
         """A new pause/error reason was just recorded: publish it, with the
@@ -1076,9 +1079,9 @@ class PrinterConnection:
         tested = firmware.is_tested(self.printer_type, version)
         verdict = "" if tested else " It has not been tested with this version of Spooler." if tested is False else ""
         if previous is None:
-            print(f"[Printer {self.name}] Firmware {version}.{verdict}")
+            log.info(f"[Printer {self.name}] Firmware {version}.{verdict}")
             return
-        print(f"[Printer {self.name}] Firmware changed: {previous} -> {version}.{verdict}")
+        log.info(f"[Printer {self.name}] Firmware changed: {previous} -> {version}.{verdict}")
         state.publish("firmware_changed", printer_id=self.id, printer=self.to_dict(),
                       data={"from": previous, "to": version, "tested": tested})
 
@@ -1242,7 +1245,7 @@ class PrinterConnection:
                                       or saved.filename == pi.get("Filename")):
                 self._acct = saved
                 self._print_start_time = saved.started_at
-                print(f"[Printer {self.name}] Resumed filament accounting for the running print "
+                log.info(f"[Printer {self.name}] Resumed filament accounting for the running print "
                       f"({saved.total_mm():.0f} mm so far)")
             else:
                 if saved is not None:
@@ -1318,7 +1321,7 @@ class PrinterConnection:
             # Heating and feeding by hand (loading filament, clearing a clog) looks like a
             # short "print" with some filament, but no file and no print time: not a print.
             if filament_mm > 0 and not filename and not print_time:
-                print(f"[Printer {self.name}] Ignored {filament_mm:.0f} mm of filament fed with no print running")
+                log.info(f"[Printer {self.name}] Ignored {filament_mm:.0f} mm of filament fed with no print running")
             elif filament_mm > 0 or filename:
                 loop = asyncio.get_running_loop()
                 density    = await loop.run_in_executor(None, get_spool_density, self.id)
@@ -1363,7 +1366,7 @@ class PrinterConnection:
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()
                 label = {"complete": "Completed", "error": "Error"}.get(end_state, "Cancelled")
-                print(f"[History] {label}: {filename} – {filament_mm:.0f}mm / {filament_g}g"
+                log.info(f"[History] {label}: {filename} – {filament_mm:.0f}mm / {filament_g}g"
                       f" (density {density} g/cm³)")
                 await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
                 extras_started = True

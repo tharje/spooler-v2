@@ -21,6 +21,7 @@ the strict patterns below (fixed folder, hex id, plain file name).
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -33,6 +34,8 @@ from pathlib import Path
 import config
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write, current_version
+
+log = logging.getLogger(__name__)
 
 BACKUP_DIR = DATA_DIR / "backups"
 
@@ -281,7 +284,7 @@ def restore_from_zip(zip_path: Path) -> dict:
         try:
             create_backup_zip(pre_restore, include_secrets=True)
         except Exception as e:
-            print(f"[Backup] Could not snapshot current state before restore: {e}")
+            log.warning(f"[Backup] Could not snapshot current state before restore: {e}")
 
         with zipfile.ZipFile(zip_path, "r") as zf:
             for entry in manifest["files"]:
@@ -340,7 +343,7 @@ def make_automatic_backup(prefix: str) -> Path | None:
             create_backup_zip(dest, include_secrets=True)
             return dest
     except Exception as e:
-        print(f"[Backup] Automatic backup failed: {e}")
+        log.warning(f"[Backup] Automatic backup failed: {e}")
         return None
 
 
@@ -381,7 +384,7 @@ def check_startup_backup() -> None:
     except FileNotFoundError:
         last = None
     if last is not None and last != current:
-        print(f"[Backup] Version changed ({last} -> {current}) — backing up before any migration runs.")
+        log.info(f"[Backup] Version changed ({last} -> {current}) — backing up before any migration runs.")
         if make_automatic_backup("pre-upgrade"):
             cleanup_old_backups(AUTO_BACKUP_KEEP)
     try:

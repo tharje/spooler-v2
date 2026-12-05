@@ -5,6 +5,7 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 """
 
 import http_common
+import logging
 from http_common import HandlerBase
 import asyncio
 import config
@@ -42,6 +43,8 @@ import push
 from push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_subscription, save_notif_settings, send_push_all
 from snapshot import grab_jpeg
 from spoolman import get_spoolman_db, get_spoolman_url, test_spoolman_connection
+
+log = logging.getLogger(__name__)
 
 _uploads_lock = threading.Lock()
 _uploads_active: set = set()  # printer ids with an upload in flight
@@ -261,7 +264,7 @@ class AdminMixin(HandlerBase):
                 created += 1
             except Exception:
                 skipped += 1
-        print(f"[Import] {brand}: {created} created, {skipped} skipped")
+        log.info(f"[Import] {brand}: {created} created, {skipped} skipped")
         self._json({"brand": brand, "created": created, "skipped": skipped, "total": len(entries)})
 
     @requires_feature("report_problem")
@@ -332,7 +335,7 @@ class AdminMixin(HandlerBase):
         except uploads.UploadError as e:
             self._json({"error": str(e)}, 400 if str(e).startswith(("Invalid", "Unsupported")) else 502)
         except Exception as e:
-            print(f"[Upload] {printer_id} failed: {e}")
+            log.warning(f"[Upload] {printer_id} failed: {e}")
             self._json({"error": f"Upload failed: {e}"}, 500)
         finally:
             if local_path is not None:
@@ -346,7 +349,7 @@ class AdminMixin(HandlerBase):
         try:
             warnings = job_queue.filament_warnings(jobs)
         except Exception as e:      # a check that can't be made is no reason to hide the queue
-            print(f"[Queue] filament check failed: {e}")
+            log.warning(f"[Queue] filament check failed: {e}")
             warnings = {}
         for job in jobs:
             if job["id"] in warnings:
@@ -403,7 +406,7 @@ class AdminMixin(HandlerBase):
         except (uploads.UploadError, job_queue.QueueError) as e:
             self._json({"error": str(e)}, 400)
         except Exception as e:
-            print(f"[Queue] upload failed: {e}")
+            log.warning(f"[Queue] upload failed: {e}")
             self._json({"error": f"Could not add to the queue: {e}"}, 500)
         finally:
             if local_path is not None:
@@ -526,7 +529,7 @@ class AdminMixin(HandlerBase):
         except job_queue.QueueError as e:
             self._json({"error": str(e)}, 400)
         except Exception as e:
-            print(f"[Queue] confirm failed for {printer_id}: {e}")
+            log.warning(f"[Queue] confirm failed for {printer_id}: {e}")
             self._json({"error": f"Could not start the print: {e}"}, 500)
 
     @requires_feature("backup")

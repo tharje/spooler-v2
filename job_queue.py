@@ -21,6 +21,7 @@ queue.json (the job list, in the same shape list_jobs() returns).
 
 import asyncio
 import json
+import logging
 import re
 import shutil
 import threading
@@ -35,6 +36,8 @@ from features import is_enabled
 from persistence import DATA_DIR, _atomic_write, update_history_entry
 from gcode import first_value, meta_for_file, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from printers.base import PrinterConnection
@@ -757,6 +760,7 @@ def assign_ready_jobs() -> None:
                 job["assigned_printer_id"] = printer.id
                 available.remove(printer)
                 changed = True
+                log.debug("[Queue] %s assigned to %s", job.get("filename"), printer.name)
                 if not available:
                     break
         if changed:
@@ -931,4 +935,4 @@ async def assign_loop() -> None:
             apply_due_priorities()
             assign_ready_jobs()
         except Exception as e:
-            print(f"[Queue] assign_ready_jobs failed: {type(e).__name__}: {e}")
+            log.warning(f"[Queue] assign_ready_jobs failed: {type(e).__name__}: {e}")
