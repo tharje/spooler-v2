@@ -25,7 +25,13 @@ HEAD_BYTES = 64 * 1024
 TAIL_BYTES = 512 * 1024
 THUMB_BYTES = 4 * 1024 * 1024      # slicers put their preview pictures at the top
 # Bumped when parse_gcode_meta learns new keys, so cached parses are redone.
-META_VERSION = 3
+META_VERSION = 4
+
+# A pause the slicer intends the user to act on: Orca/Elegoo's M600 (after a
+# ";PAUSE_PRINT" comment), a bare M600, Marlin's M0/M1, Klipper's M400 U1.
+# The comment-only form (e.g. "; machine_pause_gcode = M600") is not a pause.
+_LAYER_RE = re.compile(r";LAYER:(\d+)")
+_PAUSE_CMD_RE = re.compile(r"^(?:M600(?:\s|$)|M0(?:\s|$)|M1(?:\s|$)|M400\s+U1(?:\s|$))")
 
 # "; key = value" or "; key: value", key may contain letters/digits/underscore.
 _LINE_RE = re.compile(rb"^\s*;\s*([A-Za-z0-9_ ()\[\]]+?)\s*[=:]\s*(.+?)\s*$")
@@ -151,6 +157,32 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def scan_pauses(path: Path) -> list:
+    """The slicer's pauses in a file, as [{"line", "layer", "z"}], sorted.
+
+    Orca/Elegoo writes ``;PAUSE_PRINT`` before the ``M600`` it runs, so the two
+    count as one pause. ``M0``/``M1`` and Klipper's ``M400 U1`` are pauses too.
+    The layer comes from the ``;LAYER:`` comment above the pause (0-based, the
+    same numbering the printer reports). A full pass: the file is only local
+    when Spooler receives it."""
+    pauses = []
+    layer = None
+    z = None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for number, line in enumerate(f, 1):
+            s = line.strip()
+            m = _LAYER_RE.match(s) if s.startswith(";") else None
+            if m:
+                layer = int(m.group(1))
+            elif s.startswith(";Z:"):
+                z = s[3:].strip()
+            elif s.startswith(";") or not s:
+                continue
+            elif _PAUSE_CMD_RE.match(s):
+                pauses.append({"line": number, "layer": layer, "z": z})
+    return pauses
+
+
 def meta_for_file(path: Path, filename: str) -> dict:
     """Parse (or reuse a cached parse of) a g-code file's metadata, keyed by
     filename + its sha256 so a re-upload of the same content never re-parses."""
@@ -168,6 +200,10 @@ def meta_for_file(path: Path, filename: str) -> dict:
             f.seek(max(size - TAIL_BYTES, HEAD_BYTES))
         tail = f.read(TAIL_BYTES)
     meta = parse_gcode_meta(head, tail)
+    try:
+        meta["pauses"] = scan_pauses(path)
+    except OSError:
+        meta["pauses"] = []
     cache.pop(cache_key, None)                 # re-insert: newest last, for cached_meta()
     cache[cache_key] = {**meta, "_v": META_VERSION}
     _save_cache(cache)

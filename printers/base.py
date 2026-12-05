@@ -325,9 +325,10 @@ class PrinterConnection:
         # Filament bookkeeping for the print in progress (None between prints);
         # saved to disk so a Spooler restart mid-print neither loses nor repeats it.
         self._acct: PrintAccounting | None = None
-        # (filename, monotonic_at, grams) — one small metadata read per new
-        # filename / minute, never one per browser broadcast.
-        self._planned_memo: tuple | None = None
+        # (filename, monotonic_at, metadata) — one small cache read per new
+        # filename / minute, never one per browser broadcast; the planned
+        # grams and the slicer pauses both come out of it.
+        self._meta_memo: tuple | None = None
         # Previous time-left figure, for the large-revision log below.
         self._last_remaining: int | None = None
         self._acct_saved_at = 0.0
@@ -442,6 +443,7 @@ class PrinterConnection:
         pi = self._decoded_printinfo()
         filament_mm = pi.get("TotalExtrusion", 0) or 0
         filename = pi.get("Filename") or (self._acct.filename if self._acct is not None else "") or ""
+        pauses, pause_layers = self._pauses(filename)
         # Replace raw PrintInfo (may have hex-encoded SDCP keys) with decoded version
         # so the browser can read plain field names like Filename directly.
         status = {**self.status, "PrintInfo": pi} if "PrintInfo" in self.status else self.status
@@ -491,6 +493,11 @@ class PrinterConnection:
             # (None when Spooler never saw it, e.g. a slicer-direct print).
             "filename":           filename,
             "filament_planned_g": self._planned_grams(filename),
+            # The slicer's pauses for the file on the bed: {layer, z} each
+            # (0-based, like the printer's layer count), plus the file's own
+            # layer total as a fallback before the printer reports one.
+            "gcode_pauses":       pauses,
+            "gcode_layers":       pause_layers,
             # Canonical numeric state: protocol key differences end here.
             # Consumers (bridge now, future channels) read these keys and
             # own no per-protocol logic; the browser still reads the raw
@@ -621,6 +628,31 @@ class PrinterConnection:
 
     PLANNED_MEMO_TTL_S = 60.0
 
+    def _file_meta(self, filename: str) -> dict:
+        """The cached slicer metadata for `filename`, read once a minute."""
+        if not filename:
+            return {}
+        now = time.monotonic()
+        memo = self._meta_memo
+        if memo and memo[0] == filename and now - memo[1] < self.PLANNED_MEMO_TTL_S:
+            return memo[2]
+        meta = gcode.cached_meta(filename)
+        self._meta_memo = (filename, now, meta)
+        return meta
+
+    def _pauses(self, filename: str) -> tuple[list, int | None]:
+        """The slicer's pauses for `filename` and the file's layer count, or
+        ([], None) when Spooler never saw the file."""
+        meta = self._file_meta(filename)
+        pauses = [
+            {"layer": p["layer"], "z": p.get("z")}
+            for p in (meta.get("pauses") or [])
+            if isinstance(p, dict) and isinstance(p.get("layer"), int)
+        ]
+        layers = meta.get("layers")
+        layers = int(layers) if isinstance(layers, (int, float)) else None
+        return pauses, layers
+
     # A printer revising its time-left estimate by five minutes or more in one
     # update looks like a UI bug ("1 min left" then "22 min left"), so it is
     # logged where the jump happened instead of being guessed about later.
@@ -652,11 +684,7 @@ class PrinterConnection:
         every browser broadcast, the metadata read is a small JSON file."""
         if not filename:
             return None
-        now = time.monotonic()
-        memo = self._planned_memo
-        if memo and memo[0] == filename and now - memo[1] < self.PLANNED_MEMO_TTL_S:
-            return memo[2]
-        meta = gcode.cached_meta(filename)
+        meta = self._file_meta(filename)
         grams = meta.get("filament_used_g")
         if not grams:
             mm = meta.get("filament_used_mm")
@@ -664,9 +692,7 @@ class PrinterConnection:
                 mm = float(meta["filament_used_m"]) * 1000
             if mm:
                 grams = filament_mm_to_grams(float(mm), self.filament_density)
-        value = round(float(grams), 1) if grams and float(grams) > 0 else None
-        self._planned_memo = (filename, now, value)
-        return value
+        return round(float(grams), 1) if grams and float(grams) > 0 else None
 
     def _estimated_file_mm(self, filename: str, completed: bool) -> float:
         """The slicer's filament estimate for `filename` in mm (0 if Spooler never

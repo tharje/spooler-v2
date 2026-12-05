@@ -43,6 +43,21 @@ function renderPrinter(printer) {
   const usedG      = Number(filamentG).toFixed(1);
   // The slicer's total for the file on the bed; 0 when Spooler never saw it.
   const plannedG   = Number(printer.filament_planned_g) || 0;
+  // Pauses the slicer put in the file (a layer to drop an insert in), plus the
+  // file's own layer count as a fallback before the printer reports one.
+  const gcodePauses = Array.isArray(printer.gcode_pauses) ? printer.gcode_pauses : [];
+  const pauseTotal  = totalLayer || (Number(printer.gcode_layers) || 0);
+  const pauseTicks  = gcodePauses
+    .filter(p => Number.isInteger(p.layer) && p.layer > 0 && pauseTotal > 0 && p.layer < pauseTotal)
+    .map(p => `<div class="progress-pause" style="left:${(p.layer / pauseTotal * 100).toFixed(2)}%"
+                    title="Pause at layer ${p.layer + 1}"></div>`)
+    .join("");
+  const nextPause   = gcodePauses
+    .filter(p => Number.isInteger(p.layer) && p.layer > curLayer)
+    .sort((a, b) => a.layer - b.layer)[0];
+  const pauseEta    = nextPause && remaining > 0 && pauseTotal > curLayer
+    ? Math.round(remaining * (nextPause.layer - curLayer) / (pauseTotal - curLayer))
+    : null;
   const lightOn    = getLightOn(printer);
 
   const cameraUrl = printer.connected && printer.camera_url && featureEnabled("camera")
@@ -99,12 +114,16 @@ function renderPrinter(printer) {
       </div>
       <div class="progress-bar-bg">
         <div class="progress-bar-fill" style="width:${progress ?? 0}%"></div>
+        ${pauseTicks}
       </div>
       <div class="progress-info">
         <span>Elapsed: ${formatTime(elapsed)}</span>
         ${layerLabel ? `<span class="progress-layer">${escHtml(layerLabel)}</span>` : ""}
         <span>Remaining: ${formatTime(remaining)}</span>
       </div>
+      ${nextPause ? `<div class="progress-pause-note">Pause at layer ${nextPause.layer + 1}${
+        pauseEta != null ? ` · ~${formatTime(pauseEta)}` : ""}${
+        nextPause.z ? ` · z ${escHtml(nextPause.z)}` : ""}</div>` : ""}
       ${paused
         ? `<div class="finish-time">Paused — finish time updates when print resumes</div>`
         : (() => {
