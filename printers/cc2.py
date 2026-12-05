@@ -842,6 +842,7 @@ class CC2Connection(PrinterConnection):
 
         print_duration = ps.get("print_duration", 0) or 0
         remaining      = ps.get("remaining_time_sec", 0) or 0
+        self._note_remaining_estimate(remaining, ps.get("current_layer"))
         state_str      = ps.get("state", "")
         filename_from_ps = (ps.get("filename") or ps.get("task_name") or
                             ps.get("file_name") or ps.get("file", {}).get("filename", ""))

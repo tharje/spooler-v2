@@ -328,6 +328,8 @@ class PrinterConnection:
         # (filename, monotonic_at, grams) — one small metadata read per new
         # filename / minute, never one per browser broadcast.
         self._planned_memo: tuple | None = None
+        # Previous time-left figure, for the large-revision log below.
+        self._last_remaining: int | None = None
         self._acct_saved_at = 0.0
         self._acct_saved_mm = 0.0
         # Per-message outage-log rate limiting (see _plog).
@@ -618,6 +620,28 @@ class PrinterConnection:
         per-print state to leak."""
 
     PLANNED_MEMO_TTL_S = 60.0
+
+    # A printer revising its time-left estimate by five minutes or more in one
+    # update looks like a UI bug ("1 min left" then "22 min left"), so it is
+    # logged where the jump happened instead of being guessed about later.
+    REMAINING_JUMP_S = 300
+
+    def _note_remaining_estimate(self, remaining, layer=None) -> None:
+        """Log a large jump in the printer's own time-left figure (INFO: rare,
+        and the card shows that figure verbatim)."""
+        try:
+            remaining = int(remaining)
+        except (TypeError, ValueError):
+            return
+        prev = self._last_remaining
+        self._last_remaining = remaining
+        if prev is None or remaining <= 0 or prev <= 0:
+            return
+        if abs(remaining - prev) < self.REMAINING_JUMP_S:
+            return
+        where = f" at layer {layer}" if layer is not None else ""
+        log.info(f"[Printer {self.name}] time-left estimate jumped "
+                 f"{prev} s -> {remaining} s ({remaining - prev:+d} s){where}")
 
     def _planned_grams(self, filename: str) -> float | None:
         """The slicer's total filament for `filename` in grams, or None when
