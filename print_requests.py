@@ -30,6 +30,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 import job_queue
 import persistence
@@ -120,7 +121,7 @@ def clean_filename(name: str) -> str:
 
 
 def _fields(body: dict) -> dict:
-    out = {}
+    out: dict[str, Any] = {}
     if "title" in body:
         out["title"] = _text(body.get("title"), MAX_TITLE, "The title")
     if "link" in body:

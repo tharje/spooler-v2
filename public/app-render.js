@@ -126,30 +126,8 @@ function renderPrinter(printer) {
     ${printing ? datasetRowHtml(printer) : ""}
 
     <!-- Spool (hidden when Spooler knows the printer's slots — tray linking
-         handles assignment; no slots known keeps this row) -->
-    ${!_canvasTrays(printer).length && !_fallbackCanvasSlots(printer) ? (() => {
-      const s = spools.find(sp => printerByLocation(spoolAssignedTo(sp))?.id === printer.id);
-      const pct = s ? spoolPct(s) : 0;
-      const isEmpty = s && spoolRemaining(s) === 0;
-      const isLow   = s && !isEmpty && spoolTotal(s) > 0 && pct < 10;
-      const barColor = isEmpty ? "var(--red)" : isLow ? "var(--yellow)" : null;
-      return `<div class="card-spool${isEmpty ? " spool-empty" : isLow ? " spool-low" : ""}">
-        ${s ? `
-          <div class="spool-dot" style="background:${escAttr(spoolColorHex(s))}"></div>
-          <div class="spool-card-info">
-            <div class="spool-card-name">${escHtml(spoolName(s))}${isEmpty ? ' <span class="spool-tag empty">Empty</span>' : isLow ? ' <span class="spool-tag low">Low</span>' : ""}</div>
-            <div class="spool-bar-wrap">
-              <div class="spool-bar-fill" style="width:${pct}%${barColor ? ";background:" + barColor : ""}"></div>
-            </div>
-            <div class="spool-card-remaining">${spoolRemaining(s)}g / ${spoolTotal(s)}g</div>
-          </div>
-        ` : `<span class="spool-none">No spool assigned</span>`}
-        <button class="btn btn-sm btn-secondary spool-assign-btn"
-                onclick="openSpoolPicker('${escAttr(printer.id)}')">
-          ${s ? "Change" : "Assign"}
-        </button>
-      </div>`;
-    })() : ""}
+         handles assignment; no slots known keeps this one reel) -->
+    ${!_canvasTrays(printer).length && !_fallbackCanvasSlots(printer) ? _singleSpoolHtml(printer) : ""}
 
     <!-- Canvas / multi-material trays (CC2 with canvas unit) -->
     ${_fallbackCanvasHtml(printer)}
@@ -440,6 +418,53 @@ function openPrinterSettings(id) {
 }
 
 
+
+// A printer without a Canvas has one spool: the one Spoolman has at the
+// printer. Drawn as a Canvas slot is, the same reel and labels, so every
+// printer card shows its filament the same way.
+function _singleSpoolHtml(printer) {
+  const s = spools.find(sp => printerByLocation(spoolAssignedTo(sp))?.id === printer.id);
+  const pid = escAttr(printer.id);
+  if (!s) {
+    return `<div class="card-canvas">
+      <div class="canvas-header">Spool</div>
+      <div class="canvas-trays">
+        <div class="canvas-tray canvas-tray-single canvas-tray-unlinked" title="Assign a spool"
+             onclick="openSpoolPicker('${pid}')">
+          ${spoolGauge("var(--border)", undefined)}
+          <div class="canvas-tray-single-info">
+            <div class="canvas-tray-spool canvas-tray-spool-empty">No spool assigned</div>
+            <div class="canvas-tray-label">Click to assign one</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+  const pct = spoolPct(s);
+  const remaining = spoolRemaining(s);
+  const total = spoolTotal(s);
+  const isEmpty = remaining === 0;
+  const isLow = !isEmpty && total > 0 && pct < 10;
+  const tag = isEmpty ? ' <span class="spool-tag empty">Empty</span>'
+            : isLow ? ' <span class="spool-tag low">Low</span>' : "";
+  const material = s.filament?.material || "?";
+  return `<div class="card-canvas">
+    <div class="canvas-header">Spool <span class="canvas-tray-count">${Math.round(pct)}% left</span></div>
+    <div class="canvas-trays">
+      <div class="canvas-tray canvas-tray-single${isEmpty ? " spool-empty" : isLow ? " spool-low" : ""}"
+           title="${escAttr(spoolName(s))} · click to change spool"
+           onclick="openSpoolPicker('${pid}')">
+        ${spoolGauge(spoolColorHex(s), pct)}
+        <div class="canvas-tray-single-info">
+          <div class="canvas-tray-spool">
+            <span class="canvas-tray-spool-name"><span class="canvas-tray-spool-dot" style="background:${escAttr(spoolColorHex(s))}"></span>${escHtml(spoolName(s))}${tag}</span>
+          </div>
+          <div class="canvas-tray-label">${escHtml(material)} · ${Math.round(remaining)} g / ${Math.round(total)} g</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
 
 // Every tray across the printer's Canvas units. Empty for a single-material
 // printer, and also while a Canvas has not reported its trays yet.

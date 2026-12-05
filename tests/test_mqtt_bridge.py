@@ -198,7 +198,14 @@ PROJECTION_KEYS = {"state", "connected", "printing", "nozzle_temp", "nozzle_targ
                    "bed_temp", "bed_target", "chamber_temp", "chamber_target",
                    "fan_part", "fan_aux", "fan_chamber",
                    "progress", "layer", "total_layer", "time_remaining", "time_elapsed",
-                   "eta", "filament_mm", "filament_g", "speed_factor", "firmware_version"}
+                   "eta", "filament_mm", "filament_g", "speed_factor", "firmware_version",
+                   "filename", "filament_planned_g",
+                   # CC printers always carry the stable spool-slot key set
+                   # (null until a tray is linked).
+                   *{f"spool_tray{tid}_{k}" for tid in range(4) for k in (
+                       "name", "vendor", "material", "color", "spool_id",
+                       "remaining_g", "remaining_pct", "total_g", "archived",
+                       "link_status", "stale")}}
 
 
 # ── discovery on connect ─────────────────────────────────────────────────────
@@ -221,6 +228,7 @@ def _register_printer(monkeypatch, **status):
     import state
     from printers.base import PrinterConnection
     pr = PrinterConnection("p1", "192.0.2.5", "Workshop")
+    pr.tray_slots = 4          # the base class has none; test printers model a CC
     pr.attrs = {"FirmwareVersion": "1.2.3"}
     pr.status = {"PrintInfo": {"CurrentLayer": 12, "TotalLayer": 100, "RemainTime": 300}, **status}
     monkeypatch.setattr(state, "printers", {"p1": pr})
@@ -694,8 +702,242 @@ async def test_canvas_arriving_later_still_gets_discovered(broker, monkeypatch):
     assert last["canvas_active_tray"] == 3         # tray_id 2 = "Tray 3" (1-based, like the screen)
 
 
-# ── lifecycle: the bridge must start through the REAL startup path ──────────
-# Not via tests driving the bridge directly (which is why a missing production
+# ── tray→Spoolman inventory: spool_trayN_* --------------------------------
+
+TRAY_SPOOLS = [{
+    "tray_id": 0, "spool_id": 7, "name": "Elegoo PETG Pro", "vendor": "Elegoo",
+    "material": "PETG", "color_hex": "#FF0000", "remaining_g": 250.0,
+    "total_g": 1000.0, "remaining_pct": 25, "archived": False,
+    "link_status": "ok", "stale": False,
+}]
+
+
+def test_bridge_state_projects_the_tray_spool_inventory():
+    pr = PrinterConnection("p1", "192.0.2.5", "Workshop")
+    pr.connected = True
+    d = pr.to_dict()
+    d["tray_slots"] = 4
+    d["tray_spools"] = TRAY_SPOOLS
+
+    out = mqtt_bridge.bridge_state(d)
+
+    assert out["spool_tray0_name"] == "Elegoo PETG Pro"
+    assert out["spool_tray0_vendor"] == "Elegoo"
+    assert out["spool_tray0_material"] == "PETG"
+    assert out["spool_tray0_color"] == "#FF0000"
+    assert out["spool_tray0_spool_id"] == 7
+    assert out["spool_tray0_remaining_g"] == 250.0
+    assert out["spool_tray0_remaining_pct"] == 25
+    assert out["spool_tray0_total_g"] == 1000.0
+    assert out["spool_tray0_archived"] is False
+    assert out["spool_tray0_link_status"] == "ok"
+    assert out["spool_tray0_stale"] is False
+
+
+def test_bridge_state_publishes_null_spool_keys_for_unlinked_cc_trays():
+    """The entity set is stable: every Canvas slot has well-defined keys even
+    when nothing is linked, so a retained config never reads a missing key."""
+    out = mqtt_bridge.bridge_state({"tray_slots": 4})
+    for tid in range(4):
+        assert out[f"spool_tray{tid}_name"] is None
+        assert out[f"spool_tray{tid}_remaining_g"] is None
+        assert out[f"spool_tray{tid}_link_status"] == "unlinked"
+
+
+def test_bridge_state_has_no_spool_keys_for_a_printer_without_canvas_slots():
+    out = mqtt_bridge.bridge_state({"tray_slots": 0})
+    assert not [k for k in out if k.startswith("spool_tray")]
+
+
+# ── planned filament: the slicer's total for the file on the bed ────────────
+
+def test_bridge_state_projects_planned_filament_and_filename():
+    out = mqtt_bridge.bridge_state({
+        "printer_type": "cc2", "filename": "benchy.gcode", "filament_planned_g": 53.2})
+    assert out["filename"] == "benchy.gcode"
+    assert out["filament_planned_g"] == 53.2
+
+
+def test_bridge_state_planned_filament_is_null_without_metadata():
+    out = mqtt_bridge.bridge_state({"printer_type": "cc2"})
+    assert out["filename"] == ""
+    assert out["filament_planned_g"] is None
+
+
+async def test_planned_filament_sensor_is_announced(broker, monkeypatch):
+    _register_printer(monkeypatch)
+    await mqtt_bridge.sync_lifecycle()
+
+    cfg = await broker.wait_for_publish("homeassistant/sensor/p1/filament_planned_g/config")
+    payload = json.loads(cfg.payload)
+    assert payload["name"] == "Filament planned"
+    assert payload["unit_of_measurement"] == "g"
+    assert payload["device_class"] == "weight"
+    assert payload["state_class"] == "measurement"
+    # HA 0.85 deprecated the json_attributes list and current discovery drops
+    # unknown keys, so only the template form selects attributes.
+    assert "json_attributes" not in payload
+    assert "value_json.filename" in payload["json_attributes_template"]
+    assert "| tojson" in payload["json_attributes_template"]
+    assert "value_json.filament_planned_g" in payload["value_template"]
+
+    state_msg = await broker.wait_for_publish("spooler/p1/state")
+    assert "filament_planned_g" in json.loads(state_msg.payload)
+
+
+def test_superset_sweeps_the_planned_filament_topic():
+    assert ("homeassistant/sensor/p1/filament_planned_g/config"
+            in set(mqtt_bridge._superset_discovery_topics("p1")))
+
+
+def test_nullable_templates_render_the_none_sentinel():
+    """A numeric MQTT sensor rejects the string 'unknown' (device_class or
+    state_class make it strict) and stays unavailable, logging an error per
+    message. HA only maps null to `unknown` when the template renders the
+    literal None payload, so 'unknown' must never appear in one."""
+    template = mqtt_bridge._template("progress", True)
+    assert template == "{{ value_json.progress if value_json.progress is not none else none }}"
+    for key in ("eta", "firmware_version", "filament_planned_g"):
+        assert "unknown" not in mqtt_bridge._template(key, True), key
+
+
+def test_discovery_never_uses_the_removed_json_attributes_key():
+    """HA deprecated the json_attributes list in 0.85 and current discovery
+    drops keys it doesn't know (REMOVE_EXTRA), which silently exposes the whole
+    state payload as attributes. Anything selecting attributes has to use
+    json_attributes_template."""
+    pr = PrinterConnection("p1", "192.0.2.5", "Workshop")
+    pr.tray_slots = 4
+    pr.status = {"canvas_info": CANVAS_INFO}
+    d = pr.to_dict()
+    d["tray_spools"] = TRAY_SPOOLS
+    seen = 0
+    for topic, raw in mqtt_bridge._discovery_messages("p1", d):
+        payload = json.loads(raw)
+        seen += 1
+        assert "json_attributes" not in payload, topic
+        if "json_attributes_topic" in payload:
+            assert "json_attributes_template" in payload, topic
+    assert seen > 20
+
+
+async def test_spool_tray_entities_are_announced_when_a_tray_is_linked(broker, monkeypatch):
+    _register_printer(monkeypatch)
+    monkeypatch.setattr(state, "tray_spools", {"p1": TRAY_SPOOLS})
+    await mqtt_bridge.sync_lifecycle()
+
+    cfg = await broker.wait_for_publish("homeassistant/sensor/p1/spool_tray0_name/config")
+    payload = json.loads(cfg.payload)
+    assert payload["name"] == "Tray 1 spool"
+    assert payload["unique_id"] == "spooler-p1-spool_tray0_name"
+    assert "value_json.spool_tray0_name" in payload["value_template"]
+    assert payload["json_attributes_topic"] == "spooler/p1/state"
+    assert "json_attributes" not in payload
+    attrs = payload["json_attributes_template"]
+    assert "| tojson" in attrs
+    for name in ("vendor", "material", "color", "spool_id", "archived",
+                 "total_g", "link_status", "stale"):
+        assert f"'{name}': value_json.spool_tray0_{name}" in attrs, name
+
+    weight = json.loads((await broker.wait_for_publish(
+        "homeassistant/sensor/p1/spool_tray0_remaining_g/config")).payload)
+    assert weight["device_class"] == "weight"
+    assert weight["unit_of_measurement"] == "g"
+    # measurement, not total_increasing: a spool swap raises the value
+    assert weight["state_class"] == "measurement"
+
+    pct = json.loads((await broker.wait_for_publish(
+        "homeassistant/sensor/p1/spool_tray0_remaining_pct/config")).payload)
+    assert pct["unit_of_measurement"] == "%"
+    assert pct["state_class"] == "measurement"
+    # "level", not "remaining %": HA slugifies the % away, which would collide
+    # with the grams entity and give this one an _2 entity id.
+    assert pct["name"] == "Tray 1 spool level"
+
+    # the stable set: all four slots, not just the linked one
+    topics = {p.topic for p in broker.topics("homeassistant")}
+    assert "homeassistant/sensor/p1/spool_tray3_name/config" in topics
+
+
+async def test_no_spool_entities_without_canvas_or_links(broker, monkeypatch):
+    _register_printer(monkeypatch)
+    await mqtt_bridge.sync_lifecycle()
+    await broker.wait_for_publish("spooler/p1/state")
+    assert not [p for p in broker.topics("homeassistant") if "spool_tray" in p.topic]
+
+
+async def test_spool_entities_arrive_with_a_late_link(broker, monkeypatch):
+    pr = _register_printer(monkeypatch)
+    await mqtt_bridge.sync_lifecycle()
+    await broker.wait_for_publish("spooler/p1/state")
+
+    monkeypatch.setattr(state, "tray_spools", {"p1": TRAY_SPOOLS})
+    state.publish("status_update", printer_id="p1", printer=pr.to_dict())
+
+    await broker.wait_for_publish("homeassistant/sensor/p1/spool_tray0_name/config")
+
+
+async def test_spool_entities_stay_announced_after_unlink(broker, monkeypatch):
+    """Unlinking a tray must not remove or blank the announced entities: they
+    stay retained and read "unknown" from the state topic, so user automations
+    survive an unlink/relink."""
+    _register_printer(monkeypatch)
+    monkeypatch.setattr(state, "tray_spools", {"p1": TRAY_SPOOLS})
+    await mqtt_bridge.sync_lifecycle()
+    await broker.wait_for_publish("homeassistant/sensor/p1/spool_tray0_name/config")
+    before = len(broker.topics("homeassistant"))
+
+    monkeypatch.setattr(state, "tray_spools", {"p1": []})
+    await mqtt_bridge.on_tray_map_changed({"printer_id": "p1"})
+
+    # nothing re-announced, nothing cleared on the discovery topics
+    assert len(broker.topics("homeassistant")) == before
+
+    async def _state_unlinked():
+        while json.loads(broker.payloads("spooler/p1/state")[-1]).get("spool_tray0_name") is not None:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(_state_unlinked(), 2.0)
+    last = json.loads(broker.payloads("spooler/p1/state")[-1])
+    assert last["spool_tray0_name"] is None
+    assert last["spool_tray0_link_status"] == "unlinked"
+
+
+def test_superset_sweeps_the_spool_tray_topics():
+    topics = set(mqtt_bridge._superset_discovery_topics("p1"))
+    for tid in range(8):
+        for suffix in ("name", "remaining_g", "remaining_pct"):
+            assert (f"homeassistant/sensor/p1/spool_tray{tid}_{suffix}/config"
+                    in topics), (tid, suffix)
+
+
+async def test_a_tray_link_change_republishes_state_and_discovery_through_the_bus(broker, monkeypatch):
+    """Editing the tray table while the printer is offline produces no
+    status_update to piggyback on: the bus event is the path."""
+    _register_printer(monkeypatch)
+    await mqtt_bridge.sync_lifecycle()
+    await broker.wait_for_publish("spooler/p1/state")
+    assert not [p for p in broker.topics("homeassistant") if "spool_tray" in p.topic]
+
+    # the bus path: ws_handler edits state.tray_map, then publishes the event;
+    # the wired spoolman subscriber rebuilds the join from the snapshot.
+    import spoolman
+    monkeypatch.setattr(state, "tray_map", {"p1": {"0": 7}})
+    monkeypatch.setattr(spoolman, "_spool_snapshot", {
+        7: {"name": "Elegoo PETG Pro", "vendor": "Elegoo", "material": "PETG",
+            "color_hex": "FF0000", "remaining_g": 250.0, "total_g": 1000.0,
+            "location": None, "archived": False}})
+    monkeypatch.setattr(spoolman, "_spool_snapshot_at", 1.0)
+    await state.publish_now("tray_map_changed", printer_id="p1")
+
+    await broker.wait_for_publish("homeassistant/sensor/p1/spool_tray0_name/config")
+
+    async def _state_has_spool():
+        while "spool_tray0_name" not in json.loads(broker.payloads("spooler/p1/state")[-1]):
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(_state_has_spool(), 2.0)
+
+
+# ── lifecycle: the bridge must start through the REAL startup path ──────────# Not via tests driving the bridge directly (which is why a missing production
 # wiring passed 25 tests): channels.wire() is what production runs.
 
 async def test_the_bridge_starts_through_the_real_startup_path(broker, monkeypatch):
@@ -765,7 +1007,7 @@ async def test_the_off_clear_empties_are_broker_confirmed(broker, monkeypatch):
 
     config_set("mqtt.home_assistant", False)
     # The sweep's LAST topic: when its empty has arrived, the sweep is done.
-    await _wait_for_payload(broker, "homeassistant/sensor/p1/canvas_tray7_color/config", b"")
+    await _wait_for_payload(broker, "homeassistant/sensor/p1/spool_tray7_remaining_pct/config", b"")
 
     cleared = [p for p in broker.publishes if p.topic.startswith("homeassistant/") and p.payload == b""]
     assert cleared, "the off-clear published no empties"
@@ -994,7 +1236,7 @@ async def test_flipping_the_discovery_toggle_is_a_real_transition(broker, monkey
     await mqtt_bridge.sync_lifecycle()
     # The sweep's LAST topic gates readiness: an early topic's empty (the
     # old nozzle_temp probe) races the canvas empties, which publish last.
-    await _wait_for_payload(broker, "homeassistant/sensor/p1/canvas_tray7_color/config", b"")
+    await _wait_for_payload(broker, "homeassistant/sensor/p1/spool_tray7_remaining_pct/config", b"")
     ha = {p.topic for p in broker.publishes if p.topic.startswith("homeassistant/")}
     for topic in ha:
         assert broker.payloads(topic)[-1] == b"", f"{topic} was not cleared"

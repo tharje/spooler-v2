@@ -68,6 +68,85 @@ def test_canonical_fan_keys_of_an_offline_printer_read_zero():
     assert (d["fan_part"], d["fan_aux"], d["fan_chamber"]) == (0, 0, 0)
 
 
+def test_canonical_tray_spools_reads_the_shared_inventory(monkeypatch):
+    """The tray→Spoolman join is computed once into the runtime hub; to_dict()
+    only reads it (no Spoolman access, no I/O in the printer layer)."""
+    import state
+    rows = [{"tray_id": 0, "spool_id": 7, "name": "Elegoo PETG Pro",
+             "link_status": "ok", "stale": False}]
+    monkeypatch.setattr(state, "tray_spools", {"p1": rows})
+    assert _p({}).to_dict()["tray_spools"] == rows
+
+
+def test_canonical_tray_spools_is_empty_without_links(monkeypatch):
+    import state
+    monkeypatch.setattr(state, "tray_spools", {})
+    assert _p({}).to_dict()["tray_spools"] == []
+
+
+def test_canonical_tray_slots_report_the_hardware_count():
+    """Consumers gate tray entities on this, so they need no brand check."""
+    from printers.cc1 import CC1Connection
+    from printers.cc2 import CC2Connection
+    assert _p({}).to_dict()["tray_slots"] == 0
+    assert CC1Connection.tray_slots == 4
+    assert CC2Connection.tray_slots == 4
+
+
+# ── planned filament: the slicer's total for the file on the bed ────────────
+
+def test_canonical_filename_comes_from_the_print_info():
+    d = _p({"PrintInfo": {"Filename": "benchy.gcode"}}).to_dict()
+    assert d["filename"] == "benchy.gcode"
+
+
+def test_canonical_filename_is_empty_without_a_file():
+    assert _p({}).to_dict()["filename"] == ""
+
+
+def test_canonical_planned_grams_come_from_the_slicer_total(monkeypatch):
+    import gcode
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"filament_used_g": 53.2})
+    assert _p({"PrintInfo": {"Filename": "benchy.gcode"}}).to_dict()["filament_planned_g"] == 53.2
+
+
+def test_canonical_planned_grams_convert_millimetres_via_density(monkeypatch):
+    """Cura-style files carry millimetres only; the printer's density (kept
+    from Spoolman) converts them so planned grams still exist."""
+    import gcode
+    from persistence import filament_mm_to_grams
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"filament_used_mm": 4000})
+    p = _p({"PrintInfo": {"Filename": "cura.gcode"}})
+    p.filament_density = 1.24
+    assert p.to_dict()["filament_planned_g"] == filament_mm_to_grams(4000, 1.24)
+
+
+def test_canonical_planned_grams_convert_metres(monkeypatch):
+    import gcode
+    from persistence import filament_mm_to_grams
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"filament_used_m": 4.0})
+    p = _p({"PrintInfo": {"Filename": "cura-m.gcode"}})
+    p.filament_density = 1.24
+    assert p.to_dict()["filament_planned_g"] == filament_mm_to_grams(4000, 1.24)
+
+
+def test_canonical_planned_grams_are_none_without_metadata(monkeypatch):
+    import gcode
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {})
+    assert _p({"PrintInfo": {"Filename": "slicer-direct.gcode"}}).to_dict()["filament_planned_g"] is None
+    assert _p({}).to_dict()["filament_planned_g"] is None
+
+
+def test_canonical_planned_grams_lookup_is_memoized(monkeypatch):
+    import gcode
+    calls = []
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: calls.append(name) or {"filament_used_g": 10})
+    p = _p({"PrintInfo": {"Filename": "benchy.gcode"}})
+    assert p.to_dict()["filament_planned_g"] == 10
+    assert p.to_dict()["filament_planned_g"] == 10
+    assert calls == ["benchy.gcode"]          # one small JSON read, not one per broadcast
+
+
 def test_speed_factor_reads_the_cc1_print_speed_pct():
     # Review reproduction: a CC1 printing at 160 % must not report 100 —
     # SpeedFactor belongs to CC2/Moonraker/PrusaLink, PrintSpeedPct to CC1.

@@ -102,6 +102,25 @@ async def test_link_tray_needs_to_see_the_printer(setup):
     assert state.tray_map == {}
 
 
+async def test_link_tray_rebuilds_the_inventory_and_announces_it(setup, monkeypatch):
+    """The wired spoolman subscriber rebuilds the join, then the bridge
+    republishes: publish_now() runs them in subscription order."""
+    import spoolman
+    p, _calls = setup
+    monkeypatch.setattr(p, "_update_filament_density", lambda: None)
+    monkeypatch.setattr(ws_handler, "spoolman_set_location", lambda *a: None)
+    rebuilt = []
+    monkeypatch.setattr(spoolman, "rebuild_tray_spools", lambda: rebuilt.append(True))
+    seen = []
+    state.subscribe("tray_map_changed", lambda payload: seen.append(payload))
+
+    await _do("boss", action="link_tray", tray_id=0, spool_id=3)
+
+    assert state.tray_map == {"a": {"0": 3}}
+    assert rebuilt == [True]
+    assert seen and seen[0]["printer_id"] == "a"
+
+
 async def test_unknown_actions_need_printer_control():
     assert ws_handler.ACTION_PERMISSIONS.get("some_future_action") is None
     assert ws_handler.DEFAULT_ACTION_PERMISSION == "printer.control"

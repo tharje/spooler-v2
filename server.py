@@ -49,7 +49,7 @@ try:
     from websockets.frames import CloseCode as _WSCloseCode
 except ImportError:
     try:
-        from websockets.server import serve as ws_serve
+        from websockets.server import serve as ws_serve  # type: ignore[attr-defined,no-redef]
     except ImportError:
         ws_serve = None  # type: ignore
     _WSServer = None  # type: ignore
@@ -65,6 +65,7 @@ import dataset
 import job_queue
 import print_requests
 import idle_guard
+import spoolman
 import telegram_commands
 import update_check
 import uploads
@@ -181,6 +182,9 @@ async def main() -> None:
         print(f"[Config] Loaded {len(state.printers)} saved printer(s)")
 
     state.tray_map = load_tray_map()
+    # Keep the shared Spoolman inventory fresh in the background; the config,
+    # the external API and the MQTT/HA projection all read the same snapshot.
+    spoolman.start_refresher()
 
     # Event bus: record the main loop (publish from threads) and
     # subscribe the channels. Before any printer task starts, so the very
@@ -247,7 +251,7 @@ async def main() -> None:
             class _AlwaysServing:
                 def is_serving(self) -> bool:
                     return True
-            combo_ws_server.server = _AlwaysServing()
+            combo_ws_server.server = _AlwaysServing()  # type: ignore[assignment]
 
             def _combo_connection_factory():
                 protocol = _WSServerProtocol(max_size=2**20)

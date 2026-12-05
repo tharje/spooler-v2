@@ -389,6 +389,10 @@ async def handle_browser_message(ws, raw: str) -> None:
             links[key] = spool_id
         await loop.run_in_executor(None, save_tray_map, state.tray_map)
         await state.broadcast_to_browsers({"type": "tray_map", "tray_map": state.tray_map})
+        # Tell the wired channels; spoolman rebuilds the join first, then the
+        # bridge republishes (works while the printer is offline). publish_now
+        # awaits them in subscription order, so the bridge sees the new join.
+        await state.publish_now("tray_map_changed", printer_id=pid)
         p = state.printers.get(pid)
         if p:
             loop.run_in_executor(None, p._update_filament_density)

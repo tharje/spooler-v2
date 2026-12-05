@@ -64,9 +64,9 @@ class _Hub:
         self._registry = registry
         self._subs: list[Subscriber] = []
         self._lock = threading.Lock()
-        self._thread = None
+        self._thread: threading.Thread | None = None
         self._linger_until = 0.0
-        self._latest = None          # (monotonic time, jpeg)
+        self._latest: tuple[float, bytes] | None = None   # (monotonic time, jpeg)
         self._refused = False
 
     def _ensure_thread(self) -> None:
@@ -148,6 +148,9 @@ class _Hub:
             path = parsed.path or "/"
             if parsed.query:
                 path += "?" + parsed.query
+            if not parsed.hostname:
+                print(f"[Camera] {self.url}: no host in the camera URL")
+                return False
             conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=READ_TIMEOUT)
             conn.request("GET", path)
             resp = conn.getresponse()

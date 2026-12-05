@@ -885,7 +885,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
 # before the request line is visible, so PWA installs over the self-signed
 # cert on HTTPS_PORT keep using the separate WSS_PORT.
 
-_ws_loop = None
+_ws_loop: asyncio.AbstractEventLoop | None = None
 _ws_connection_factory = None
 
 
@@ -923,21 +923,32 @@ def _looks_like_ws_upgrade(sock, timeout: float = 1.0) -> bool:
 
 
 def _adopt_ws_socket(sock, client_address) -> None:
+    loop = _ws_loop
+    if loop is None:              # never adopted without a loop; be honest
+        try:
+            sock.close()
+        except Exception:
+            pass
+        return
+
     async def _do():
         try:
-            await _ws_loop.connect_accepted_socket(_ws_connection_factory, sock)
+            await loop.connect_accepted_socket(_ws_connection_factory, sock)
         except Exception as e:
             print(f"[WS] Combo adopt failed for {client_address}: {e}")
             try:
                 sock.close()
             except Exception:
                 pass
-    asyncio.run_coroutine_threadsafe(_do(), _ws_loop)
+    asyncio.run_coroutine_threadsafe(_do(), loop)
 
 
 class ComboHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer that also accepts WebSocket upgrades on the same
     port (see module note above)."""
+
+    # Set on the HTTPS server instance; read via getattr in _check_auth.
+    _is_https: bool = False
 
     def process_request(self, request, client_address):
         if _ws_loop is None:
@@ -971,13 +982,20 @@ def run_http(port: int) -> None:
     server.serve_forever()
 
 
+class HTTPSOnlyServer(ThreadingHTTPServer):
+    """Plain ThreadingHTTPServer for the HTTPS port. It never adopts WebSocket
+    upgrades (the browser WS ports are separate); SPHandler reads _is_https to
+    mark cookies secure."""
+
+    _is_https = True
+
+
 def run_https(port: int) -> None:
     if not ensure_ssl_cert():
         return
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
-    server = ThreadingHTTPServer(("0.0.0.0", port), SPHandler)
+    server = HTTPSOnlyServer(("0.0.0.0", port), SPHandler)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    server._is_https = True
     print(f"[HTTPS] Serving on https://0.0.0.0:{port}")
     server.serve_forever()

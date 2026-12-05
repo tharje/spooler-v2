@@ -24,6 +24,7 @@ import json
 import os
 import re
 import tempfile
+from typing import Any
 import threading
 import time
 import zipfile
@@ -154,7 +155,7 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
     than building the archive in memory, as include_files can add large
     files (g-code, pictures). Those are written from disk as they are.
     """
-    manifest = {
+    manifest: dict[str, Any] = {
         "spooler_version": current_version(),
         "created_at":      time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "includes_secrets": include_secrets,
