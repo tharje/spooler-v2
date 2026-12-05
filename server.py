@@ -120,6 +120,15 @@ async def _ledger_sender() -> None:
 
     def on_sent(entry, result):
         spoolman._notify_spool_level(result, entry["printer_id"], loop)
+        # The tray inventory (the card's grams and gauge) is otherwise only
+        # rebuilt by the 60 s refresher; after a booking, refresh it now and
+        # repaint that printer instead of leaving the pre-deduction amount.
+        spoolman.refresh_after_deduction()
+        printer = state.printers.get(entry["printer_id"])
+        if printer is not None:
+            asyncio.run_coroutine_threadsafe(
+                state.broadcast_to_browsers({"type": "printer_update",
+                                             "printer": printer.to_dict()}), loop)
 
     def on_change(summary):
         asyncio.run_coroutine_threadsafe(

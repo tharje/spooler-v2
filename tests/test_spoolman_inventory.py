@@ -197,3 +197,18 @@ async def test_tray_map_changed_rebuilds_the_join_through_channels_wire(monkeypa
     assert tray["tray_id"] == 0
     assert tray["spool_id"] == 7
     assert tray["name"] == "Elegoo PETG Pro"
+
+
+def test_a_deduction_refreshes_the_shown_remaining_immediately(monkeypatch):
+    """After a booking the card must not keep showing the pre-deduction grams
+    until the next 60 s refresh — the ledger sender asks for a refresh."""
+    monkeypatch.setattr(state, "tray_map", {"p1": {"0": 7}})
+    _fake_index(monkeypatch)
+    spoolman.refresh_spool_snapshot()
+    assert state.tray_spools["p1"][0]["remaining_g"] == 250.0
+
+    after = {7: {**FAKE_INDEX[7], "remaining_g": 228.3}}
+    _fake_index(monkeypatch, after)
+    spoolman.refresh_after_deduction()
+    assert state.tray_spools["p1"][0]["remaining_g"] == 228.3
+    assert state.tray_spools["p1"][0]["remaining_pct"] == 23

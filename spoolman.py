@@ -291,6 +291,14 @@ def refresh_spool_snapshot() -> None:
     rebuild_tray_spools()
 
 
+def refresh_after_deduction() -> None:
+    """A deduction just changed a spool in Spoolman: refresh the shared
+    snapshot now instead of waiting for the next minute, so the card's tray
+    grams and gauge show the booked amount. Blocking (the ledger sender calls
+    this from its thread)."""
+    refresh_spool_snapshot()
+
+
 SPOOL_REFRESH_INTERVAL = 60.0
 
 _refresher_thread: threading.Thread | None = None
