@@ -2532,4 +2532,10 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 .service-card.queue-inbox { border: 1px dashed var(--blue); }
 .queue-board.has-inbox { grid-template-columns: repeat(5, minmax(190px, 1fr)); }
 .board-col[data-drop="inbox"] { border-style: dashed; border-color: var(--blue); }
+/* Print requests in the Inbox: a tag in place of "New", the request's details below its name */
+.queue-req-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; margin-right: 6px; border-radius: 999px;
+  vertical-align: 1px; color: #fff; background: var(--accent); }
+.queue-req-tag.is-approved { background: var(--green); }
+.queue-req .req-link, .queue-req .req-chips, .queue-req .req-note, .queue-req .req-reply { margin-top: 4px; }
+.req-inbox-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; }
 

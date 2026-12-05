@@ -421,6 +421,7 @@ function renderQueue() {
   const inbox = shown.filter(j => j.status === "queued" && j.inbox);
   const active = shown.filter(j => (j.status === "queued" || j.status === "assigned") && !j.inbox);
   const finished = shown.filter(j => _FINISHED.includes(j.status));
+  const reqs = _queueRequests();
   host.innerHTML = `
     <details class="queue-form"${_queueFormOpen ? " open" : ""}>
       <summary>Add to queue</summary>
@@ -461,13 +462,21 @@ function renderQueue() {
       <button class="queue-view-btn${_queueView === "board" ? " is-on" : ""}" data-view="board" role="tab"
         aria-selected="${_queueView === "board"}">Board</button>
     </div>
-    ${_queueView === "board" ? _boardHtml(shown) : _listHtml(printing, active, finished, inbox)}`;
+    ${_queueView === "board" ? _boardHtml(shown, reqs) : _listHtml(printing, active, finished, inbox, reqs)}`;
 }
 
-function _listHtml(printing, active, finished, inbox) {
+// Print requests waiting for a decision or for their g-code (app-requests.js),
+// shown in the Inbox to whoever handles them. A filter on the queue's jobs
+// hides them, since a request has no file, project or printer yet.
+function _queueRequests() {
+  if (typeof reqInboxItems !== "function" || _queueProject || _queueMaterial || _queuePrinter) return [];
+  return reqInboxItems();
+}
+
+function _listHtml(printing, active, finished, inbox, reqs = []) {
   return `
-    ${inbox.length ? `<div class="service-h queue-inbox-h">Inbox · sent from a slicer, sort before it's queued</div>
-      <div class="service-card queue-inbox">${inbox.map(j => _jobHtml(j)).join("")}</div>` : ""}
+    ${inbox.length || reqs.length ? `<div class="service-h queue-inbox-h">Inbox · ${_inboxWhat(inbox, reqs)}</div>
+      <div class="service-card queue-inbox">${reqs.map(reqInboxCardHtml).join("")}${inbox.map(j => _jobHtml(j)).join("")}</div>` : ""}
     ${printing.length ? `<div class="service-h">Printing</div>
       <div class="service-card">${printing.map(j => _jobHtml(j)).join("")}</div>` : ""}
     <div class="service-h">In queue</div>
@@ -492,7 +501,13 @@ function _boardCol(key, title, count, body, hint = "") {
     <div class="board-cards">${body}</div></section>`;
 }
 
-function _boardHtml(shown) {
+// What the Inbox holds, for its heading.
+function _inboxWhat(inbox, reqs) {
+  if (reqs.length && inbox.length) return "requests to decide on, and files from a slicer to sort";
+  return reqs.length ? "requests to decide on, then give them their g-code" : "sent from a slicer, sort before it's queued";
+}
+
+function _boardHtml(shown, reqs = []) {
   const inbox = shown.filter(j => j.status === "queued" && j.inbox);
   const waiting = [...shown.filter(j => j.status === "assigned"), ...shown.filter(j => j.status === "queued" && !j.inbox)];
   const check = shown.filter(j => ["done", "error", "stopped"].includes(j.status) && !j.result);
@@ -508,10 +523,13 @@ function _boardHtml(shown) {
       ${here.map(j => _jobHtml(j)).join("") || `<div class="board-empty">${canStart && !off ? "Drop a job here to start it" : "Nothing printing"}</div>`}
     </div>`;
   }).join("");
-  return `<div class="queue-board${inbox.length ? " has-inbox" : ""}">
-    ${inbox.length ? _boardCol("inbox", "Inbox", inbox.length,
-      inbox.map(j => _jobHtml(j, undefined, undefined, _canWriteNote(j))).join(""),
-      "Sent from a slicer: set what it needs, then drag it to Waiting or press To queue") : ""}
+  const inInbox = inbox.length + reqs.length;
+  return `<div class="queue-board${inInbox ? " has-inbox" : ""}">
+    ${inInbox ? _boardCol("inbox", "Inbox", inInbox,
+      reqs.map(reqInboxCardHtml).join("") + inbox.map(j => _jobHtml(j, undefined, undefined, _canWriteNote(j))).join(""),
+      inbox.length && !reqs.length ? "Sent from a slicer: set what it needs, then drag it to Waiting or press To queue"
+        : reqs.length && !inbox.length ? "Requests: approve or decline, then add the g-code"
+        : "Requests to decide on, and files from a slicer to sort") : ""}
     ${_boardCol("waiting", "Waiting", waiting.length,
       waiting.map((j, n) => _jobHtml(j, n, waiting.length,
         canMove || (j.status === "assigned" && canStart))).join("") || '<div class="board-empty">Nothing waiting.</div>')}
@@ -803,6 +821,7 @@ const openQueue = () => {
   queuePanel.classList.add("open");
   renderQueue();
   loadQueue();
+  if (typeof loadRequests === "function") loadRequests();
 };
 const closeQueue = () => {
   queuePanel.classList.remove("open");

@@ -69,6 +69,7 @@ async function loadRequests() {
     }
     _setRequestsBadge();
     if (requestsPanel.classList.contains("open")) renderRequests();
+    if (typeof renderQueue === "function" && queuePanel.classList.contains("open")) renderQueue();
   } catch (_) { /* server not ready, or the feature was just turned off */ }
 }
 
@@ -146,6 +147,45 @@ function _reqManageActionsHtml(r) {
   return out.join("");
 }
 
+// ── In the queue's Inbox ─────────────────────────────────────────────────────
+// Whoever handles requests meets the new and approved ones in the queue's
+// Inbox, beside the files sent from a slicer: approve or decline a new one,
+// then give an approved one its g-code, which puts it in the queue.
+function reqInboxItems() {
+  if (!_reqManage || !featureEnabled("print_requests")) return [];
+  return _reqs.filter(r => r.stage === "new" || r.stage === "approved");
+}
+
+function _reqInboxActionsHtml(r) {
+  const id = escAttr(r.id);
+  const b = (act, label, cls = "btn-secondary") =>
+    `<button class="btn ${cls} btn-sm" data-req-act="${act}" data-req="${id}">${label}</button>`;
+  if (r.stage === "new") return b("approve", "Approve", "btn-primary") + b("decline", "Decline");
+  const jobs = _reqLinkableJobs();
+  return `<label class="btn btn-primary btn-sm req-upload">Add g-code
+      <input type="file" accept=".gcode,.gco,.bgcode" data-req-gcode="${id}" hidden /></label>
+    ${jobs.length ? `<select class="req-linker" data-req-job="${id}" aria-label="Link a queue job">
+        <option value="">Or link a job…</option>
+        ${jobs.map(j => `<option value="${escAttr(j.id)}">${escHtml(j.filename)}</option>`).join("")}
+      </select>` : ""}
+    ${b("decline", "Decline")}`;
+}
+
+function reqInboxCardHtml(r) {
+  const pic = (r.files || []).find(f => _REQ_IMAGE.test(f.name));
+  return `<div class="queue-job queue-req" data-req-card="${escAttr(r.id)}">
+    ${pic ? `<div class="queue-job-thumb"><img src="${escAttr(_reqFileUrl(r, pic))}" alt="" loading="lazy" /></div>` : ""}
+    <div class="queue-job-main">
+      <div class="queue-job-name"><span class="queue-req-tag${r.stage === "approved" ? " is-approved" : ""}">${
+        r.stage === "new" ? "Request" : "Approved"}</span>${escHtml(r.title)}</div>
+      <div class="queue-job-reqs">${escHtml(`From ${r.owner || "someone"} · ${_reqWhen(r.created_at)}`)}</div>
+      ${_reqDetailsHtml(r)}
+      ${r.stage === "approved" ? '<div class="queue-job-reqs">Slice it and add the g-code: it goes into the queue</div>' : ""}
+    </div>
+    <div class="queue-job-actions">${_reqInboxActionsHtml(r)}</div>
+  </div>`;
+}
+
 function _reqCardHtml(r) {
   return `<div class="req-card req-stage-${escAttr(r.stage)}" data-req-card="${escAttr(r.id)}">
     <div class="req-title">${escHtml(r.title)}</div>
@@ -192,6 +232,35 @@ function _reqMineHtml() {
       ${r.stage === "declined" ? `<button class="btn btn-secondary btn-sm" data-req-act="withdraw" data-req="${escAttr(r.id)}">Remove</button>` : ""}
     </div>
   </div>`).join("");
+}
+
+// Everyone's requests, for whoever handles them, newest first: where each one
+// is. New and approved ones are handled in the queue's Inbox; what is left
+// here is following them, and reopening, unlinking or deleting.
+function _reqAllHtml() {
+  const waiting = reqInboxItems().length;
+  const head = `<div class="service-card req-inbox-note">
+    <span>${waiting ? `${waiting} waiting in the queue's Inbox` : "New requests land in the queue's Inbox"}:
+      approve or decline them there, and add the g-code to queue them.</span>
+    <button class="btn btn-secondary btn-sm" data-req-open-queue="1">Open the queue</button>
+  </div>`;
+  if (!_reqs.length) return head + '<div class="service-card"><p class="service-empty">No requests yet.</p></div>';
+  return head + '<div class="service-h">All requests</div>' + _reqs.map(r => {
+    const id = escAttr(r.id);
+    const b = (act, label) => `<button class="btn btn-secondary btn-sm" data-req-act="${act}" data-req="${id}">${label}</button>`;
+    const acts = [];
+    if (r.stage === "approved") acts.push(b("done", "Mark done"));
+    if (r.stage === "queued" || r.stage === "printing") acts.push(b("unlink", "Unlink"));
+    if (r.stage === "done" || r.stage === "declined") acts.push(b("reopen", "Reopen"));
+    if (r.stage !== "queued" && r.stage !== "printing") acts.push(b("delete", "Delete"));
+    return `<div class="service-card req-mine" data-req-card="${id}">
+      <div class="req-title">${escHtml(r.title)}</div>
+      <div class="req-meta">${escHtml(r.owner || "")}${r.owner ? " · " : ""}${escHtml(_reqWhen(r.created_at))}</div>
+      ${_reqStepsHtml(r)}
+      ${_reqDetailsHtml(r)}
+      <div class="req-actions">${acts.join("")}</div>
+    </div>`;
+  }).join("");
 }
 
 function _reqFormHtml(open) {
@@ -243,7 +312,8 @@ function renderRequests() {
   const files = document.getElementById("req-files")?.files;
   const keep = _reqKeepForm();
   host.innerHTML = _reqFormHtml(formOpen)
-    + (_reqManage ? _reqBoardHtml() : `<div class="service-h">My requests</div>${_reqMineHtml()}`);
+    + (_reqManage ? (featureEnabled("job_queue") ? _reqAllHtml() : _reqBoardHtml())
+                  : `<div class="service-h">My requests</div>${_reqMineHtml()}`);
   _reqRestoreForm(keep);
   if (files?.length) document.getElementById("req-files").files = files;
 }
@@ -306,14 +376,16 @@ async function _reqQueueGcode(r, file) {
   if (typeof loadQueue === "function") loadQueue();
 }
 
-document.getElementById("requests-body").addEventListener("click", ev => {
+// The same buttons work on the Requests page and on the request cards in the queue's Inbox.
+function _reqOnClick(ev) {
   const t = ev.target.closest("button");
   if (!t) return;
   if (t.id === "btn-req-send") _reqSend();
+  else if (t.dataset.reqOpenQueue) showPage("queue");
   else if (t.dataset.reqAct) _reqAct(t.dataset.req, t.dataset.reqAct).then(loadRequests).catch(e => toast(e.message, true));
-});
+}
 
-document.getElementById("requests-body").addEventListener("change", ev => {
+function _reqOnChange(ev) {
   const t = ev.target;
   if (t.dataset.reqNotify) {
     _reqCall("PATCH", `/api/requests/${encodeURIComponent(t.dataset.reqNotify)}`, { notify: t.checked })
@@ -330,7 +402,12 @@ document.getElementById("requests-body").addEventListener("change", ev => {
     t.blur();
     if (r) _reqQueueGcode(r, file).then(loadRequests).catch(e => toast(e.message, true));
   }
-});
+}
+
+for (const id of ["requests-body", "queue-body"]) {
+  document.getElementById(id).addEventListener("click", _reqOnClick);
+  document.getElementById(id).addEventListener("change", _reqOnChange);
+}
 
 // The menu button: when the feature is on and you may ask for (or handle) requests.
 // Called when the features or your permissions arrive.
@@ -345,11 +422,11 @@ const openRequests = () => {
   requestsPanel.classList.add("open");
   renderRequests();
   loadRequests();
-  clearInterval(_reqTimer);
-  _reqTimer = setInterval(loadRequests, 20000);
 };
 const closeRequests = () => {
   requestsPanel.classList.remove("open");
-  clearInterval(_reqTimer);
-  _reqTimer = null;
 };
+// New requests show up on the Requests page and in the queue's Inbox while either is open.
+_reqTimer = setInterval(() => {
+  if (requestsPanel.classList.contains("open") || queuePanel.classList.contains("open")) loadRequests();
+}, 20000);

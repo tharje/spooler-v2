@@ -69,7 +69,7 @@ FEATURES: dict = {
     "print_requests": Feature(
         key="print_requests", name="Print requests", default=False, requires_auth=True,
         description="Let people ask for prints with a link or a model file (give them the Family role). "
-                    "Requests land on a board where you approve or decline them and link them to the print queue; "
+                    "New requests land in the print queue's Inbox, where you approve or decline them and add their g-code; "
                     "the person who asked can follow their request until it's printed.",
     ),
     "report_problem": Feature(
