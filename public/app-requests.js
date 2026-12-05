@@ -368,7 +368,8 @@ async function _reqAct(id, act) {
 // material and quantity, and the new job is linked to it.
 async function _reqQueueGcode(r, file) {
   const params = new URLSearchParams({ name: file.name, material: r.material || "", colour: r.colour || "",
-                                       quantity: r.quantity || 1 });
+                                       quantity: r.quantity || 1,
+                                       note: `Request${r.owner ? ` from ${r.owner}` : ""}: ${r.title}`.slice(0, 500) });
   toast(`Uploading ${file.name}…`);
   const d = await _reqUpload(`/api/queue/upload?${params}`, file);
   await _reqCall("PATCH", `/api/requests/${encodeURIComponent(r.id)}`, { action: "link", job_id: d.job.id });
