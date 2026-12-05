@@ -580,6 +580,13 @@ class PrinterConnection:
         starts)."""
         if self._acct is None:
             return
+        if new_spool_id is None and self._acct.current_spool is not None:
+            # The printer stopped reporting an active slot (a CC2 reports -1
+            # when the print finishes). The filament feeding the extruder has
+            # not changed, so the rest stays with the same spool; switching to
+            # None filed the tail as "no spool is linked" and discarded it.
+            self._observe_extrusion()
+            return
         self._observe_extrusion()
         self._acct.switch_spool(new_spool_id, from_idle=from_idle)
         self._save_accounting(force=True)
