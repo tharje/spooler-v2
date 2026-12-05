@@ -6,6 +6,7 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 
 import http.client
 import camera_hub
+from http_common import HandlerBase
 import state
 import urllib.error
 import urllib.parse
@@ -16,7 +17,7 @@ from spoolman import get_spoolman_url, spoolman_auth_header
 
 
 
-class ProxyMixin:
+class ProxyMixin(HandlerBase):
     @requires_feature("camera")
     def _proxy_camera(self):
         printer_id = urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])

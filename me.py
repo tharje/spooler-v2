@@ -9,6 +9,7 @@ gathering in profile(), so they are easy to test.
 import hashlib
 import time
 import urllib.parse
+from typing import Any
 
 # (key, title, test(stats) -> (reached, progress 0-1))
 MILESTONES = (
@@ -89,7 +90,8 @@ def print_stats(history: list, owner: str) -> dict:
     complete = sum(1 for e in mine if e.get("end_state") == "complete" or e.get("completed"))
     grams = sum(float(e.get("filament_g") or 0) for e in mine)
     secs = sum(int(e.get("print_time_s") or 0) for e in mine)
-    materials, printers = {}, {}
+    materials: dict[str, float] = {}
+    printers: dict[str, int] = {}
     for e in mine:
         if e.get("material"):
             materials[e["material"]] = materials.get(e["material"], 0) + float(e.get("filament_g") or 0)
@@ -98,14 +100,14 @@ def print_stats(history: list, owner: str) -> dict:
             printers[name] = printers.get(name, 0) + 1
     longest = max(mine, key=lambda e: int(e.get("print_time_s") or 0), default=None)
     biggest = max(mine, key=lambda e: float(e.get("filament_g") or 0), default=None)
-    stats = {
+    stats: dict[str, Any] = {
         "prints": len(mine),
         "complete": complete,
         "success_rate": round(100 * complete / len(mine)) if mine else None,
         "grams": round(grams, 1),
         "hours": round(secs / 3600, 1),
-        "favourite_material": max(materials, key=materials.get) if materials else None,
-        "favourite_printer": max(printers, key=printers.get) if printers else None,
+        "favourite_material": max(materials, key=lambda k: materials[k]) if materials else None,
+        "favourite_printer": max(printers, key=lambda k: printers[k]) if printers else None,
         "favourite_printer_prints": max(printers.values()) if printers else 0,
         "longest_s": int(longest.get("print_time_s") or 0) if longest else 0,
         "longest_file": (longest.get("filename") or "") if longest else "",

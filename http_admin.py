@@ -5,6 +5,7 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 """
 
 import http_common
+from http_common import HandlerBase
 import asyncio
 import config
 import diagnostics
@@ -46,7 +47,7 @@ _uploads_lock = threading.Lock()
 _uploads_active: set = set()  # printer ids with an upload in flight
 
 
-class AdminMixin:
+class AdminMixin(HandlerBase):
     @requires_feature("notify_webpush")
     def _handle_push_subscribe(self):
         try:
@@ -630,13 +631,18 @@ class AdminMixin:
             self._json({"error": "Bad request"}, 400)
             return
         try:
+            # The service layer validates and raises ServiceError for missing
+            # fields; an absent JSON value is the same as an empty one.
+            printer_id = str(body.get("printer_id") or "")
             if what == "hours":
-                item = {"hours": service.set_print_hours(body.get("printer_id"), body.get("hours"))}
+                item = {"hours": service.set_print_hours(printer_id, body.get("hours"))}
             elif what == "tasks":
-                item = service.add_task(body.get("printer_id"), body.get("name"), body.get("interval"),
-                                    body.get("kind") or "other", body.get("unit") or "hours")
+                item = service.add_task(printer_id, str(body.get("name") or ""), body.get("interval"),
+                                        str(body.get("kind") or "other"),
+                                        str(body.get("unit") or "hours"))
             else:
-                item = service.add_log(body.get("printer_id"), body.get("kind"), body.get("note"),
+                item = service.add_log(printer_id, str(body.get("kind") or ""),
+                                       str(body.get("note") or ""),
                                        body.get("date"), body.get("task_id"))
         except service.ServiceError as e:
             self._json({"error": str(e)}, 400)
@@ -718,13 +724,13 @@ class AdminMixin:
         if not is_enabled(feature):
             self._json({"error": "feature_disabled", "feature": feature}, 403)
             return
+        ok, message = True, "Test message sent."
         try:
             notify.send_test(channel)
-            result = {"ok": True, "message": "Test message sent."}
         except notifiers.NotifierError as e:
-            result = {"ok": False, "message": str(e)}
-        config.record_test_result(channel, result["ok"], result["message"])
-        self._json(result)
+            ok, message = False, str(e)
+        config.record_test_result(channel, ok, message)
+        self._json({"ok": ok, "message": message})
 
     @requires_feature("update_check")
     def _handle_update_skip(self):
