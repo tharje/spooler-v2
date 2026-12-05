@@ -112,8 +112,15 @@ def forward_timeout(size: int) -> float:
 
 def on_file_uploaded(printer_id: str, local_path: Path, filename: str) -> None:
     """Hook called after the file is safely on disk and before it is sent to
-    the printer. G-code analysis (roadmap appendix) plugs in here later."""
-    return None
+    the printer. Parses the g-code metadata while Spooler can still see the
+    file: the planned-filament figure is read back by filename once the print
+    starts, and a file forwarded straight to the printer is never looked at
+    again. A parse failure must not fail the upload."""
+    try:
+        import gcode
+        gcode.meta_for_file(local_path, filename)
+    except Exception as e:
+        print(f"[Upload] g-code metadata skipped ({e})")
 
 
 def post_multipart_file(host: str, port: int, path: str, fields: dict, file_field: str,

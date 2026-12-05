@@ -65,6 +65,7 @@ import dataset
 import job_queue
 import print_requests
 import idle_guard
+import spoolman
 import telegram_commands
 import update_check
 import uploads
@@ -181,6 +182,9 @@ async def main() -> None:
         print(f"[Config] Loaded {len(state.printers)} saved printer(s)")
 
     state.tray_map = load_tray_map()
+    # Keep the shared Spoolman inventory fresh in the background; the config,
+    # the external API and the MQTT/HA projection all read the same snapshot.
+    spoolman.start_refresher()
 
     # Event bus: record the main loop (publish from threads) and
     # subscribe the channels. Before any printer task starts, so the very

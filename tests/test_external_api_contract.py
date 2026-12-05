@@ -44,7 +44,11 @@ RESULTS = {"complete": int, "cancelled": int, "error": int}
 BY_PRINTER = {"prints": int, "hours": N, "grams": N, "layers": int}
 SERIES = {"key": S, "prints": int, "grams": N, "hours": N}
 PRINTERS = {"items": list}
-PRINTER = {"id": S, "name": S, "type": S, "connected": B, "state": (S, NULL)}
+PRINTER = {"id": S, "name": S, "type": S, "connected": B, "state": (S, NULL), "trays": list}
+TRAY = {"tray_id": int, "spool_id": (int, NULL), "name": (S, NULL), "material": (S, NULL),
+        "vendor": (S, NULL), "color_hex": (S, NULL), "remaining_g": (N, NULL),
+        "total_g": (N, NULL), "remaining_pct": (int, NULL), "archived": (B, NULL),
+        "stale": B, "status": S}
 PATCHED = {"ok": B, "reference": S}
 ERROR = {"error": S}
 
@@ -98,6 +102,12 @@ def api(monkeypatch):
     persistence.save_snapshot(A, b"\xff\xd8x\xff\xd9")
     from printers.cc1 import CC1Connection
     monkeypatch.setattr(state, "printers", {"p2": CC1Connection("p2", "10.0.0.2", "CC1")})
+    monkeypatch.setattr(state, "tray_spools", {"p2": [{
+        "tray_id": 0, "spool_id": 2, "name": "Elegoo PETG", "material": "PETG",
+        "vendor": "Elegoo", "color_hex": "#FF0000", "remaining_g": 412.0,
+        "total_g": 1000.0, "remaining_pct": 41, "archived": False,
+        "link_status": "ok", "stale": False,
+    }]})
     monkeypatch.setattr(http_external, "get_spool_index", lambda: {2: {"name": "Elegoo PETG", "material": "PETG",
                                                                       "vendor": "Elegoo", "color_hex": "FF0000"}})
     read, _ = api_tokens.create("r", "read")
@@ -180,6 +190,8 @@ def test_printers(api):
     conforms(d, PRINTERS, "GET /printers")
     assert s == 200 and len(d["items"]) == 1
     conforms(d["items"][0], PRINTER, "printer")
+    assert len(d["items"][0]["trays"]) == 1
+    conforms(d["items"][0]["trays"][0], TRAY, "tray")
 
 
 def test_patch_response(api):

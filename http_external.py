@@ -280,8 +280,28 @@ class ExternalRoutesMixin:
             self._json({"total": len(rows), "limit": limit, "offset": offset,
                         "items": [self._external_entry(e, q) for e in page]})
         elif path == f"{base}/printers":
-            self._json({"items": [{"id": p.id, "name": p.name, "type": p.printer_type, "connected": p.connected,
-                                   "state": p.to_dict().get("state")} for p in state.printers.values()]})
+            items = []
+            for p in state.printers.values():
+                d = p.to_dict()
+                items.append({
+                    "id": p.id, "name": p.name, "type": p.printer_type,
+                    "connected": p.connected, "state": d.get("state"),
+                    "trays": [{
+                        "tray_id": t.get("tray_id"),
+                        "spool_id": t.get("spool_id"),
+                        "name": t.get("name"),
+                        "material": t.get("material"),
+                        "vendor": t.get("vendor"),
+                        "color_hex": t.get("color_hex"),
+                        "remaining_g": t.get("remaining_g"),
+                        "total_g": t.get("total_g"),
+                        "remaining_pct": t.get("remaining_pct"),
+                        "archived": t.get("archived"),
+                        "stale": t.get("stale"),
+                        "status": t.get("link_status", "unlinked"),
+                    } for t in (d.get("tray_spools") or [])],
+                })
+            self._json({"items": items})
         elif path == f"{base}/stats":
             self._json(stats.compute_stats(load_history(), one("from"), one("to"), one("printer")))
         elif m:
