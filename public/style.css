@@ -2498,6 +2498,7 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 .queue-board .queue-job-actions { grid-column: 1 / -1; }
 .queue-board .queue-job-actions .btn { padding: 3px 8px; font-size: 12px; }
 .queue-board .queue-job-note { font-size: 12px; }
+.queue-board .queue-req .queue-job-main { grid-column: 1 / -1; }   /* a request has no picture: use the whole card */
 .queue-job[data-drag] { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .queue-job.is-dragging { opacity: .35; }
 .board-ghost { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; opacity: .92;
