@@ -49,7 +49,7 @@ try:
     from websockets.frames import CloseCode as _WSCloseCode
 except ImportError:
     try:
-        from websockets.server import serve as ws_serve
+        from websockets.server import serve as ws_serve  # type: ignore[attr-defined,no-redef]
     except ImportError:
         ws_serve = None  # type: ignore
     _WSServer = None  # type: ignore
@@ -247,7 +247,7 @@ async def main() -> None:
             class _AlwaysServing:
                 def is_serving(self) -> bool:
                     return True
-            combo_ws_server.server = _AlwaysServing()
+            combo_ws_server.server = _AlwaysServing()  # type: ignore[assignment]
 
             def _combo_connection_factory():
                 protocol = _WSServerProtocol(max_size=2**20)

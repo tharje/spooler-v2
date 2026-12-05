@@ -5,6 +5,7 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 """
 
 import http_common
+from http_common import HandlerBase
 import api_tokens
 import asyncio
 import job_queue
@@ -27,7 +28,7 @@ from spoolman import get_spool_index
 EXTERNAL_MAX_BODY = 16 * 1024  # the external API only ever takes a few bytes of JSON
 
 
-class ExternalRoutesMixin:
+class ExternalRoutesMixin(HandlerBase):
     def _stats_params(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         one = lambda k: (q.get(k) or [""])[0].strip() or None
@@ -35,9 +36,10 @@ class ExternalRoutesMixin:
 
     def _ledger_changed(self) -> None:
         ledger.kick()
-        if http_common.ws_loop() is not None:
+        loop = http_common.ws_loop()
+        if loop is not None:
             asyncio.run_coroutine_threadsafe(
-                state.broadcast_to_browsers({"type": "ledger_update", **ledger.summary()}), http_common.ws_loop())
+                state.broadcast_to_browsers({"type": "ledger_update", **ledger.summary()}), loop)
 
     @requires_feature("spoolman")
     def _handle_ledger_list(self):
@@ -91,10 +93,11 @@ class ExternalRoutesMixin:
             return 400, {"error": str(e)}
         if not entry_id or not update_history_entry(entry_id, fields):
             return 404, {"error": "No such print"}
-        if http_common.ws_loop() is not None:
+        loop = http_common.ws_loop()
+        if loop is not None:
             asyncio.run_coroutine_threadsafe(
                 state.broadcast_to_browsers({"type": "history_update", "id": entry_id, "fields": fields}),
-                http_common.ws_loop(),
+                loop,
             )
         return 200, {"ok": True, **fields}
 

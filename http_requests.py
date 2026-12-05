@@ -14,6 +14,7 @@ import mimetypes
 import shutil
 import urllib.parse
 
+from http_common import HandlerBase
 import print_requests
 import uploads
 from auth import current_user, has_permission
@@ -24,7 +25,7 @@ REQUEST = "print.request"
 _INLINE_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 
-class RequestsMixin:
+class RequestsMixin(HandlerBase):
 
     def _requests_route(self) -> tuple[str, str]:
         """(request id, rest) from /api/requests/<id>[/rest]."""
