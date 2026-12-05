@@ -93,3 +93,13 @@ def test_log_lines_reach_the_bug_report_buffer(monkeypatch, capsys):
     finally:
         sys.stdout = original
     assert any("in the report" in line for line in lines)
+
+
+def test_third_party_loggers_cannot_leak_urls_or_flood(monkeypatch):
+    """urllib3 logs the full request URL at DEBUG; for Web Push that URL is the
+    subscription (a secret). asyncio and websockets are noisy at DEBUG."""
+    monkeypatch.setenv("SPOOLER_LOG_LEVEL", "DEBUG")
+    logs.setup()
+    for name in ("urllib3", "websockets"):
+        assert logging.getLogger(name).level >= logging.WARNING, name
+    assert logging.getLogger("asyncio").level >= logging.INFO
