@@ -819,6 +819,9 @@ def test_discovery_never_uses_the_removed_json_attributes_key():
         if "json_attributes_topic" in payload:
             assert "json_attributes_template" in payload, topic
     assert seen > 20
+    # The notification entity is published separately; its payload already is
+    # the attribute set, so it keeps the topic but must not use the dead list.
+    assert "json_attributes" not in mqtt_bridge._notification_sensor_config()
 
 
 async def test_spool_tray_entities_are_announced_when_a_tray_is_linked(broker, monkeypatch):
@@ -1443,7 +1446,10 @@ async def test_notification_sensor_discovered_with_the_channel(broker, monkeypat
     assert payload["value_template"] == "{{ value_json.event }}"
     assert payload["device_class"] == "enum"
     assert "print_started" in payload["options"] and "test" in payload["options"]
-    assert "title" in payload["json_attributes"] and "has_image" in payload["json_attributes"]
+    # Every key of the notification payload becomes an attribute; the deleted
+    # json_attributes list would no longer narrow anything.
+    assert payload["json_attributes_topic"] == "spooler/notification"
+    assert "json_attributes" not in payload
     assert payload["availability_topic"] == "spooler/bridge/availability"
     assert payload["device"]["name"] == "Spooler Notifications"
 

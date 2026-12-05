@@ -286,8 +286,10 @@ def _notification_sensor_config() -> dict:
         "unique_id": "spooler-notification",
         "state_topic": NOTIFY_TOPIC,
         "value_template": "{{ value_json.event }}",
+        # The payload is the last notification; every key in it is meant to be
+        # an attribute. (The old json_attributes list is gone from HA's schema
+        # and silently ignored, so the whole payload is attached either way.)
         "json_attributes_topic": NOTIFY_TOPIC,
-        "json_attributes": ["printer", "title", "body", "priority", "has_image", "timestamp", "id"],
         "device_class": "enum",
         "options": sorted(set(notify.MESSAGES) | {"test"}),
         "availability_topic": BRIDGE_AVAILABILITY,
