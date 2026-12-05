@@ -39,6 +39,8 @@ function renderPrinter(printer) {
   const remaining = printer.status?.PrintInfo?.RemainTime ?? 0;
   const filamentMm = printer.filament_mm ?? 0;
   const filamentG  = printer.filament_g  ?? 0;
+  // The slicer's total for the file on the bed; 0 when Spooler never saw it.
+  const plannedG   = Number(printer.filament_planned_g) || 0;
   const lightOn    = getLightOn(printer);
 
   const cameraUrl = printer.connected && printer.camera_url && featureEnabled("camera")
@@ -113,7 +115,9 @@ function renderPrinter(printer) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>
         </svg>
-        <span>${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ~${filamentG} g</span>
+        <span>${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ${plannedG > 0
+          ? `${filamentG} / ${plannedG} g`
+          : `~${filamentG} g`}</span>
       </div>` : ""}
     </div>
     ` : ""}
