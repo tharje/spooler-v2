@@ -3,6 +3,8 @@
 
 **One browser tab for all your Elegoo Centauri Carbon printers (CC1 and CC2).** Watch every printer live with its camera, queue up the next prints, let family and friends ask for a print, and keep track of every gram of filament with Spoolman. Spooler runs on your own server, needs no cloud account, and installs as an app on your phone.
 
+**[Try the demo](https://tharje.github.io/spooler-v2/demo/)** in your browser: the real Spooler with made-up printers and data, nothing to install.
+
 Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** printers is also included.
 
 ![Status: printing, paused, idle, complete](https://img.shields.io/badge/CC1%20%26%20CC2-supported-brightgreen)
