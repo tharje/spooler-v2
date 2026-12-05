@@ -60,9 +60,11 @@ def setup(level: str | None = None) -> None:
     root.setLevel(_level(level))
 
     # Third-party chatter: asyncio is noisy at DEBUG, the websockets server
-    # announces every listener at INFO. Neither says much about Spooler.
+    # announces every listener at INFO. urllib3 logs full request URLs at
+    # DEBUG, which for Web Push includes the subscription token.
     logging.getLogger("asyncio").setLevel(max(root.level, logging.INFO))
     logging.getLogger("websockets").setLevel(max(root.level, logging.WARNING))
+    logging.getLogger("urllib3").setLevel(max(root.level, logging.WARNING))
 
 
 def reset() -> None:
