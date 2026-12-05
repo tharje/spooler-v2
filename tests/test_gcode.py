@@ -110,8 +110,8 @@ def test_an_older_cached_parse_is_read_again(tmp_path):
     path.write_bytes(b"; total layer number: 12\n")
     key = f"a.gcode:{gcode.file_sha256(path)}"
     gcode._save_cache({key: {"printer_model": "old"}})                    # no version: an older parser's
-    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12}
-    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12}
+    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": []}
+    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": []}
     assert "_v" not in gcode.cached_meta("a.gcode")
 
 
@@ -121,3 +121,43 @@ def test_grams_per_filament_and_the_total():
     only = gcode.parse_gcode_meta(b"", b"; filament used [g] = 12.3\n")       # PrusaSlicer without a total line
     assert only["filament_used_g"] == 12.3 and only["filament_used_g_tools"] == [12.3]
     assert "filament_used_g_tools" not in gcode.parse_gcode_meta(b"", b"; filament used [g] = n/a\n")
+
+
+PAUSES_SAMPLE = b""";LAYER:0
+;Z:0.2
+G1 X0 Y0
+;LAYER:1
+;Z:0.4
+;LAYER:2
+;Z:0.6
+;PAUSE_PRINT
+M600
+;LAYER:3
+;Z:0.8
+M0
+M400 U1
+; machine_pause_gcode = M600
+"""
+
+
+def test_scan_pauses_finds_slicer_pauses_with_their_layer(tmp_path):
+    path = tmp_path / "p.gcode"
+    path.write_bytes(PAUSES_SAMPLE)
+    pauses = gcode.scan_pauses(path)
+    assert [p["layer"] for p in pauses] == [2, 3, 3]
+    assert pauses[0]["z"] == "0.6" and pauses[0]["line"] == 9
+    # "; machine_pause_gcode = M600" is a config comment, not a pause
+
+
+def test_scan_pauses_ignores_a_file_without_pauses(tmp_path):
+    path = tmp_path / "q.gcode"
+    path.write_bytes(b";LAYER:0\n;Z:0.2\nG1 X1\n")
+    assert gcode.scan_pauses(path) == []
+
+
+def test_meta_for_file_carries_the_pauses(tmp_path):
+    path = tmp_path / "p.gcode"
+    path.write_bytes(PAUSES_SAMPLE)
+    meta = gcode.meta_for_file(path, "p.gcode")
+    assert [p["layer"] for p in meta["pauses"]] == [2, 3, 3]
+    assert gcode.cached_meta("p.gcode")["pauses"][0]["layer"] == 2
