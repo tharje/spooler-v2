@@ -118,11 +118,7 @@ function renderPrinter(printer) {
         <span>${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ${plannedG > 0
           ? `${filamentG} / ${plannedG} g`
           : `~${filamentG} g`}</span>
-      </div>
-      ${plannedG > 0 ? `
-      <div class="filament-progress" title="${filamentG} of ${plannedG} g">
-        <div style="width:${Math.max(0, Math.min(100, Math.round(filamentG / plannedG * 100)))}%"></div>
-      </div>` : ""}` : ""}
+      </div>` : ""}
     </div>
     ` : ""}
 
