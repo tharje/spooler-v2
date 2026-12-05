@@ -84,11 +84,11 @@
 
   <div class="hero">
     <h1>A self-hosted dashboard for your Elegoo Centauri Carbon printers</h1>
-    <p class="lead">See all your Centauri Carbon (CC1 and CC2) printers in one browser tab or on your phone. Live camera, notifications with a picture, filament tracking with Spoolman and a history of every print. Free, open source, and nothing leaves your network.</p>
+    <p class="lead">See all your Centauri Carbon (CC1 and CC2) printers in one browser tab or on your phone. Live camera, a print queue, print requests from family and friends, filament tracking with Spoolman, notifications with a picture and a history of every print. Free, open source, and nothing leaves your network.</p>
     <a class="btn primary" href="#install">Install in two commands</a>
     <a class="btn ghost" href="https://github.com/tharje/spooler-v2">View on GitHub</a>
     <div class="shot">
-      <img src="images/dashboard.png" alt="Spooler dashboard with a Centauri Carbon 1 and a Centauri Carbon 2 (leveling): live camera, temperatures, Canvas slots, print controls and light" width="960">
+      <img src="images/dashboard.png" alt="Spooler dashboard with a Centauri Carbon 1 and a Centauri Carbon 2 printing: live camera, progress with the slicer's pause, filament used and the Canvas slots linked to Spoolman spools" width="960">
     </div>
   </div>
 
@@ -107,8 +107,8 @@
     <div class="grid">
       <div class="card"><h3>Live status and camera</h3><p>Idle, preparing, printing, paused, done, failed, with the cause and error code when a print stops. MJPEG camera behind login.</p></div>
       <div class="card"><h3>Progress and control</h3><p>Layer count, percentage, time left. Pause, resume, stop, print speed and the light. Upload and start files from the browser.</p></div>
-      <div class="card"><h3>Print queue</h3><p>Queue files for a printer type or one printer, next job at the top, and change the order with ▲▼. Each job shows the slicer's preview picture, print time and filament. A job waits for a free printer and starts only when you say the plate is clear, with the filament slot and bed levelling picked in the start dialog. It then shows as printing, and done, error or stopped when the print is over. A short note says what to remember about a job, projects get their own colour to filter by, and a reference number (an order number, say) follows the job into the print history, and a job warns when the spool in its printer is the wrong material or too light for it. Each job says when it should be done, and a finished one can be marked OK or failed or printed again with one tap. The board view shows it all as columns: drag a job onto a printer to start it.</p></div>
-      <div class="card"><h3>Print requests</h3><p>Family and friends ask for a print with a link, model files or pictures. You approve or decline it on a board and add the g-code to the queue, and they can follow their request until it is printed.</p></div>
+      <div class="card"><h3>Print queue</h3><p>Queue files for a printer type or one printer, next job at the top, and change the order with ▲▼. Each job shows the slicer's preview picture, print time and filament. A job waits for a free printer and starts only when you say the plate is clear, with the filament slot and bed levelling picked in the start dialog. It then shows as printing, and done, error or stopped when the print is over. A short note says what to remember about a job, projects get their own colour to filter by, and a reference number (an order number, say) follows the job into the print history. A job warns when the spool in its printer is the wrong material or too light for it, and asks before it starts with the wrong material. Slicers can send files straight into the queue's Inbox. Each job says when it should be done, and a finished one can be marked OK or failed or printed again with one tap. The board view shows it all as columns: drag a job onto a printer to start it.</p></div>
+      <div class="card"><h3>Print requests</h3><p>Family and friends ask for a print with a link, model files or pictures, inside Spooler or on a public request page without a login. Requests land in the queue's Inbox, where you approve or decline them and add the g-code, and they can follow their request until it is printed.</p></div>
       <div class="card"><h3>Filament tracking</h3><p>Live grams per print, Canvas slots linked to Spoolman, a retry queue if Spoolman is unreachable, and low spool warnings. A printer that reports no extrusion is booked with the slicer's estimate.</p></div>
       <div class="card"><h3>History and statistics</h3><p>Every print with the picture taken when it ended, per period and printer, reference numbers and CSV export.</p></div>
       <div class="card"><h3>Service logbook</h3><p>Note what you did to each printer and get a reminder after a set number of print hours or days. Click a printer to see its parts counting down, past print errors with codes, and a reference list of known error codes.</p></div>
@@ -119,6 +119,10 @@
       <div class="card"><h3>New version notice (optional)</h3><p>Checks GitHub once a day for a newer release and shows a small notice. Off by default; nothing about you is sent.</p></div>
     </div>
     <div class="two" style="margin-top:24px">
+      <img src="images/queue-board.png" alt="Queue board: Inbox with print requests, waiting jobs with projects and priorities, one lane per printing printer, prints to check and finished prints" loading="lazy">
+      <img src="images/requests.png" alt="Print requests: each request with who asked, its link, colour and how many, and where it is from New to Done" loading="lazy">
+    </div>
+    <div class="two" style="margin-top:16px">
       <img src="images/spools.png" alt="Spools stacked by brand, material and colour, with search and filters" loading="lazy">
       <img src="images/stats.png" alt="Statistics: prints, success rate, print time and filament per day" loading="lazy">
     </div>
