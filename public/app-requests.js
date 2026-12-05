@@ -90,6 +90,33 @@ function _reqHost(link) {
   try { return new URL(link).hostname.replace(/^www\./, ""); } catch (_) { return link; }
 }
 
+// Who asked: a Spooler user, or a name given on the request page outside.
+function _reqWho(r) {
+  return r.owner || (r.name ? `${r.name} (outside)` : "someone");
+}
+
+function _reqDay(sec, withTime) {
+  const d = new Date(sec * 1000);
+  return d.toLocaleString([], withTime ? { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }
+                                       : { weekday: "short", day: "numeric", month: "short" });
+}
+
+// When it's needed, and when the queue's schedule says it will be printed.
+function _reqDatesHtml(r) {
+  const out = [];
+  const e = r.estimate;
+  if (r.stage === "printing" && e && e.end) out.push(`Printing, done about ${_reqDay(e.end, true)}`);
+  else if (r.stage === "queued" && e) {
+    out.push(e.start && e.end ? `Should be printed ${_reqDay(e.start, true)}, done about ${_reqDay(e.end, true)}`
+      : e.start ? `Should start about ${_reqDay(e.start, true)}` : "No time estimate yet");
+  }
+  if (r.needed_by) {
+    const late = !["done", "declined"].includes(r.stage) && (e && e.end ? e.end > r.needed_by : r.needed_by * 1000 < Date.now());
+    out.push(`<span class="${late ? "req-late" : ""}">Needed by ${escHtml(_reqDay(r.needed_by, false))}</span>`);
+  }
+  return out.length ? `<div class="req-dates">${out.map(t => t.startsWith("<span") ? t : escHtml(t)).join(" · ")}</div>` : "";
+}
+
 function _reqFileUrl(r, f) {
   return `/api/requests/${encodeURIComponent(r.id)}/files/${encodeURIComponent(f.name)}`;
 }
@@ -105,6 +132,7 @@ function _reqDetailsHtml(r) {
     ? ` on ${(printers[r.job.printer_id] || {}).name || r.job.printer_id}` : ""}` : "";
   const link = /^https?:\/\//i.test(r.link || "") ? r.link : "";
   return `
+    ${_reqDatesHtml(r)}
     ${link ? `<div class="req-link"><a href="${escAttr(link)}" target="_blank" rel="noopener noreferrer">${escHtml(_reqHost(link))} ↗</a></div>` : ""}
     ${chips.length ? `<div class="req-chips">${chips.map(c => `<span class="req-chip">${escHtml(c)}</span>`).join("")}</div>` : ""}
     ${r.note ? `<div class="req-note">${escHtml(r.note)}</div>` : ""}
@@ -172,13 +200,12 @@ function _reqInboxActionsHtml(r) {
 }
 
 function reqInboxCardHtml(r) {
-  const pic = (r.files || []).find(f => _REQ_IMAGE.test(f.name));
   return `<div class="queue-job queue-req" data-req-card="${escAttr(r.id)}">
-    ${pic ? `<div class="queue-job-thumb"><img src="${escAttr(_reqFileUrl(r, pic))}" alt="" loading="lazy" /></div>` : ""}
     <div class="queue-job-main">
       <div class="queue-job-name"><span class="queue-req-tag${r.stage === "approved" ? " is-approved" : ""}">${
         r.stage === "new" ? "Request" : "Approved"}</span>${escHtml(r.title)}</div>
-      <div class="queue-job-reqs">${escHtml(`From ${r.owner || "someone"} · ${_reqWhen(r.created_at)}`)}</div>
+      <div class="queue-job-reqs">${escHtml(`From ${_reqWho(r)} · ${_reqWhen(r.created_at)}`)}${r.email
+        ? ` · <a href="mailto:${escAttr(r.email)}">${escHtml(r.email)}</a>` : ""}</div>
       ${_reqDetailsHtml(r)}
       ${r.stage === "approved" ? '<div class="queue-job-reqs">Slice it and add the g-code: it goes into the queue</div>' : ""}
     </div>
@@ -255,7 +282,7 @@ function _reqAllHtml() {
     if (r.stage !== "queued" && r.stage !== "printing") acts.push(b("delete", "Delete"));
     return `<div class="service-card req-mine" data-req-card="${id}">
       <div class="req-title">${escHtml(r.title)}</div>
-      <div class="req-meta">${escHtml(r.owner || "")}${r.owner ? " · " : ""}${escHtml(_reqWhen(r.created_at))}</div>
+      <div class="req-meta">${escHtml(_reqWho(r))} · ${escHtml(_reqWhen(r.created_at))}</div>
       ${_reqStepsHtml(r)}
       ${_reqDetailsHtml(r)}
       <div class="req-actions">${acts.join("")}</div>
@@ -272,6 +299,7 @@ function _reqFormHtml(open) {
       <label>Colour<input id="req-colour" type="text" maxlength="60" placeholder="e.g. Red" /></label>
       <label>Material<input id="req-material" type="text" maxlength="60" placeholder="Don't know? Leave it" /></label>
       <label>How many<input id="req-quantity" type="number" min="1" max="100" value="1" /></label>
+      <label>Needed by (optional)<input id="req-needed-by" type="date" /></label>
       <label class="req-wide">Anything else?<textarea id="req-note" maxlength="2000" rows="3" placeholder="Size, who it's for, when you need it …"></textarea></label>
       <label class="req-wide">Model files or pictures (optional)<input id="req-files" type="file" multiple accept="${_REQ_FILE_TYPES}" /></label>
     </div>
@@ -285,7 +313,7 @@ function _reqFormHtml(open) {
 }
 
 // A refresh while someone is typing must not wipe the form.
-const _REQ_FORM_IDS = ["req-title", "req-link", "req-colour", "req-material", "req-quantity", "req-note", "req-notify"];
+const _REQ_FORM_IDS = ["req-title", "req-link", "req-colour", "req-material", "req-quantity", "req-needed-by", "req-note", "req-notify"];
 function _reqKeepForm() {
   const out = {};
   for (const id of _REQ_FORM_IDS) {
@@ -331,12 +359,13 @@ async function _reqSend() {
     const d = await _reqCall("POST", "/api/requests", {
       title: v("req-title"), link: v("req-link"), colour: v("req-colour"), material: v("req-material"),
       quantity: v("req-quantity") || 1, note: v("req-note"), notify: document.getElementById("req-notify").checked,
+      needed_by: v("req-needed-by") ? Math.round(new Date(v("req-needed-by") + "T23:59").getTime() / 1000) : null,
     });
     for (const [n, f] of files.entries()) {
       await _reqUpload(`/api/requests/${encodeURIComponent(d.request.id)}/files?name=${encodeURIComponent(f.name)}`, f,
         p => { status.textContent = `Sending file ${n + 1} of ${files.length}: ${Math.round(p * 100)}%`; });
     }
-    ["req-title", "req-link", "req-colour", "req-material", "req-note", "req-files"].forEach(id => { document.getElementById(id).value = ""; });
+    ["req-title", "req-link", "req-colour", "req-material", "req-needed-by", "req-note", "req-files"].forEach(id => { document.getElementById(id).value = ""; });
     document.getElementById("req-quantity").value = 1;
     toast("Request sent");
     status.textContent = "";
@@ -368,8 +397,8 @@ async function _reqAct(id, act) {
 // material and quantity, and the new job is linked to it.
 async function _reqQueueGcode(r, file) {
   const params = new URLSearchParams({ name: file.name, material: r.material || "", colour: r.colour || "",
-                                       quantity: r.quantity || 1,
-                                       note: `Request${r.owner ? ` from ${r.owner}` : ""}: ${r.title}`.slice(0, 500) });
+                                       quantity: r.quantity || 1, due: r.needed_by || "",
+                                       note: `Request from ${_reqWho(r)}: ${r.title}`.slice(0, 500) });
   toast(`Uploading ${file.name}…`);
   const d = await _reqUpload(`/api/queue/upload?${params}`, file);
   await _reqCall("PATCH", `/api/requests/${encodeURIComponent(r.id)}`, { action: "link", job_id: d.job.id });
