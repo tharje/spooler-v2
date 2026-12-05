@@ -1,0 +1,13 @@
+/* The note the web demo puts on the page (demo-shim.js). */
+.demo-bar { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); z-index: 9999;
+  background: #ff6b35; color: #fff; font: 600 13px/1.4 system-ui, sans-serif; padding: 7px 14px;
+  border-radius: 999px; box-shadow: 0 4px 16px rgba(0, 0, 0, .35); max-width: calc(100vw - 24px); text-align: center; }
+.demo-bar a { color: #fff; text-decoration: underline; }
+.demo-bar-short { display: none; }
+@media (max-width: 640px) {
+  .demo-bar { bottom: 10px; font-size: 12px; padding: 5px 12px; white-space: nowrap; }
+  .demo-bar-long { display: none; }
+  .demo-bar-short { display: inline; }
+}
+/* nobody to sign out in the demo, and no login page to go to */
+#btn-signout, #btn-signout-nav { display: none !important; }
