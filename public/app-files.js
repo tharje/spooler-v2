@@ -337,7 +337,7 @@ function _colorDist(a, b) {
   return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 
-function _canvasTrays(printerId) {
+function _printDialogTrays(printerId) {
   const ci = printers[printerId]?.status?.canvas_info;
   const out = [];
   for (const c of ci?.canvas_list || []) {
@@ -356,7 +356,7 @@ function _buildCanvasMapping(printerId, colorMap) {
   const rows = document.getElementById("print-opts-canvas-rows");
   _canvasMapTools = [];
   rows.innerHTML = "";
-  const trays = _canvasTrays(printerId);
+  const trays = _printDialogTrays(printerId);
   let tools = (Array.isArray(colorMap) ? colorMap : [])
     .filter(e => e && Number.isInteger(e.t)).sort((a, b) => a.t - b.t);
   // The printer gave no colours for this file (or they have not arrived yet): still offer one
@@ -420,7 +420,7 @@ function _canvasMapCurrent() {
 
 function _canvasMapWarn() {
   const warn = document.getElementById("print-opts-canvas-warn");
-  const trays = _canvasTrays(_currentFilePrinterId);
+  const trays = _printDialogTrays(_currentFilePrinterId);
   const cur = _canvasMapCurrent() || [];
   const msgs = [];
   const seen = new Set();

@@ -36,10 +36,6 @@ function _setServiceBadge() {
   Object.values(printers).forEach(renderPrinter);
 }
 
-function _printerName(id) {
-  return (_service.printers.find(p => p.id === id) || {}).name || id;
-}
-
 const _KIND_ICON = {
   lubrication:   '<path d="M12 2.7s6 6.2 6 10.6a6 6 0 0 1-12 0C6 8.900 12 2.700 12 2.700z"/>',
   nozzle:        '<path d="M8 3h8v5l-2 3v3l-2 3-2-3v-3L8 8z"/>',

@@ -39,6 +39,8 @@ function renderPrinter(printer) {
   const remaining = printer.status?.PrintInfo?.RemainTime ?? 0;
   const filamentMm = printer.filament_mm ?? 0;
   const filamentG  = printer.filament_g  ?? 0;
+  // One decimal for both, so a whole gram reads "10.0" next to "49.9".
+  const usedG      = Number(filamentG).toFixed(1);
   // The slicer's total for the file on the bed; 0 when Spooler never saw it.
   const plannedG   = Number(printer.filament_planned_g) || 0;
   const lightOn    = getLightOn(printer);
@@ -116,8 +118,8 @@ function renderPrinter(printer) {
           <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>
         </svg>
         <span>${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ${plannedG > 0
-          ? `${filamentG} / ${plannedG} g`
-          : `~${filamentG} g`}</span>
+          ? `${usedG} / ${plannedG.toFixed(1)} g`
+          : `~${usedG} g`}</span>
       </div>` : ""}
     </div>
     ` : ""}
