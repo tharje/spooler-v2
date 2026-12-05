@@ -745,6 +745,17 @@ main {
 .filament-info svg { width: 13px; height: 13px; color: var(--blue); flex-shrink: 0; }
 .filament-info span { color: var(--text); }
 
+/* Used-of-planned filament: the bar appears only when the slicer's total for
+   the file on the bed is known (Spooler saw the upload). */
+.filament-progress {
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.filament-progress div { height: 100%; background: var(--blue); border-radius: 2px; }
+
 /* ─── History side panel ──────────────────────────────────────────────────── */
 .panel-backdrop {
   display: none;
