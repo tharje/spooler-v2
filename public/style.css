@@ -2448,6 +2448,8 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 .req-job { margin-top: 6px; font-size: 12px; color: var(--text-dim-strong); word-break: break-word; }
 .req-reply { margin-top: 6px; font-size: 13px; font-style: italic; color: var(--text-dim-strong); white-space: pre-wrap; }
 .req-problem { margin-top: 6px; font-size: 12px; color: var(--red); }
+.req-dates { margin-top: 6px; font-size: 12px; color: var(--text-dim-strong); }
+.req-dates .req-late { color: var(--red); font-weight: 600; }
 .req-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
 .req-actions:empty { display: none; }
 .req-upload { cursor: pointer; }
@@ -2548,4 +2550,11 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 .service-card.queue-inbox { border: 1px dashed var(--blue); }
 .queue-board.has-inbox { grid-template-columns: repeat(5, minmax(190px, 1fr)); }
 .board-col[data-drop="inbox"] { border-style: dashed; border-color: var(--blue); }
+/* Print requests in the Inbox: a tag in place of "New", the request's details below its name */
+.queue-req-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; margin-right: 6px; border-radius: 999px;
+  vertical-align: 1px; color: #fff; background: var(--accent); }
+.queue-req-tag.is-approved { background: var(--green); }
+.queue-req .req-link, .queue-req .req-chips, .queue-req .req-note, .queue-req .req-reply { margin-top: 4px; }
+.queue-req .queue-job-reqs a { color: var(--accent); }
+.req-inbox-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; }
 
