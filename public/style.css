@@ -369,7 +369,23 @@ main {
   border-radius: 99px;
   height: 6px;
   overflow: hidden;
+  position: relative;
 }
+/* The slicer's pauses: a tick on the bar, and the next one's ETA below it. */
+.progress-pause {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: var(--yellow);
+  border-radius: 1px;
+}
+.progress-pause-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .progress-bar-fill {
   height: 100%;
   border-radius: 99px;

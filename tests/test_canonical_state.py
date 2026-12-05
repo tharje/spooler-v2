@@ -284,3 +284,21 @@ def test_canvas_skips_malformed_tray_entries():
 def test_canvas_without_trays_is_none():
     ci = {"active_tray_id": -1, "canvas_list": [{"canvas_id": 0, "tray_list": []}]}
     assert _p({"canvas_info": ci}).to_dict()["canvas"] is None
+
+
+def test_canonical_pauses_come_from_the_file_spooler_saw(monkeypatch):
+    import gcode
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {
+        "filament_used_g": 23.1, "layers": 40,
+        "pauses": [{"line": 10, "layer": 26, "z": "5.2"}],
+    })
+    d = _p({"PrintInfo": {"Filename": "box.gcode"}}).to_dict()
+    assert d["gcode_pauses"] == [{"layer": 26, "z": "5.2"}]
+    assert d["gcode_layers"] == 40
+
+
+def test_canonical_pauses_are_empty_without_metadata(monkeypatch):
+    import gcode
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {})
+    d = _p({"PrintInfo": {"Filename": "slicer-direct.gcode"}}).to_dict()
+    assert d["gcode_pauses"] == [] and d["gcode_layers"] is None
