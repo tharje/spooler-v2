@@ -17,6 +17,7 @@ The very first picture of each job, taken the moment the print starts (before
 it has put anything on the plate), is labelled "before".
 """
 
+import logging
 import asyncio
 import json
 import os
@@ -29,6 +30,8 @@ import config
 import state
 from features import is_enabled
 from snapshot import grab_jpeg
+
+log = logging.getLogger(__name__)
 
 PRINTING = {2, 3, 4, 13}              # printers.base.PRINTING_STATUSES
 LABELS = ("ok", "failed")
@@ -167,4 +170,4 @@ async def collect_loop() -> None:
             try:
                 await collect_printer(p)
             except Exception as e:
-                print(f"[Dataset] {p.name}: {type(e).__name__}")
+                log.warning(f"[Dataset] {p.name}: {type(e).__name__}")

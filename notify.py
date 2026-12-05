@@ -8,6 +8,7 @@ service can never stall printer monitoring or the other channels.
 """
 
 import concurrent.futures
+import logging
 import threading
 import uuid
 import time
@@ -21,6 +22,8 @@ import push
 import state
 from features import is_enabled
 from push import load_notif_settings
+
+log = logging.getLogger(__name__)
 
 # event -> key in notification_settings.json that switches it on/off
 EVENT_SETTING = {
@@ -226,8 +229,10 @@ def wants_image(event: str) -> bool:
 
 def should_send(n: Notification) -> bool:
     if not is_enabled("notifications"):
+        log.debug("[Notify] %s suppressed: notifications are off", n.event)
         return False
     if n.event != "test" and not is_event_on(n.event):
+        log.debug("[Notify] %s suppressed: the event is switched off", n.event)
         return False
     if n.event not in ALWAYS_SEND:
         key = (n.printer_id, n.event)
@@ -235,6 +240,8 @@ def should_send(n: Notification) -> bool:
         with _lock:
             last = _last_sent.get(key)
             if last is not None and now - last < MIN_INTERVAL_S:
+                log.debug("[Notify] %s suppressed: last one %.0f s ago (guard %d s)",
+                          n.event, now - last, MIN_INTERVAL_S)
                 return False
             _last_sent[key] = now
     return True
@@ -251,9 +258,9 @@ def _deliver(n: Notification, channels: list) -> None:
             else:
                 notifiers.send(name, n, get)
         except notifiers.NotifierError as e:
-            print(f"[Notify] {label} failed: {e}")
+            log.warning(f"[Notify] {label} failed: {e}")
         except Exception as e:  # a bug in one channel must not hide the others
-            print(f"[Notify] {label} error: {type(e).__name__}")
+            log.warning(f"[Notify] {label} error: {type(e).__name__}")
 
 
 def _user_channels(n: Notification) -> list:
@@ -289,7 +296,7 @@ def notify(n: Notification) -> bool:
     if not channels:
         return False
     names = [c[0] if isinstance(c, tuple) else c for c in channels]
-    print(f"[Notify] {n.event} ({n.printer_name or n.printer_id}) -> {', '.join(names)}")
+    log.info(f"[Notify] {n.event} ({n.printer_name or n.printer_id}) -> {', '.join(names)}")
     _executor.submit(_deliver, n, channels)
     return True
 
@@ -308,7 +315,7 @@ def notify_user(user: str, n: Notification) -> bool:
         channels += [(f"{user}/{name}", name, get) for name, get in user_channels.active(user)]
     if not channels:
         return False
-    print(f"[Notify] {n.event} -> {user}")
+    log.info(f"[Notify] {n.event} -> {user}")
     _executor.submit(_deliver, n, channels)
     return True
 

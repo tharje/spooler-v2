@@ -16,6 +16,7 @@ deliberately never represented here — a wrong value for those could lock the
 user out, so they stay env-var-only and read-only in the UI.
 """
 
+import logging
 import json
 import os
 import stat
@@ -26,6 +27,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from persistence import DATA_DIR, _atomic_write
+
+log = logging.getLogger(__name__)
 
 INTEGRATIONS_FILE = DATA_DIR / "integrations.json"
 _lock = threading.Lock()
@@ -288,7 +291,7 @@ def _dispatch(key: str, value) -> None:
             try:
                 callback(key, value)
             except Exception as e:
-                print(f"[Config] on_change callback for {key!r} failed: {e}")
+                log.warning(f"[Config] on_change callback for {key!r} failed: {e}")
 
 
 def on_change(prefix: str, callback) -> Callable[[], None]:

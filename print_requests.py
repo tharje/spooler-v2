@@ -36,6 +36,7 @@ DATA_DIR/requests/<request id>/<file> (the files sent with a request).
 
 import asyncio
 import json
+import logging
 import re
 import secrets
 import shutil
@@ -49,6 +50,8 @@ import job_queue
 import persistence
 from features import is_enabled
 from persistence import _atomic_write
+
+log = logging.getLogger(__name__)
 
 STAGES = ("new", "approved", "queued", "printing", "done", "declined")
 # Kinds of file that make sense to send with a request: models and pictures.
@@ -502,7 +505,7 @@ async def sync_loop() -> None:
         try:
             sync()
         except Exception as e:
-            print(f"[Requests] sync failed: {type(e).__name__}: {e}")
+            log.warning(f"[Requests] sync failed: {type(e).__name__}: {e}")
 
 
 # ── notifications ────────────────────────────────────────────────────────────

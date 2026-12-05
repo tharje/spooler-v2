@@ -7,6 +7,7 @@ Polls /api/v1/status and /api/v1/job every 2 seconds — PrusaLink has no push.
 
 import asyncio
 import json
+import logging
 import math
 import urllib.error
 import urllib.parse
@@ -16,6 +17,8 @@ import state
 from printers.base import PrinterConnection
 from uploads import UploadError, forward_timeout, put_file
 from printers.protocol import CMD_PAUSE, CMD_RESUME, CMD_STOP
+
+log = logging.getLogger(__name__)
 
 POLL_INTERVAL = 2.0
 
@@ -63,7 +66,7 @@ class PrusaConnection(PrinterConnection):
     # ── Connection loop ───────────────────────────────────────────────────────
 
     async def connect(self) -> None:
-        print(f"[Printer {self.name}] Connecting to PrusaLink at {self._base} …")
+        log.info(f"[Printer {self.name}] Connecting to PrusaLink at {self._base} …")
         fail_streak = 0
         while True:
             try:
@@ -75,7 +78,7 @@ class PrusaConnection(PrinterConnection):
                 fail_streak = 0
                 if not self.connected:
                     self.connected = True
-                    print(f"[Printer {self.name}] Connected!")
+                    log.info(f"[Printer {self.name}] Connected!")
                     self._track_connection_for_notifications()
                     await self._fetch_version()
                     await self._broadcast_state()
@@ -85,7 +88,7 @@ class PrusaConnection(PrinterConnection):
             except Exception as e:
                 fail_streak += 1
                 if self.connected or fail_streak == 1:
-                    print(f"[Printer {self.name}] Error: {e}")
+                    log.warning(f"[Printer {self.name}] Error: {e}")
                 if self.connected:
                     self.connected = False
                     await self._broadcast_state()
@@ -104,7 +107,7 @@ class PrusaConnection(PrinterConnection):
                 self.attrs = {**(self.attrs or {}), "FirmwareVersion": str(version)}
                 self._note_firmware()
         except Exception as e:
-            print(f"[Printer {self.name}] Could not read the firmware version: {type(e).__name__}")
+            log.warning(f"[Printer {self.name}] Could not read the firmware version: {type(e).__name__}")
 
     async def _safe_job(self) -> dict:
         try:
@@ -175,7 +178,7 @@ class PrusaConnection(PrinterConnection):
                         wt  = fg.get("weight") or fg.get("total", {}).get("weight")
                         if wt:
                             self._expected_filament_g = float(wt)
-                            print(f"[Printer {self.name}] Expected filament: {wt}g")
+                            log.info(f"[Printer {self.name}] Expected filament: {wt}g")
                             return
                         if vol:
                             self._expected_filament_g = float(vol) * (self.filament_density or 1.24)
@@ -201,7 +204,7 @@ class PrusaConnection(PrinterConnection):
             await self._req("PUT", "/api/v1/job", {"action": action})
             return True
         except Exception as e:
-            print(f"[Printer {self.name}] Job '{action}' failed: {e}")
+            log.warning(f"[Printer {self.name}] Job '{action}' failed: {e}")
             return False
 
     async def _job_delete(self) -> bool:
@@ -209,7 +212,7 @@ class PrusaConnection(PrinterConnection):
             await self._req("DELETE", "/api/v1/job")
             return True
         except Exception as e:
-            print(f"[Printer {self.name}] Stop failed: {e}")
+            log.warning(f"[Printer {self.name}] Stop failed: {e}")
             return False
 
     # ── File operations ────────────────────────────────────────────────────────
@@ -290,12 +293,12 @@ class PrusaConnection(PrinterConnection):
             except urllib.error.HTTPError as e:
                 if e.code == 404:
                     continue
-                print(f"[Printer {self.name}] Start print error {e.code}: {e}")
+                log.warning(f"[Printer {self.name}] Start print error {e.code}: {e}")
                 return False
             except Exception as e:
-                print(f"[Printer {self.name}] Start print failed: {e}")
+                log.warning(f"[Printer {self.name}] Start print failed: {e}")
                 return False
-        print(f"[Printer {self.name}] File not found for print: {filename}")
+        log.info(f"[Printer {self.name}] File not found for print: {filename}")
         return False
 
     async def delete_file_prusa(self, filename: str) -> bool:
@@ -307,7 +310,7 @@ class PrusaConnection(PrinterConnection):
             except urllib.error.HTTPError as e:
                 if e.code == 404:
                     continue
-                print(f"[Printer {self.name}] Delete error {e.code}: {e}")
+                log.warning(f"[Printer {self.name}] Delete error {e.code}: {e}")
                 return False
-        print(f"[Printer {self.name}] File not found for delete: {filename}")
+        log.info(f"[Printer {self.name}] File not found for delete: {filename}")
         return False

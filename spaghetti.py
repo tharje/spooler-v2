@@ -12,6 +12,7 @@ ever done to the printer.
 
 import asyncio
 import json
+import logging
 import secrets
 import threading
 import time
@@ -21,6 +22,8 @@ import urllib.request
 import config
 import state
 from features import is_enabled
+
+log = logging.getLogger(__name__)
 
 PRINTING = {2, 3, 4, 13}              # printers.base.PRINTING_STATUSES
 IMAGE_TTL_S = 30
@@ -170,7 +173,7 @@ async def check_printer(p, s: dict) -> None:
     try:
         found = await asyncio.get_running_loop().run_in_executor(None, ask_detector, jpeg, s)
     except DetectError as e:
-        print(f"[Spaghetti] {p.name}: {e}")
+        log.warning(f"[Spaghetti] {p.name}: {e}")
         _status[p.id] = {"state": "unavailable", "bad": 0, "frames": s["frames"], "at": time.time()}
         await p._broadcast_state()
         return
@@ -192,4 +195,4 @@ async def watch_loop() -> None:
             try:
                 await check_printer(p, s)
             except Exception as e:
-                print(f"[Spaghetti] {p.name}: {type(e).__name__}")
+                log.warning(f"[Spaghetti] {p.name}: {type(e).__name__}")

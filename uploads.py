@@ -6,6 +6,7 @@ and a streaming multipart/form-data sender for protocols that need one.
 
 import hashlib
 import http.client
+import logging
 import os
 import re
 import time
@@ -13,6 +14,8 @@ import uuid
 from pathlib import Path
 
 from persistence import DATA_DIR
+
+log = logging.getLogger(__name__)
 
 UPLOAD_DIR = DATA_DIR / "uploads"
 CHUNK = 256 * 1024
@@ -120,7 +123,7 @@ def on_file_uploaded(printer_id: str, local_path: Path, filename: str) -> None:
         import gcode
         gcode.meta_for_file(local_path, filename)
     except Exception as e:
-        print(f"[Upload] g-code metadata skipped ({e})")
+        log.warning(f"[Upload] g-code metadata skipped ({e})")
 
 
 def post_multipart_file(host: str, port: int, path: str, fields: dict, file_field: str,

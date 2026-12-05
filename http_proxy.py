@@ -6,6 +6,7 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 
 import http.client
 import camera_hub
+import logging
 from http_common import HandlerBase
 import state
 import urllib.error
@@ -13,6 +14,8 @@ import urllib.parse
 import urllib.request
 from features import requires_feature
 from spoolman import get_spoolman_url, spoolman_auth_header
+
+log = logging.getLogger(__name__)
 
 
 
@@ -23,7 +26,7 @@ class ProxyMixin(HandlerBase):
         printer_id = urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])
         p = state.printers.get(printer_id)
         if not p or not p.camera_url:
-            print(f"[Camera] {p.name if p else printer_id}: no camera address known (yet)")
+            log.info(f"[Camera] {p.name if p else printer_id}: no camera address known (yet)")
             self._json({"error": "Camera not available"}, 404)
             return
         # One shared connection to the printer's camera, however many viewers
@@ -33,11 +36,11 @@ class ProxyMixin(HandlerBase):
             try:
                 first = sub.next(timeout=10)
             except Exception as e:
-                print(f"[Camera] {p.name}: could not start the camera stream ({type(e).__name__}: {e})")
+                log.warning(f"[Camera] {p.name}: could not start the camera stream ({type(e).__name__}: {e})")
                 self._json({"error": "camera unavailable"}, 503)   # before headers: still answerable
                 return
             if first is None:
-                print(f"[Camera] {p.name}: the printer's camera gave no picture")
+                log.info(f"[Camera] {p.name}: the printer's camera gave no picture")
                 self._json({"error": "camera returned no picture"}, 503)
                 return
             self.send_response(200)
@@ -54,7 +57,7 @@ class ProxyMixin(HandlerBase):
             pass    # the browser closed the picture
         except Exception as e:
             # headers are already out — nothing better to answer with; log it
-            print(f"[Camera] {p.name}: could not serve the camera ({type(e).__name__}: {e})")
+            log.warning(f"[Camera] {p.name}: could not serve the camera ({type(e).__name__}: {e})")
         finally:
             sub.close()
 
@@ -84,8 +87,7 @@ class ProxyMixin(HandlerBase):
             conn = http.client.HTTPConnection(p.ip, 80, timeout=5)
             conn.request("GET", path, headers={})
             resp = conn.getresponse()
-            if state.DEBUG:
-                print(f"[thumb] {bare_name!r} → {resp.status}")
+            log.debug(f"[thumb] {bare_name!r} → {resp.status}")
             if resp.status == 200:
                 data = resp.read(2 * 1024 * 1024)
                 ct   = resp.getheader("Content-Type", "image/png")
@@ -97,8 +99,7 @@ class ProxyMixin(HandlerBase):
                 self.wfile.write(data)
                 return
         except Exception as e:
-            if state.DEBUG:
-                print(f"[thumb] exception for {bare_name!r}: {e}")
+            log.warning(f"[thumb] exception for {bare_name!r}: {e}")
         finally:
             if conn:
                 try:

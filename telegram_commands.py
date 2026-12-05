@@ -13,6 +13,7 @@ afterwards: a message older than MAX_AGE_S is skipped.
 
 import asyncio
 import json
+import logging
 import time
 import urllib.error
 import urllib.request
@@ -21,6 +22,8 @@ import config
 import state
 from features import is_enabled
 from notifiers import _multipart
+
+log = logging.getLogger(__name__)
 
 POLL_TIMEOUT_S = 25          # Telegram holds getUpdates open this long
 REQUEST_TIMEOUT_S = 10.0     # sendMessage / sendPhoto / setMyCommands
@@ -278,7 +281,7 @@ async def poll_loop() -> None:
             last_error = ""
         except TelegramError as e:
             if str(e) != last_error:
-                print(f"[Telegram commands] {e}")
+                log.warning(f"[Telegram commands] {e}")
                 last_error = str(e)
             await asyncio.sleep(ERROR_SLEEP_S)
             continue
@@ -293,6 +296,6 @@ async def poll_loop() -> None:
             try:
                 await handle(msg)
             except TelegramError as e:
-                print(f"[Telegram commands] reply failed: {e}")
+                log.warning(f"[Telegram commands] reply failed: {e}")
             except Exception as e:      # one bad command must not stop the loop
-                print(f"[Telegram commands] {type(e).__name__} while answering")
+                log.warning(f"[Telegram commands] {type(e).__name__} while answering")

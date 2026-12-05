@@ -8,12 +8,15 @@ ends. The guard only runs while advanced control is turned on.
 """
 
 import asyncio
+import logging
 import time
 
 import config
 import control
 import features
 import state
+
+log = logging.getLogger(__name__)
 
 CHECK_INTERVAL_S = 20
 # Display states in which a heater target means someone left it on.
@@ -71,14 +74,14 @@ async def check_once(now: float | None = None) -> list:
             ok = await printer.heaters_off(heaters)
             control.log_command(GUARD_USER, printer, "heaters_off", {"idle_min": limit},
                                 "ok" if ok else "Not supported by this printer yet")
-            print(f"[Idle guard] {printer.name}: heaters on for {limit} min without printing, "
+            log.warning(f"[Idle guard] {printer.name}: heaters on for {limit} min without printing, "
                   f"{'switched off' if ok else 'could not switch off'}")
             # Start over either way, so a printer that can't do it isn't retried every pass.
             _since.pop(pid, None)
             if ok:
                 switched.append(pid)
         except Exception as e:
-            print(f"[Idle guard] {getattr(printer, 'name', pid)}: {type(e).__name__}: {e}")
+            log.warning(f"[Idle guard] {getattr(printer, 'name', pid)}: {type(e).__name__}: {e}")
     return switched
 
 

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import http.client
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -19,6 +20,8 @@ from persistence import FILAMENT_DENSITY
 import notify
 from push import load_notif_settings
 from state import broadcast_to_browsers
+
+log = logging.getLogger(__name__)
 
 
 def _printer_location(printer_id: str) -> str:
@@ -108,9 +111,9 @@ def get_spoolman_db() -> list:
         with urllib.request.urlopen(SPOOLMAN_DB_URL, timeout=10) as resp:
             _spoolman_db = json.loads(resp.read())
             _spoolman_db_fetched = time.time()
-            print(f"[SpoolmanDB] Loaded {len(_spoolman_db)} filaments")
+            log.info(f"[SpoolmanDB] Loaded {len(_spoolman_db)} filaments")
     except Exception as e:
-        print(f"[SpoolmanDB] Fetch failed: {e}")
+        log.warning(f"[SpoolmanDB] Fetch failed: {e}")
         if _spoolman_db is None:
             _spoolman_db = []
     return _spoolman_db
@@ -128,8 +131,11 @@ def fetch_spool_index() -> dict:
     spool's initial weight -- the denominator of the remaining percentage,
     the same value the browser and the spool_low logic use."""
     url = f"{get_spoolman_url()}/api/v1/spool?allow_archived=true"
+    started = time.monotonic()
     with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
         data = json.loads(resp.read())
+    log.debug("[Spoolman] fetched %d spool(s) in %.0f ms",
+              len(data), (time.monotonic() - started) * 1000)
     index = {}
     for sp in data:
         f = sp.get("filament") or {}
@@ -255,6 +261,8 @@ def rebuild_tray_spools() -> None:
         trays.sort(key=lambda t: t["tray_id"])
         out[pid] = trays
     _state.tray_spools = out
+    log.debug("[Spoolman] tray join: %d printer(s), %d link(s), %d stale",
+              len(out), sum(len(t) for t in out.values()), int(stale))
 
 
 def refresh_spool_snapshot() -> None:
@@ -305,7 +313,7 @@ def start_refresher(interval: float = SPOOL_REFRESH_INTERVAL) -> None:
             try:
                 refresh_spool_snapshot()
             except Exception as e:
-                print(f"[Spoolman] inventory refresh failed ({type(e).__name__}: {e})")
+                log.warning(f"[Spoolman] inventory refresh failed ({type(e).__name__}: {e})")
             if stop.wait(interval):
                 return
 
@@ -422,9 +430,9 @@ def spoolman_set_location(spool_id: int, printer_id: str) -> None:
             method="PATCH", body=json.dumps({"location": loc}).encode(),
         )
         urllib.request.urlopen(req, timeout=3).close()
-        print(f"[Spoolman] Spool {spool_id} location → {loc}")
+        log.info(f"[Spoolman] Spool {spool_id} location → {loc}")
     except Exception as e:
-        print(f"[Spoolman] Set location skipped ({e})")
+        log.warning(f"[Spoolman] Set location skipped ({e})")
 
 
 def spoolman_release(spool_id: int, printer_id: str) -> None:
@@ -448,9 +456,9 @@ def spoolman_release(spool_id: int, printer_id: str) -> None:
             method="PATCH", body=json.dumps({"location": ""}).encode(),
         )
         urllib.request.urlopen(req, timeout=3).close()
-        print(f"[Spoolman] Spool {spool_id} location cleared (no longer in {loc})")
+        log.info(f"[Spoolman] Spool {spool_id} location cleared (no longer in {loc})")
     except Exception as e:
-        print(f"[Spoolman] Release skipped ({e})")
+        log.warning(f"[Spoolman] Release skipped ({e})")
 
 
 def _notify_spool_level(
