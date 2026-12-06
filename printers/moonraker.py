@@ -60,8 +60,10 @@ def categorize_moonraker_message(message: str) -> str:
 
 
 class MoonrakerConnection(PrinterConnection):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, printer_type="moonraker", **kwargs)
+    def __init__(self, printer_id: str, ip: str, name: str,
+                 mainboard_id: str = "", access_code: str = "") -> None:
+        super().__init__(printer_id, ip, name, mainboard_id,
+                         printer_type="moonraker", access_code=access_code)
         self._base = f"http://{self.ip}:7125"
         self._expected_filament_mm = 0.0
         self._expected_print_time_s = 0

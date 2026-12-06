@@ -10,6 +10,7 @@ import secrets
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 import state
 from persistence import dump_raw_message
@@ -152,9 +153,11 @@ class CC2Connection(PrinterConnection):
               # Firmware refuses box_fan (error 1009) while printing
               "fan_chamber": {"idle_only": True}}
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, printer_type="cc2", **kwargs)
-        self._mqtt_client      = None
+    def __init__(self, printer_id: str, ip: str, name: str,
+                 mainboard_id: str = "", access_code: str = "") -> None:
+        super().__init__(printer_id, ip, name, mainboard_id,
+                         printer_type="cc2", access_code=access_code)
+        self._mqtt_client: Any = None
         self._mqtt_serial: str | None = None
         self._mqtt_client_id: str | None = None
         self._mqtt_request_id: str | None = None
@@ -275,6 +278,8 @@ class CC2Connection(PrinterConnection):
         self._unanswered = 0
         self._mqtt_request_id = uuid.uuid4().hex[:16]
         try:
+            if self._mqtt_client is None:
+                return
             await self._mqtt_client.publish(
                 f"elegoo/{self._mqtt_serial}/api_register",
                 json.dumps({"client_id": self._mqtt_client_id, "request_id": self._mqtt_request_id}),

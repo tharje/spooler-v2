@@ -658,7 +658,9 @@ async def _owner():
     """Single serialized actor: the only task that touches the connection or
     the lifecycle state. Runs until cancelled; its own errors are contained."""
     while True:
-        _wake.clear()
+        wake = _wake
+        assert wake is not None      # _ensure_owner sets it before spawning the owner
+        wake.clear()
         # A poke counted before this clear has set the event (or queues its
         # set after it — a spurious wake at worst): the fresh desired-state
         # reads below act on it either way. Lost wakes are impossible.
@@ -674,7 +676,7 @@ async def _owner():
             # entities forever. A poke ends the nap early.
             await _sleep_or_wake(_CLEAR_RETRY_S)
         else:
-            await _wake.wait()
+            await wake.wait()
 
 
 async def _sleep_or_wake(timeout: float) -> None:

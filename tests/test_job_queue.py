@@ -616,6 +616,29 @@ def test_confirm_route_passes_the_dialog_choices(monkeypatch):
     assert got == [(200, {"ok": True, "job": {"printer": "p1", "opts": {"leveling": True, "timelapse": False, "smooth_plate": False}}})]
 
 
+def test_confirm_route_answers_503_before_the_ws_loop_exists(monkeypatch):
+    """Startup: the asyncio loop is not adopted yet. Handing None to
+    run_coroutine_threadsafe used to fall through to the generic handler and
+    answer 500; say "Server not ready" and start nothing instead."""
+    import http_admin
+    import http_handler
+    h = http_handler.SPHandler.__new__(http_handler.SPHandler)
+    h.path = "/api/queue/p1/confirm"
+    h._can_see_printer = lambda pid: True
+    h._read_body = lambda: b'{"print_opts": {"leveling": true}}'
+    got = []
+    h._json = lambda body, code=200: got.append((code, body))
+    started = []
+
+    async def confirm(*args, **kwargs):
+        started.append(args)
+    monkeypatch.setattr(job_queue, "confirm_plate_cleared", confirm)
+    monkeypatch.setattr(http_admin.http_common, "ws_loop", lambda: None)
+    h._handle_queue_confirm()
+    assert got == [(503, {"error": "Server not ready"})]
+    assert started == []
+
+
 def test_queue_upload_route_takes_its_query():
     """The app posts files to /api/queue/upload?name=...&printer_id=...: the route must match
     with the query on, or every upload answers 404 Not found."""

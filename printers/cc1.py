@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+from typing import Any
 
 import state
 from persistence import dump_raw_message
@@ -96,14 +97,16 @@ class CC1Connection(PrinterConnection):
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True}}
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, printer_type="cc1", **kwargs)
-        self.ws = None
+    def __init__(self, printer_id: str, ip: str, name: str,
+                 mainboard_id: str = "", access_code: str = "") -> None:
+        super().__init__(printer_id, ip, name, mainboard_id,
+                         printer_type="cc1", access_code=access_code)
+        self.ws: Any = None
         self._cached_filename     = ""
         self._prev_active_tray_id = -2   # sentinel: not yet seen
-        self._canvas_poll_task    = None
+        self._canvas_poll_task: asyncio.Task | None = None
         self._warned_slots        = False
-        self._start_ack           = None   # Future for the Ack of the pending start command
+        self._start_ack: asyncio.Future | None = None   # Future for the Ack of the pending start command
 
     async def connect(self) -> None:
         self._prev_active_tray_id = -2
@@ -328,7 +331,7 @@ class CC1Connection(PrinterConnection):
             self._on_tray_change(spool_id, from_idle=from_idle)
             log.info(f"[Printer {self.name}] Active tray changed → {active_tray}, spool {spool_id}")
 
-    async def _handle_message(self, raw: str) -> None:
+    async def _handle_message(self, raw: str | bytes) -> None:
         self._mark_seen()
         dump_raw_message(self.id, "cc1_ws", raw)
         try:
