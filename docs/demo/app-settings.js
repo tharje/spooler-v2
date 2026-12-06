@@ -977,6 +977,8 @@ function _buttonEditorHtml(b) {
     <div class="webhook-editor">
       <label class="input-label">Label<input class="input" data-field="label" maxlength="40" placeholder="Power printer" value="${escAttr(b.label || "")}" /></label>
       <label class="input-label">Webhook URL<input class="input" data-field="url" placeholder="https://home.example/api/webhook/…" value="${escAttr(b.url || "")}" /></label>
+      <label class="input-label">API token (optional)<input class="input" type="password" data-field="token" autocomplete="new-password" placeholder="Bearer token for an authenticated API" value="${escAttr(b.token || "")}" /></label>
+      <span class="input-hint">Sent as an Authorization: Bearer header. Use it to call Home Assistant's REST API directly, e.g. /api/services/switch/toggle with a JSON body {"entity_id": "switch.plug"}.</span>
       <label class="input-label">Method
         <select class="input" data-field="method">
           <option${b.method === "GET" ? "" : " selected"}>POST</option>
@@ -1120,6 +1122,7 @@ function _saveButtonRow(row) {
     kind,
     confirm: _rowField(row, "confirm").checked,
     placement,
+    token: _rowField(row, "token").value.trim() || null,
   });
 }
 
@@ -1142,7 +1145,7 @@ document.getElementById("btn-settings-back-buttons")?.addEventListener("click", 
 document.getElementById("btn-settings-add-button")?.addEventListener("click", () => {
   _newButtonDraft = {
     label: "", url: "", method: "POST", body: null,
-    when: "any", confirm: false, placement: null,
+    when: "any", confirm: false, placement: null, token: null,
   };
   _renderSettingsButtons();
 });

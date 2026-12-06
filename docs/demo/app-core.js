@@ -51,6 +51,7 @@ let history  = []; // print history log
 let spools   = []; // spool inventory from Spoolman
 let trayMap  = {}; // printer_id → { tray_id_str → spoolman_spool_id }
 let buttons  = []; // webhook buttons from buttons.json (see buttons.py)
+let buttonStates = {}; // power button id → "on"/"off", as last reported or assumed
 let features = {}; // key → {name, description, enabled, locked, missing, risky, requires}
 
 function featureEnabled(key) {
@@ -338,6 +339,8 @@ function handleMessage(msg) {
       break;
     case "buttons":
       buttons = msg.buttons || [];
+      buttonStates = {};
+      buttons.forEach(b => { if (b.state) buttonStates[b.id] = b.state; });
       renderSidebarButtons();
       Object.values(printers).forEach(p => renderPrinter(p));
       // The settings list reads the same array; refresh it in place so a save
@@ -353,14 +356,29 @@ function handleMessage(msg) {
     case "buttons_saved":
       if (!msg.button) break;             // unknown id: the server sends an error instead
       buttons = buttons.filter(b => b.id !== msg.button.id).concat([msg.button]);
+      // A save can change the target, so the old state no longer applies.
+      delete buttonStates[msg.button.id];
+      if (msg.button.state) buttonStates[msg.button.id] = msg.button.state;
       renderSidebarButtons();
       Object.values(printers).forEach(p => renderPrinter(p));
       if (typeof _onButtonSaved === "function") _onButtonSaved(msg.button);
       else if (typeof _renderSettingsButtons === "function") _renderSettingsButtons();
       break;
     case "button_result":
+      if (msg.state) {
+        buttonStates[msg.button_id] = msg.state;
+        Object.values(printers).forEach(p => renderPrinter(p));
+      }
       if (msg.ok) toast(`${msg.label}: sent (HTTP ${msg.status})`);
       else toast(`${msg.label}: ${msg.error || "failed"}`, true);
+      break;
+    case "button_state":
+      // Another browser pressed the same power button: keep every client on
+      // the same state.
+      if (msg.button_id && msg.state) {
+        buttonStates[msg.button_id] = msg.state;
+        Object.values(printers).forEach(p => renderPrinter(p));
+      }
       break;
     case "features_changed":
       _applyFeatures(msg.features || []);

@@ -179,7 +179,12 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
             # printer (or the button) through the list.
             if placement is not None and not _ws_can_see(ws, placement):
                 continue
-            listing.append(b if full else buttons.public_view(b))
+            entry = b if full else buttons.public_view(b)
+            if (b.get("kind") or "webhook") == "power":
+                # The switch state is not sensitive; every client that may
+                # see the button gets it, so all browsers show the same state.
+                entry = {**entry, "state": buttons.get_state(b["id"])}
+            listing.append(entry)
         await ws.send(json.dumps({"type": "buttons", "buttons": listing}))
         return
 
@@ -193,6 +198,7 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
                 "kind": msg.get("kind") or "webhook",
                 "confirm": bool(msg.get("confirm")),
                 "placement": msg.get("placement") or None,
+                "token": msg.get("token") or None,
             }
             placement = fields["placement"]
             if placement is not None and placement not in state.printers:
@@ -252,6 +258,10 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
     res = await loop.run_in_executor(None, buttons.fire_button, b, printer, _ws_user(ws))
     await ws.send(json.dumps({"type": "button_result", "button_id": b["id"],
                               "label": b.get("label"), **res}))
+    if res.get("state") is not None:
+        await state.broadcast_to_browsers({"type": "button_state",
+                                           "button_id": b["id"],
+                                           "state": res["state"]})
 
 
 async def handle_browser_message(ws, raw: str) -> None:
