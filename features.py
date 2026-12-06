@@ -325,7 +325,8 @@ def requires_feature(key: str):
                 self._json({"error": "feature_disabled", "feature": key}, 403)
                 return
             return fn(self, *args, **kwargs)
-        wrapper._feature_gate = key  # introspectable for tests
+        # introspectable for tests
+        wrapper._feature_gate = key  # type: ignore[attr-defined]
         return wrapper
     return decorator
 

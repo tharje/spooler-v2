@@ -1118,13 +1118,33 @@ function _buttonRowHtml(b) {
     </details>`;
 }
 
+// A background refresh (tab focus alone re-fetches the button list) must not
+// wipe what someone is typing. Every open editor's fields are carried across
+// the re-render; collapsed rows take the fresh server data.
 function _renderSettingsButtons() {
   const box = document.getElementById("settings-button-list");
   if (!box) return;
+  const typed = {};
+  box.querySelectorAll("details.webhook-button[open]").forEach(d => {
+    const fields = {};
+    d.querySelectorAll("[data-field]").forEach(el => {
+      fields[el.dataset.field] = el.type === "checkbox" ? el.checked : el.value;
+    });
+    typed[d.dataset.buttonId || "__new__"] = fields;
+  });
   const rows = [];
   if (_newButtonDraft) rows.push(_buttonRowHtml(_newButtonDraft));
   rows.push(...buttons.map(_buttonRowHtml));
   box.innerHTML = rows.length ? rows.join("") : `<p class="me-note">No buttons yet.</p>`;
+  box.querySelectorAll("details.webhook-button").forEach(d => {
+    const keep = typed[d.dataset.buttonId || "__new__"];
+    if (!keep) return;
+    d.querySelectorAll("[data-field]").forEach(el => {
+      if (!(el.dataset.field in keep)) return;
+      if (el.type === "checkbox") el.checked = keep[el.dataset.field];
+      else el.value = keep[el.dataset.field];
+    });
+  });
   box.querySelectorAll("details.webhook-button").forEach(d => {
     const key = d.dataset.buttonId || "__new__";
     d.addEventListener("toggle", () => {

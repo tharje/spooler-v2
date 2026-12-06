@@ -35,8 +35,10 @@ _STATE_MAP = {
 
 
 class PrusaConnection(PrinterConnection):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, printer_type="prusa", **kwargs)
+    def __init__(self, printer_id: str, ip: str, name: str,
+                 mainboard_id: str = "", access_code: str = "") -> None:
+        super().__init__(printer_id, ip, name, mainboard_id,
+                         printer_type="prusa", access_code=access_code)
         self._base = f"http://{self.ip}"
         self._expected_filament_g = 0.0
         self._last_filename       = ""
