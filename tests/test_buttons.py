@@ -8,6 +8,7 @@ import pytest
 
 import buttons
 import control
+from fake_vendor import serve
 
 
 # ── Loopback HTTP server: records what Spooler sent, never touches network ──
@@ -21,6 +22,7 @@ class _Recorder(BaseHTTPRequestHandler):
             "method": self.command, "path": self.path,
             "body": self.rfile.read(length).decode() if length else None,
             "content_type": self.headers.get("Content-Type"),
+            "authorization": self.headers.get("Authorization"),
         }
         status, payload = _Recorder.response
         self.send_response(status)
@@ -116,6 +118,127 @@ class TestFiring:
         res = buttons.fire_button(b, off, user="ralf")
         assert res["ok"] is True
 
+    # ── power-button state ──────────────────────────────────────────────────
+
+    @pytest.mark.parametrize("body, expected", [
+        (b'{"state": "on"}', "on"),
+        (b'{"state": "OFF"}', "off"),
+        (b'{"POWER": "ON"}', "on"),                       # Tasmota
+        (b'{"ison": true}', "on"),                        # Shelly
+        (b'{"power": 0}', "off"),
+        (b'{"on": false}', "off"),
+        (b'{"entity_id": "switch.plug", "state": "on"}', "on"),   # HA REST state
+        (b'true', "on"),
+        (b'"off"', "off"),
+        (b'off', "off"),
+        (b'state=on', "on"),
+    ])
+    def test_power_button_reads_the_state_from_common_response_shapes(self, loopback, body, expected):
+        _Recorder.response = (200, body)
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["state"] == expected
+        assert buttons.get_state(b["id"]) == expected
+
+    def test_power_button_is_optimistic_when_the_response_has_no_state(self, loopback):
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        p = _StatePrinter(connected=True)
+        assert buttons.fire_button(b, p, user="ralf")["state"] == "off"   # plug was on
+        assert buttons.fire_button(b, p, user="ralf")["state"] == "on"    # flips back
+
+    def test_power_button_optimistically_assumes_on_when_the_printer_is_off(self, loopback):
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        res = buttons.fire_button(b, _StatePrinter(connected=False), user="ralf")
+        assert res["state"] == "on"
+
+    def test_unexpected_power_response_falls_back_to_optimistic(self, loopback):
+        _Recorder.response = (200, b"<html>not a state</html>")
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        res = buttons.fire_button(b, _StatePrinter(connected=True), user="ralf")
+        assert res["state"] == "off"
+
+    def test_failed_power_press_leaves_the_state_alone(self, loopback):
+        _Recorder.response = (200, b'{"state": "on"}')
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        buttons.fire_button(b, _StatePrinter(), user="ralf")
+        _Recorder.response = (500, b'{"state": "off"}')
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["ok"] is False and "state" not in res
+        assert buttons.get_state(b["id"]) == "on"
+
+    def test_webhook_button_does_not_gain_a_state(self, loopback):
+        b = buttons.add_button("Ping", loopback)
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert "state" not in res
+
+    def test_removing_a_power_button_forgets_its_state(self, loopback):
+        _Recorder.response = (200, b'{"state": "on"}')
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        buttons.fire_button(b, _StatePrinter(), user="ralf")
+        buttons.remove_button(b["id"])
+        assert buttons.get_state(b["id"]) is None
+
+    def test_updating_a_power_button_forgets_its_state(self, loopback):
+        _Recorder.response = (200, b'{"state": "on"}')
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        buttons.fire_button(b, _StatePrinter(), user="ralf")
+        buttons.update_button(b["id"], label="Plug")
+        assert buttons.get_state(b["id"]) is None
+
+    # ── bearer token (Home Assistant REST API and similar) ──────────────────
+
+    def test_button_token_is_sent_as_a_bearer_header(self, loopback):
+        b = buttons.add_button("Power", loopback, token="tok_123")
+        buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert _Recorder.last["authorization"] == "Bearer tok_123"
+
+    def test_button_without_a_token_sends_no_authorization_header(self, loopback):
+        b = buttons.add_button("Ping", loopback)
+        buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert _Recorder.last["authorization"] is None
+
+    def test_token_with_a_newline_is_rejected(self):
+        with pytest.raises(ValueError):
+            buttons.add_button("X", "https://example.com/x", token="bad\ntoken")
+
+    def test_empty_token_is_stored_as_none(self):
+        b = buttons.add_button("X", "https://example.com/x", token="   ")
+        assert b["token"] is None
+
+    # ── Home Assistant's changed-states response ───────────────────────────
+
+    def test_ha_changed_states_array_reports_the_state(self, loopback):
+        _Recorder.response = (200, b'[{"entity_id":"switch.plug","state":"on","attributes":{}}]')
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1",
+                               body='{"entity_id":"switch.plug"}')
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["state"] == "on"
+
+    def test_ha_changed_states_prefers_the_requested_entity(self, loopback):
+        _Recorder.response = (200, b'[{"entity_id":"light.other","state":"on"},'
+                                   b'{"entity_id":"switch.plug","state":"off"}]')
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1",
+                               body='{"entity_id":"switch.plug"}')
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["state"] == "off"
+
+    def test_empty_changed_states_keeps_a_known_state(self, loopback):
+        _Recorder.response = (200, b'[{"entity_id":"switch.plug","state":"on"}]')
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1",
+                               body='{"entity_id":"switch.plug"}')
+        buttons.fire_button(b, _StatePrinter(), user="ralf")
+        _Recorder.response = (200, b'[]')      # the switch was already on
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["state"] == "on"
+
+    def test_return_response_shape_reports_the_state(self, loopback):
+        _Recorder.response = (200, b'{"changed_states":[{"entity_id":"switch.plug","state":"off"}],'
+                                   b'"service_response":{}}')
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1",
+                               body='{"entity_id":"switch.plug"}')
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["state"] == "off"
+
 
 class TestAudit:
     def test_global_press_appears_in_a_filtered_log(self, loopback):
@@ -194,6 +317,49 @@ class TestWsPermissions:
         ws = await _do("boss", action="run_button", button_id=b["id"])
         result = next(m for m in ws.sent if m.get("type") == "button_result")
         assert result["ok"] is True and result["status"] == 200
+
+    async def test_run_button_returns_and_broadcasts_the_power_state(self, ws_env, loopback, monkeypatch):
+        broadcasts = []
+
+        async def capture(msg):
+            broadcasts.append(msg)
+
+        monkeypatch.setattr(state, "broadcast_to_browsers", capture)
+        _Recorder.response = (200, b'{"state": "off"}')
+        b = buttons.add_button("Power", loopback, kind="power", placement="a")
+        ws = await _do("boss", action="run_button", button_id=b["id"])
+        result = next(m for m in ws.sent if m.get("type") == "button_result")
+        assert result["state"] == "off"
+        assert {"type": "button_state", "button_id": b["id"], "state": "off"} in broadcasts
+
+    async def test_list_buttons_includes_the_power_state_for_every_client(self, ws_env, loopback):
+        _Recorder.response = (200, b'{"state": "on"}')
+        b = buttons.add_button("Power", loopback, kind="power", placement="a")
+        buttons.fire_button(b, _StatePrinter(pid="a"), user="boss")
+        ws = await _do("watcher", action="list_buttons")
+        listing = next(m for m in ws.sent if m.get("type") == "buttons")["buttons"]
+        entry = next(x for x in listing if x["id"] == b["id"])
+        assert entry["state"] == "on" and "url" not in entry
+
+    async def test_token_is_hidden_from_viewers_and_kept_for_admins(self, ws_env, loopback):
+        b = buttons.add_button("X", loopback, placement="a", token="tok_123")
+        watcher = await _do("watcher", action="list_buttons")
+        entry = next(x for x in next(m for m in watcher.sent if m.get("type") == "buttons")["buttons"]
+                     if x["id"] == b["id"])
+        assert "token" not in entry and "url" not in entry
+        admin = await _do("boss", action="list_buttons")
+        entry = next(x for x in next(m for m in admin.sent if m.get("type") == "buttons")["buttons"]
+                     if x["id"] == b["id"])
+        assert entry["token"] == "tok_123"
+
+    async def test_save_button_persists_the_token(self, ws_env):
+        ws = await _do("boss", action="save_button", label="Power",
+                       url="https://home.example/api/services/switch/toggle",
+                       body='{"entity_id":"switch.plug"}', kind="power",
+                       placement="a", token="tok_123")
+        saved = next(m for m in ws.sent if m.get("type") == "buttons_saved")["button"]
+        assert saved["token"] == "tok_123"
+        assert buttons.get_button(saved["id"])["token"] == "tok_123"
 
     async def test_unknown_button_is_an_error(self, ws_env):
         ws = await _do("boss", action="run_button", button_id="nope")
@@ -454,3 +620,259 @@ class TestValidation:
         buttons.add_button("Durable", "http://example.com/x")
         again = buttons.list_buttons()
         assert again and again[0]["label"] == "Durable"
+
+
+# ── Vendor power buttons: Home Assistant / Shelly behind the same button ─────
+
+class TestVendorButtons:
+    def _ha(self, **kw):
+        return buttons.add_button(
+            "Plug", None, kind="power", placement="p1", vendor="home_assistant",
+            base_url="http://ha.example.com:8123/", target="switch.plug", token="tok", **kw)
+
+    def test_a_vendor_button_stores_the_vendor_fields_not_a_url(self):
+        b = self._ha()
+        assert b["vendor"] == "home_assistant"
+        assert b["base_url"] == "http://ha.example.com:8123"      # trailing slash dropped
+        assert b["target"] == "switch.plug"
+        assert b["url"] is None and b["method"] is None and b["body"] is None
+
+    def test_a_custom_button_records_its_vendor_too(self):
+        b = buttons.add_button("Hook", "http://example.com/x")
+        assert b["vendor"] == "custom"
+
+    def test_a_vendor_button_needs_a_base_url_and_a_target(self):
+        with pytest.raises(ValueError):
+            buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="shelly_gen2", target="0")
+        with pytest.raises(ValueError):
+            buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="shelly_gen2", base_url="http://plug.example.com")
+
+    def test_an_unknown_vendor_is_refused(self):
+        with pytest.raises(ValueError):
+            buttons.add_button("Plug", None, kind="power", placement="p1", vendor="tasmota",
+                               base_url="http://plug.example.com", target="0")
+
+    def test_a_vendor_switch_must_be_a_power_button(self):
+        with pytest.raises(ValueError):
+            buttons.add_button("Hook", None, kind="webhook", vendor="shelly_gen2",
+                               base_url="http://plug.example.com", target="0")
+
+    def test_a_custom_power_button_still_needs_a_url(self):
+        with pytest.raises(ValueError):
+            buttons.add_button("Plug", None, kind="power", placement="p1")
+
+    def test_switching_to_a_shelly_drops_the_old_bearer_token(self):
+        """Converted from Home Assistant: the token is dead weight and a
+        secret, so it must not survive in the file or the admin payload."""
+        b = buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="shelly_gen1", base_url="http://plug.example.com",
+                               target="0", token="ha-long-lived-token")
+        assert b["token"] is None
+        assert buttons.get_button(b["id"])["token"] is None
+
+    def test_a_home_assistant_button_keeps_its_token(self):
+        b = self._ha()
+        assert b["token"] == "tok"
+
+    def test_switching_an_existing_button_to_a_shelly_drops_the_token(self):
+        b = self._ha()
+        got = buttons.update_button(b["id"], vendor="shelly_gen2",
+                                    base_url="http://plug.example.com", target="0")
+        assert got["vendor"] == "shelly_gen2" and got["token"] is None
+        assert buttons.get_button(b["id"])["token"] is None
+
+    def test_switching_to_home_assistant_drops_the_shelly_credentials(self):
+        b = buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="shelly_gen1", base_url="http://plug.example.com",
+                               target="0", username="admin", password="pw")
+        got = buttons.update_button(b["id"], vendor="home_assistant",
+                                    base_url="http://ha.example.com", target="switch.plug",
+                                    token="tok")
+        assert got["username"] is None and got["password"] is None
+        assert got["token"] == "tok"
+
+    def test_a_custom_button_never_keeps_vendor_fields(self):
+        b = buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="shelly_gen1", base_url="http://plug.example.com",
+                               target="0", username="admin", password="pw", token="t")
+        got = buttons.update_button(b["id"], vendor="custom",
+                                    url="http://example.com/x", method="POST")
+        assert got["base_url"] is None and got["target"] is None
+        assert got["username"] is None and got["password"] is None
+
+    def test_a_shelly_password_needs_a_username(self):
+        with pytest.raises(ValueError):
+            buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="shelly_gen1", base_url="http://plug.example.com",
+                               target="0", password="pw")
+
+    def test_the_public_view_hides_the_switch_address_and_credentials(self):
+        b = buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="shelly_gen1", base_url="http://plug.example.com",
+                               target="0", username="admin", password="pw")
+        view = buttons.public_view(b)
+        for key in ("base_url", "target", "username", "password", "token", "url", "body"):
+            assert key not in view
+        assert view["vendor"] == "shelly_gen1"
+
+    def test_firing_a_vendor_button_uses_the_adapter(self, monkeypatch):
+        calls = []
+
+        def fake_toggle(vendor, base_url, target, creds):
+            calls.append((vendor, base_url, target, creds))
+            return {"state": "on", "status": 200}
+
+        monkeypatch.setattr(buttons.power_vendors, "toggle", fake_toggle)
+        b = self._ha()
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res == {"ok": True, "status": 200, "state": "on"}
+        assert calls == [("home_assistant", "http://ha.example.com:8123", "switch.plug",
+                          buttons.power_vendors.Credentials(token="tok"))]
+        assert buttons.get_state(b["id"]) == "on"
+
+    def test_a_vendor_failure_is_reported_without_inventing_a_state(self, monkeypatch):
+        def fake_toggle(*a, **k):
+            raise buttons.power_vendors.VendorError("The switch needs credentials")
+
+        monkeypatch.setattr(buttons.power_vendors, "toggle", fake_toggle)
+        b = self._ha()
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["ok"] is False and "credentials" in res["error"]
+        assert buttons.get_state(b["id"]) is None
+
+    def test_an_action_without_a_state_reads_the_switch_back(self, monkeypatch):
+        monkeypatch.setattr(buttons.power_vendors, "toggle",
+                            lambda *a, **k: {"state": None, "status": 200})
+        monkeypatch.setattr(buttons.power_vendors, "read_state", lambda *a, **k: "off")
+        b = self._ha()
+        res = buttons.fire_button(b, _StatePrinter(), user="ralf")
+        assert res["state"] == "off"
+
+    def test_an_unreadable_switch_falls_back_to_the_optimistic_state(self, monkeypatch):
+        monkeypatch.setattr(buttons.power_vendors, "toggle",
+                            lambda *a, **k: {"state": None, "status": 200})
+        monkeypatch.setattr(buttons.power_vendors, "read_state", lambda *a, **k: None)
+        b = self._ha()
+        res = buttons.fire_button(b, _StatePrinter(connected=False), user="ralf")
+        assert res["state"] == "on"      # printer off, so the press turned it on
+
+    def test_a_vendor_power_button_still_obeys_the_idle_guard(self, monkeypatch):
+        called = []
+        monkeypatch.setattr(buttons.power_vendors, "toggle",
+                            lambda *a, **k: called.append(1) or {"state": "off", "status": 200})
+        b = buttons.add_button("Plug", None, kind="power", placement="p1", when="idle",
+                               vendor="home_assistant", base_url="http://ha.example.com",
+                               target="switch.plug", token="tok")
+        res = buttons.fire_button(b, _StatePrinter(status_code=3), user="ralf")
+        assert res["ok"] is False and "busy" in res["error"]
+        assert called == []
+
+    def test_convert_to_home_assistant_rewrites_an_ha_shaped_button(self):
+        b = buttons.add_button("Plug", "http://ha.example.com:8123/api/services/switch/toggle",
+                               body='{"entity_id": "switch.plug"}', token="tok",
+                               kind="power", placement="p1")
+        got = buttons.convert_to_home_assistant(b)
+        assert got["vendor"] == "home_assistant"
+        assert got["base_url"] == "http://ha.example.com:8123"
+        assert got["target"] == "switch.plug"
+        assert got["token"] == "tok"
+        assert got["url"] is None
+
+    def test_convert_refuses_a_button_that_is_not_a_switch_call(self):
+        b = buttons.add_button("Hook", "http://example.com/hook")
+        with pytest.raises(ValueError):
+            buttons.convert_to_home_assistant(b)
+
+
+@pytest.fixture()
+def vendor():
+    with serve() as fake:
+        yield fake
+
+
+class TestWsVendorActions:
+    async def test_detect_reports_the_vendor(self, ws_env, vendor):
+        vendor.routes["/rpc/Shelly.GetDeviceInfo"] = (200, {"id": "x", "gen": 2})
+        ws = await _do("boss", action="detect_power_vendor", base_url=vendor.base)
+        msg = next(m for m in ws.sent if m.get("type") == "power_vendor")
+        assert msg["vendor"] == "shelly_gen2"
+
+    async def test_detect_is_admin_only(self, ws_env, vendor):
+        ws = await _do("watcher", action="detect_power_vendor", base_url=vendor.base)
+        assert any("permission" in m.get("message", "") for m in ws.sent)
+
+    async def test_list_targets_returns_the_switches(self, ws_env, vendor):
+        vendor.routes["/status"] = (200, {"relays": [{"ison": False}]})
+        ws = await _do("boss", action="list_power_targets", vendor="shelly_gen1",
+                       base_url=vendor.base)
+        msg = next(m for m in ws.sent if m.get("type") == "power_targets")
+        assert msg["targets"] == [{"id": "0", "name": "Relay 1"}]
+
+    async def test_list_targets_reports_the_error_instead_of_dying(self, ws_env, vendor):
+        vendor.routes["/status"] = (401, {"message": "unauthorized"})
+        ws = await _do("boss", action="list_power_targets", vendor="shelly_gen1",
+                       base_url=vendor.base)
+        msg = next(m for m in ws.sent if m.get("type") == "power_targets")
+        assert msg["targets"] == [] and "credentials" in msg["error"]
+
+    async def test_test_power_button_reads_the_state(self, ws_env, vendor):
+        vendor.routes["/api/states/switch.plug"] = (
+            200, {"entity_id": "switch.plug", "state": "on"})
+        ws = await _do("boss", action="test_power_button", vendor="home_assistant",
+                       base_url=vendor.base, target="switch.plug", token="tok")
+        msg = next(m for m in ws.sent if m.get("type") == "power_test")
+        assert msg["state"] == "on"
+
+    async def test_save_button_stores_the_vendor_fields(self, ws_env):
+        ws = await _do("boss", action="save_button", label="Plug", kind="power",
+                       placement="a", vendor="shelly_gen2",
+                       base_url="http://plug.example.com", target="0")
+        saved = next(m for m in ws.sent if m.get("type") == "buttons_saved")["button"]
+        assert saved["vendor"] == "shelly_gen2" and saved["target"] == "0"
+
+    async def test_saving_a_vendor_button_learns_the_switch_state(self, ws_env, monkeypatch):
+        """The card must not say "state unknown" for a button whose switch we
+        can read right now."""
+        broadcasts = []
+
+        async def capture(msg):
+            broadcasts.append(msg)
+
+        monkeypatch.setattr(state, "broadcast_to_browsers", capture)
+        monkeypatch.setattr(buttons.power_vendors, "read_state", lambda *a, **k: "on")
+        ws = await _do("boss", action="save_button", label="Plug", kind="power",
+                       placement="a", vendor="home_assistant",
+                       base_url="http://ha.example.com:8123", target="switch.plug",
+                       token="tok")
+        saved = next(m for m in ws.sent if m.get("type") == "buttons_saved")["button"]
+        assert saved["state"] == "on"
+        assert buttons.get_state(saved["id"]) == "on"
+        assert {"type": "button_state", "button_id": saved["id"], "state": "on"} in broadcasts
+
+    async def test_saving_a_custom_button_probes_nothing(self, ws_env, monkeypatch):
+        called = []
+        monkeypatch.setattr(buttons.power_vendors, "read_state",
+                            lambda *a, **k: called.append(1) or "on")
+        ws = await _do("boss", action="save_button", label="Hook",
+                       url="http://example.com/x")
+        assert called == []
+        assert not any(m.get("type") == "buttons_saved" and m["button"].get("state")
+                       for m in ws.sent)
+
+    async def test_convert_rewrites_the_button(self, ws_env):
+        b = buttons.add_button("Plug", "http://ha.example.com/api/services/switch/toggle",
+                               body='{"entity_id": "switch.plug"}', token="tok",
+                               kind="power", placement="a")
+        ws = await _do("boss", action="convert_button", button_id=b["id"])
+        saved = next(m for m in ws.sent if m.get("type") == "buttons_saved")["button"]
+        assert saved["vendor"] == "home_assistant" and saved["target"] == "switch.plug"
+
+
+@pytest.mark.parametrize("action", ["detect_power_vendor", "list_power_targets",
+                                    "test_power_button", "convert_button"])
+def test_power_vendor_actions_need_settings_manage(action):
+    """These reach a plug on the network; falling back to the default
+    (printer.control) would let an operator drive a plug."""
+    assert ws_handler.ACTION_PERMISSIONS[action] == "settings.manage"

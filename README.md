@@ -99,7 +99,7 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 - **[PWA](#install-as-pwa)** – installs as an app on Android and iOS; **HTTPS** with a self-signed certificate on port 8443, works with Tailscale serve
 - **MQTT integration** (optional) – status, temperatures, progress, filament and camera pictures to your own MQTT broker, with Home Assistant discovery; `mqtt://` and `mqtts://`
 - **[External API](#external-api)** – API keys for your own programs (print history, pictures, reference numbers, slicer upload, print requests)
-- **Webhook buttons** – your own buttons that call a webhook
+- **Webhook buttons** – your own buttons that call a webhook, with an optional bearer token for authenticated APIs (for example Home Assistant's REST API). A power button can also be a **Home Assistant** or **Shelly** switch: enter its address, press **Detect**, and pick the plug.
 - **[Backup & restore](#backup--restore)** – one zip with everything, automatic daily backups
 - **[New version notice](#new-version-notice)** (optional) – a small notice when a newer release is out; nothing about you is sent
 - **Feature switches** – turn camera, notifications, backups, Spoolman, upload, statistics and more on or off under Settings → Features

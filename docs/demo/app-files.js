@@ -522,7 +522,11 @@ function toast(msg, isError = false) {
   el.className = "toast" + (isError ? " error" : "");
   el.textContent = msg;
   area.appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  // A long error ("the switch needs credentials — add a token or a username
+  // and password") cannot be read in the 3.5 s a short confirmation gets.
+  // Reading time is roughly 15 characters a second, with a floor and a cap.
+  const ms = isError ? Math.min(15000, Math.max(6000, String(msg).length * 70)) : 3500;
+  setTimeout(() => el.remove(), ms);
 }
 
 function toastAction(msg, btnLabel, onClick, duration = 8000) {

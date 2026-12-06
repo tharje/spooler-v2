@@ -343,9 +343,13 @@ function printerPowerButtonHtml(printer) {
   const b = buttons.find(x => x.kind === "power" && x.placement === printer.id);
   if (!b) return "";
   const label = b.label || "Power";
-  return `<button class="btn btn-sm btn-secondary card-power-btn"
+  const state = buttonStates[b.id] || "unknown";
+  const hint = state === "on" ? "on" : state === "off" ? "off" : "state unknown";
+  const pressed = state === "on" ? "true" : state === "off" ? "false" : "mixed";
+  return `<button class="btn btn-sm btn-secondary card-power-btn power-${state}"
             onclick="runButton('${escAttr(b.id)}','${escAttr(printer.id)}')"
-            title="${escAttr(label)}" aria-label="${escAttr(label)}">${_POWER_ICON}</button>`;
+            title="${escAttr(label)} — ${hint}" aria-label="${escAttr(label)}"
+            aria-pressed="${pressed}">${_POWER_ICON}</button>`;
 }
 
 function printerButtonsHtml(printer) {
