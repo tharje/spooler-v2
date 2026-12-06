@@ -969,21 +969,50 @@ function _buttonPlacementOptions(selected, powerOnly = false) {
     .join("");
 }
 
+const _VENDOR_NAMES = {
+  home_assistant: "Home Assistant",
+  shelly_gen2: "Shelly Gen2",
+  shelly_gen1: "Shelly Gen1",
+};
+// Targets found by Detect, keyed by "vendor|address". In memory only: the
+// list is a convenience for the open editor, not state the server keeps.
+const _powerTargets = {};
+
+function _powerTargetKey(vendor, baseUrl) {
+  return `${vendor || ""}|${(baseUrl || "").trim().replace(/\/+$/, "")}`;
+}
+
+function _targetLabel(t) {
+  // Home Assistant names are not unique ("Plug" twice is common), so the
+  // entity id rides along; a Shelly channel number would only be noise.
+  return String(t.id).includes(".") ? `${t.name} — ${t.id}` : t.name;
+}
+
+function _looksLikeHaSwitch(url) {
+  return typeof url === "string" && url.includes("/api/services/switch/");
+}
+
 function _buttonEditorHtml(b) {
   const kind = b.kind === "power" ? "power" : "webhook";
+  const vendor = b.vendor || "custom";
+  const isVendor = vendor !== "custom";
   const placement = b.placement == null ? "" : b.placement;
   const idleDisabled = placement === "" ? " disabled" : "";
+  const vendorOption = (value, text) =>
+    `<option value="${value}"${vendor === value ? " selected" : ""}>${text}</option>`;
+  const targets = _powerTargets[_powerTargetKey(vendor, b.base_url)] || [];
+  // A saved target stays selectable before Detect has listed anything.
+  const targetOptions = (targets.some(t => t.id === b.target)
+    ? "" : (b.target
+        ? `<option value="${escAttr(b.target)}" selected>${escHtml(b.target)}</option>`
+        : ""))
+    + targets.map(t =>
+      `<option value="${escAttr(t.id)}"${t.id === b.target ? " selected" : ""}>${escHtml(_targetLabel(t))}</option>`).join("");
+  const convert = b.id && !isVendor && _looksLikeHaSwitch(b.url)
+    ? `<button class="btn btn-secondary" data-act="convert">Convert to Home Assistant</button>` : "";
   return `
     <div class="webhook-editor">
       <label class="input-label">Label<input class="input" data-field="label" maxlength="40" placeholder="Power printer" value="${escAttr(b.label || "")}" /></label>
-      <label class="input-label">Webhook URL<input class="input" data-field="url" placeholder="https://home.example/api/webhook/…" value="${escAttr(b.url || "")}" /></label>
-      <label class="input-label">Method
-        <select class="input" data-field="method">
-          <option${b.method === "GET" ? "" : " selected"}>POST</option>
-          <option${b.method === "GET" ? " selected" : ""}>GET</option>
-        </select>
-      </label>
-      <label class="input-label">JSON body (POST only, optional)<textarea class="input" data-field="body" rows="3" placeholder='{"plug":"on"}'>${escHtml(b.body || "")}</textarea></label>
       <label class="input-label">Type
         <select class="input" data-field="kind">
           <option value="webhook"${kind === "webhook" ? " selected" : ""}>Button in the card row</option>
@@ -991,6 +1020,57 @@ function _buttonEditorHtml(b) {
         </select>
         <span class="input-hint">A power button shows only an icon next to Stop, or alone while idle; its label is the tooltip.</span>
       </label>
+      <label class="input-label">Switch
+        <select class="input" data-field="vendor">
+          ${vendorOption("custom", "Detect or custom HTTP request")}
+          ${vendorOption("home_assistant", "Home Assistant")}
+          ${vendorOption("shelly_gen2", "Shelly Gen2")}
+          ${vendorOption("shelly_gen1", "Shelly Gen1")}
+        </select>
+        <span class="input-hint">A built-in vendor reads the switch state and toggles it for you; Custom sends exactly the request you write below.</span>
+      </label>
+      <div class="vendor-fields">
+        <label class="input-label">Address<input class="input" data-field="base_url" placeholder="http://192.0.2.10:8123" value="${escAttr(b.base_url || "")}" /></label>
+        <div class="vendor-token">
+          <label class="input-label">API token (required)<input class="input" type="password" data-field="token" autocomplete="new-password" placeholder="Home Assistant long-lived access token" value="${escAttr(b.token || "")}" /></label>
+          <span class="input-hint">Home Assistant: Profile → Security → Long-lived access tokens.</span>
+        </div>
+        <div class="shelly-auth">
+          <label class="input-label">Username (optional)<input class="input" data-field="username" autocomplete="off" value="${escAttr(b.username || "")}" /></label>
+          <label class="input-label">Password (optional)<input class="input" type="password" data-field="password" autocomplete="new-password" value="${escAttr(b.password || "")}" /></label>
+          <span class="input-hint">Only if the Shelly asks for a login; basic and digest both work.</span>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-secondary" data-act="detect">${isVendor ? "Load switches" : "Detect vendor"}</button>
+          <button class="btn btn-secondary" data-act="test-power">Test</button>
+        </div>
+        <label class="input-label">Find a switch
+          <input class="input" data-role="target-filter" placeholder="Filter by name or entity id" />
+        </label>
+        <label class="input-label">Switch to control
+          <select class="input" data-field="target">
+            <option value="">${targets.length ? "Choose a switch" : "Press Load switches to list them"}</option>
+            ${targetOptions}
+          </select>
+        </label>
+        <span class="input-hint">Every Home Assistant switch is listed, including helpers and adaptive-lighting entries; type above to narrow it down.</span>
+      </div>
+      <div class="custom-fields">
+        <label class="input-label">Webhook URL<input class="input" data-field="url" placeholder="https://home.example/api/webhook/…" value="${escAttr(b.url || "")}" /></label>
+        <div class="modal-actions">
+          <button class="btn btn-secondary" data-act="detect">Detect vendor</button>
+        </div>
+        <span class="input-hint">If this address is a Home Assistant or a Shelly, Detect fills the form in for you.</span>
+        <label class="input-label">API token (optional)<input class="input" type="password" data-field="token_custom" autocomplete="new-password" placeholder="Bearer token for an authenticated API" value="${escAttr(b.token || "")}" /></label>
+        <span class="input-hint">Sent as an Authorization: Bearer header.</span>
+        <label class="input-label">Method
+          <select class="input" data-field="method">
+            <option${b.method === "GET" ? "" : " selected"}>POST</option>
+            <option${b.method === "GET" ? " selected" : ""}>GET</option>
+          </select>
+        </label>
+        <label class="input-label">JSON body (POST only, optional)<textarea class="input" data-field="body" rows="3" placeholder='{"plug":"on"}'>${escHtml(b.body || "")}</textarea></label>
+      </div>
       <label class="input-label">Placement
         <select class="input" data-field="placement">${_buttonPlacementOptions(placement, kind === "power")}</select>
         <span class="input-hint">A global button sits in the sidebar and fires without a printer; a printer button appears on that printer's card.</span>
@@ -1012,6 +1092,7 @@ function _buttonEditorHtml(b) {
         </label>
       </div>
       <div class="modal-actions">
+        ${convert}
         <button class="btn btn-primary" data-act="save">Save</button>
         ${b.id
           ? `<button class="btn btn-danger" data-act="delete">Delete</button>`
@@ -1054,6 +1135,36 @@ function _renderSettingsButtons() {
     const when = d.querySelector('[data-field="when"]');
     const method = d.querySelector('[data-field="method"]');
     const body = d.querySelector('[data-field="body"]');
+    const vendorSel = d.querySelector('[data-field="vendor"]');
+    const vendorToken = d.querySelector('.vendor-fields [data-field="token"]');
+    const customToken = d.querySelector('.custom-fields [data-field="token_custom"]');
+    const syncVendor = () => {
+      const vendor = vendorSel.value;
+      const isVendor = vendor !== "custom";
+      const isShelly = vendor.startsWith("shelly");
+      d.querySelector(".vendor-fields").style.display = isVendor ? "" : "none";
+      d.querySelector(".custom-fields").style.display = isVendor ? "none" : "";
+      d.querySelector(".shelly-auth").style.display = isShelly ? "" : "none";
+      // A Shelly authenticates with a username/password, not a bearer token.
+      d.querySelector(".vendor-token").style.display = isShelly ? "none" : "";
+      // The button follows the vendor: "Detect vendor" only while the type is
+      // still unknown, "Load switches" once one is chosen.
+      d.querySelectorAll('[data-act="detect"]').forEach(btn => {
+        btn.textContent = isVendor ? "Load switches" : "Detect vendor";
+      });
+    };
+    vendorSel.addEventListener("change", () => {
+      // The token field moved with the vendor; carry the value across so it
+      // does not have to be retyped.
+      if (vendorSel.value === "custom") {
+        if (!customToken.value) customToken.value = vendorToken.value;
+      } else if (!vendorToken.value) {
+        vendorToken.value = customToken.value;
+      }
+      syncVendor();
+    });
+    syncVendor();
+    d.querySelector('[data-role="target-filter"]').addEventListener("input", () => _fillTargets(d));
     const syncBody = () => { body.disabled = method.value === "GET"; };
     syncBody();
     method.addEventListener("change", syncBody);
@@ -1087,6 +1198,8 @@ function _saveButtonRow(row) {
   const kind = _rowField(row, "kind").value;
   const placement = _rowField(row, "placement").value || null;
   const when = _rowField(row, "when").value;
+  const vendor = _rowField(row, "vendor").value || "custom";
+  const isVendor = vendor !== "custom";
   const method = _rowField(row, "method").value;
   const bodyText = method === "POST" ? _rowField(row, "body").value.trim() : "";
   if (kind === "power" && placement === null) {
@@ -1097,7 +1210,7 @@ function _saveButtonRow(row) {
     toast("The idle guard needs a printer; a global button cannot use it.", true);
     return;
   }
-  if (bodyText) {
+  if (!isVendor && bodyText) {
     try {
       JSON.parse(bodyText);
     } catch {
@@ -1107,20 +1220,153 @@ function _saveButtonRow(row) {
       return;
     }
   }
+  if (isVendor && !_rowField(row, "target").value) {
+    toast("Pick the switch this button should control.", true);
+    return;
+  }
   if (id) _openButtonEditors.add(id);
   // The draft row stays as-is until the server confirms: a rejected save
   // (bad URL, caps, unknown printer) must not throw the typed values away.
   send({
     action: "save_button", id: id || undefined,
     label: _rowField(row, "label").value,
-    url: _rowField(row, "url").value.trim(),
-    method,
-    body: bodyText || null,
+    url: isVendor ? null : _rowField(row, "url").value.trim(),
+    method: isVendor ? null : method,
+    body: isVendor ? null : (bodyText || null),
     when,
     kind,
     confirm: _rowField(row, "confirm").checked,
     placement,
+    vendor,
+    base_url: isVendor ? _rowField(row, "base_url").value.trim() : null,
+    target: isVendor ? _rowField(row, "target").value : null,
+    username: isVendor ? (_rowField(row, "username").value.trim() || null) : null,
+    password: isVendor ? (_rowField(row, "password").value || null) : null,
+    token: (_rowField(row, isVendor ? "token" : "token_custom").value.trim() || null),
   });
+}
+
+function _rowPowerFields(row) {
+  return {
+    vendor: _rowField(row, "vendor").value,
+    base_url: _rowField(row, "base_url").value.trim(),
+    target: _rowField(row, "target").value,
+    token: _rowField(row, "token").value.trim() || null,
+    username: _rowField(row, "username").value.trim() || null,
+    password: _rowField(row, "password").value || null,
+  };
+}
+
+function _origin(url) {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return "";
+  }
+}
+
+function _detectPowerVendor(row) {
+  const f = _rowPowerFields(row);
+  // Custom has no address field: the origin of its URL is what to probe.
+  const address = f.vendor === "custom"
+    ? _origin(_rowField(row, "url").value.trim())
+    : f.base_url;
+  if (!address) {
+    toast("Enter the switch's address first.", true);
+    return;
+  }
+  send({ action: "detect_power_vendor", base_url: address, token: f.token,
+         username: f.username, password: f.password });
+}
+
+function _listPowerTargets(row) {
+  const f = _rowPowerFields(row);
+  if (!f.base_url) {
+    toast("Enter the switch's address first.", true);
+    return;
+  }
+  send({ action: "list_power_targets", vendor: f.vendor, base_url: f.base_url,
+         token: f.token, username: f.username, password: f.password });
+}
+
+function _testPowerButton(row) {
+  const f = _rowPowerFields(row);
+  if (!f.base_url || !f.target) {
+    toast("Pick a switch first.", true);
+    return;
+  }
+  send({ action: "test_power_button", ...f });
+}
+
+// Answers to Detect / Test. The server runs these off the event loop, so the
+// result arrives as its own message while the editor stays open.
+function _onPowerVendor(msg) {
+  if (msg.error) { toast(msg.error, true); return; }
+  if (!msg.vendor) {
+    toast("Nothing answered as Home Assistant or Shelly — pick the vendor yourself.", true);
+    return;
+  }
+  const rows = document.querySelectorAll('#settings-button-list details.webhook-button[open]');
+  let changed = false;
+  rows.forEach(d => {
+    const sel = d.querySelector('[data-field="vendor"]');
+    if (sel.value !== msg.vendor) {
+      sel.value = msg.vendor;
+      sel.dispatchEvent(new Event("change"));
+      changed = true;
+    }
+    // A custom button probed through its URL has no address yet; the vendor
+    // form needs the one that answered.
+    const address = d.querySelector('[data-field="base_url"]');
+    if (msg.base_url && address && !address.value) address.value = msg.base_url;
+    // Detecting is only useful with the switch list next to it.
+    _listPowerTargets(d);
+  });
+  const name = _VENDOR_NAMES[msg.vendor] || msg.vendor;
+  toast(changed ? `Detected ${name}` : `Connected to ${name}`);
+}
+
+function _fillTargets(row) {
+  const query = row.querySelector('[data-role="target-filter"]').value.trim().toLowerCase();
+  const select = row.querySelector('[data-field="target"]');
+  const key = _powerTargetKey(row.querySelector('[data-field="vendor"]').value,
+                              row.querySelector('[data-field="base_url"]').value);
+  const all = _powerTargets[key] || [];
+  const shown = query
+    ? all.filter(t => t.name.toLowerCase().includes(query) || String(t.id).toLowerCase().includes(query))
+    : all;
+  const current = select.value;
+  // A chosen switch must not vanish just because the filter hides it: keep it
+  // pinned above the matches until the filter is cleared.
+  const pinned = current && !shown.some(t => t.id === current)
+    ? all.filter(t => t.id === current) : [];
+  const options = pinned.concat(shown);
+  const placeholder = shown.length ? "Choose a switch"
+    : (all.length ? "No switch matches the filter" : "Press Load switches to list them");
+  select.innerHTML = `<option value="">${placeholder}</option>`
+    + options.map(t =>
+      `<option value="${escAttr(t.id)}"${t.id === current ? " selected" : ""}>${escHtml(_targetLabel(t))}</option>`).join("");
+}
+
+function _onPowerTargets(msg) {
+  if (msg.error) toast(msg.error, true);
+  const targets = msg.targets || [];
+  _powerTargets[_powerTargetKey(msg.vendor, msg.base_url)] = targets;
+  // Fill every open editor pointing at this address. The row's own fields are
+  // used, not the saved button's: the user may have picked a vendor or typed
+  // an address without saving yet, and that is the row Detect ran for.
+  document.querySelectorAll('#settings-button-list details.webhook-button[open]').forEach(d => {
+    const key = _powerTargetKey(d.querySelector('[data-field="vendor"]').value,
+                                d.querySelector('[data-field="base_url"]').value);
+    if (key !== _powerTargetKey(msg.vendor, msg.base_url)) return;
+    _fillTargets(d);
+  });
+}
+
+function _onPowerTest(msg) {
+  if (msg.error) { toast(msg.error, true); return; }
+  toast(msg.state ? `The switch is ${msg.state}` : "The switch did not report a state");
 }
 
 // Called by app-core when the server confirms a save (including the first
@@ -1142,7 +1388,7 @@ document.getElementById("btn-settings-back-buttons")?.addEventListener("click", 
 document.getElementById("btn-settings-add-button")?.addEventListener("click", () => {
   _newButtonDraft = {
     label: "", url: "", method: "POST", body: null,
-    when: "any", confirm: false, placement: null,
+    when: "any", confirm: false, placement: null, token: null, vendor: "custom",
   };
   _renderSettingsButtons();
 });
@@ -1153,6 +1399,12 @@ document.getElementById("settings-button-list")?.addEventListener("click", e => 
   if (!row) return;
   if (act.dataset.act === "save") {
     _saveButtonRow(row);
+  } else if (act.dataset.act === "detect") {
+    _detectPowerVendor(row);
+  } else if (act.dataset.act === "test-power") {
+    _testPowerButton(row);
+  } else if (act.dataset.act === "convert") {
+    send({ action: "convert_button", button_id: row.dataset.buttonId });
   } else if (act.dataset.act === "delete") {
     if (confirm("Delete this button?")) send({ action: "delete_button", button_id: row.dataset.buttonId });
   } else {

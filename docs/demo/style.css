@@ -583,6 +583,10 @@ main {
   padding: 0;
 }
 .card-power-btn svg { width: 15px; height: 15px; }
+/* The switch state the webhook reported (or the optimistic assumption):
+   green when on, muted when off, unchanged when the target did not say. */
+.card-power-btn.power-on  { color: var(--green); border-color: var(--green); }
+.card-power-btn.power-off { color: var(--text-dim-strong); }
 
 /* Settings-defined webhook buttons: their own row under the print controls,
    so they never wrap into (and push around) the control row itself. */
