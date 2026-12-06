@@ -45,6 +45,9 @@ MAX_LABEL = 40
 MAX_URL = 500
 MAX_BODY = 4096
 MAX_TOKEN = 500
+AUTO_OFF_DEFAULT_MIN = 5
+AUTO_OFF_MIN = 1
+AUTO_OFF_MAX = 240
 MAX_TARGET = 200
 MAX_USERNAME = 200
 MAX_PASSWORD = 500
@@ -67,7 +70,8 @@ def _save(buttons: list) -> None:
 
 def _validate(label, url, method, body, when, kind, placement, token=None,
               vendor="custom", base_url=None, target=None,
-              username=None, password=None) -> dict:
+              username=None, password=None, auto_off=False,
+              auto_off_delay_min=None) -> dict:
     """Validate one button definition; returns the cleaned fields.
     Raises ValueError with a user-facing message."""
     if not isinstance(label, str) or not (clean := label.strip()) or len(clean) > MAX_LABEL:
@@ -114,10 +118,13 @@ def _validate(label, url, method, body, when, kind, placement, token=None,
             token = None                      # Shelly: username/password
         else:
             username = password = None        # Home Assistant: bearer token
+        auto_off = bool(auto_off)
+        delay = _auto_off_delay(auto_off_delay_min) if auto_off else None
         return {"label": clean, "url": None, "method": None, "body": None,
                 "when": when, "kind": kind, "placement": placement,
                 "vendor": vendor, "base_url": base, "target": target,
-                "token": token, "username": username, "password": password}
+                "token": token, "username": username, "password": password,
+                "auto_off": auto_off, "auto_off_delay_min": delay}
 
     parsed_ok = False
     if isinstance(url, str) and len(url) <= MAX_URL:
@@ -142,10 +149,29 @@ def _validate(label, url, method, body, when, kind, placement, token=None,
             # fire_button sends the body as application/json; invalid JSON
             # makes the receiver (e.g. Home Assistant's webhook trigger) fail.
             raise ValueError("Body must be valid JSON.") from None
+    if auto_off:
+        raise ValueError("Auto power-off needs a power button on a built-in vendor "
+                         "(Home Assistant or Shelly).")
     return {"label": clean, "url": url, "method": method, "body": body,
             "when": when, "kind": kind, "placement": placement, "token": token,
             "vendor": "custom", "base_url": None, "target": None,
-            "username": None, "password": None}
+            "username": None, "password": None,
+            "auto_off": False, "auto_off_delay_min": None}
+
+
+def _auto_off_delay(value) -> int:
+    """Minutes to wait after the nozzle is cool; bounded so a typo cannot park
+    the switch-off for a week."""
+    if value in (None, ""):
+        return AUTO_OFF_DEFAULT_MIN
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"Auto-off delay must be a whole number of minutes "
+                         f"({AUTO_OFF_MIN}–{AUTO_OFF_MAX}).") from None
+    if not AUTO_OFF_MIN <= minutes <= AUTO_OFF_MAX:
+        raise ValueError(f"Auto-off delay must be {AUTO_OFF_MIN}–{AUTO_OFF_MAX} minutes.")
+    return minutes
 
 
 def _clean_secret(value, limit: int, name: str) -> str | None:
@@ -189,11 +215,13 @@ def list_buttons() -> list:
 def add_button(label, url, *, method="POST", body=None,
                when="any", kind="webhook", confirm=False, placement=None,
                token=None, vendor="custom", base_url=None, target=None,
-               username=None, password=None) -> dict:
+               username=None, password=None, auto_off=False,
+               auto_off_delay_min=None) -> dict:
     with _lock:
         existing = _load()
         clean = _validate(label, url, method, body, when, kind, placement, token,
-                          vendor, base_url, target, username, password)
+                          vendor, base_url, target, username, password,
+                          auto_off, auto_off_delay_min)
         _check_capacity(existing, clean["placement"], clean["kind"])
         button = {"id": uuid.uuid4().hex[:12], "confirm": bool(confirm), **clean}
         existing.append(button)
@@ -215,7 +243,9 @@ def update_button(button_id: str, **changes) -> dict | None:
                                   merged.get("token"),
                                   merged.get("vendor", "custom"),
                                   merged.get("base_url"), merged.get("target"),
-                                  merged.get("username"), merged.get("password"))
+                                  merged.get("username"), merged.get("password"),
+                                  merged.get("auto_off", False),
+                                  merged.get("auto_off_delay_min"))
                 _check_capacity(existing, clean["placement"], clean["kind"],
                                 exclude_id=button_id)
                 merged.update(clean)

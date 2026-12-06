@@ -8,6 +8,7 @@ import json
 import logging
 import uuid
 
+import power
 import printer_actions
 import power_vendors
 import state
@@ -59,6 +60,7 @@ ACTION_PERMISSIONS = {
     "list_power_targets": "settings.manage",
     "test_power_button": "settings.manage",
     "convert_button": "settings.manage",
+    "cancel_auto_off": "buttons.trigger",
 }
 DEFAULT_ACTION_PERMISSION = "printer.control"
 from discovery import discover_cc2_printers, discover_printers
@@ -197,7 +199,8 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
             if (b.get("kind") or "webhook") == "power":
                 # The switch state is not sensitive; every client that may
                 # see the button gets it, so all browsers show the same state.
-                entry = {**entry, "state": buttons.get_state(b["id"])}
+                entry = {**entry, "state": buttons.get_state(b["id"]),
+                         "auto_off_state": power.state_for(b["id"])}
             listing.append(entry)
         await ws.send(json.dumps({"type": "buttons", "buttons": listing}))
         return
@@ -218,6 +221,8 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
                 "target": msg.get("target") or None,
                 "username": msg.get("username") or None,
                 "password": msg.get("password") or None,
+                "auto_off": bool(msg.get("auto_off")),
+                "auto_off_delay_min": msg.get("auto_off_delay_min"),
             }
             placement = fields["placement"]
             if placement is not None and placement not in state.printers:
@@ -253,6 +258,8 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
         # No button data in the broadcast: it reaches every browser, including
         # clients without settings.manage, and webhook URLs can carry tokens.
         await state.broadcast_to_browsers({"type": "buttons_changed"})
+        # A changed definition may retarget the switch: nothing pending survives.
+        state.publish("buttons_changed", data={"button_id": b["id"]})
         return
 
     if action == "detect_power_vendor":
@@ -300,6 +307,15 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
                                   "target": msg.get("target")}))
         return
 
+    if action == "cancel_auto_off":
+        cancelled = await power.cancel(msg.get("button_id") or "")
+        await ws.send(json.dumps({
+            "type": "info" if cancelled else "error",
+            "message": ("Automatic switch-off cancelled" if cancelled
+                        else "No automatic switch-off is pending"),
+        }))
+        return
+
     if action == "convert_button":
         b = buttons.get_button(msg.get("button_id") or "")
         if not b:
@@ -315,11 +331,13 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
         return
 
     if action == "delete_button":
-        buttons.remove_button(msg.get("button_id") or "")
+        removed = msg.get("button_id") or ""
+        buttons.remove_button(removed)
         await ws.send(json.dumps({"type": "info", "message": "Button removed"}))
         # No button data in the broadcast: it reaches every browser, including
         # clients without settings.manage, and webhook URLs can carry tokens.
         await state.broadcast_to_browsers({"type": "buttons_changed"})
+        state.publish("buttons_changed", data={"button_id": removed})
         return
 
     # run_button — a button has exactly one placement: the menu (fired without
@@ -349,6 +367,8 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
         return
     else:
         printer = None
+    # A manual press is a deliberate action: power.py drops any pending auto-off.
+    state.publish("button_pressed", printer_id=printer_id or "", data={"button_id": b["id"]})
     res = await loop.run_in_executor(None, buttons.fire_button, b, printer, _ws_user(ws))
     await ws.send(json.dumps({"type": "button_result", "button_id": b["id"],
                               "label": b.get("label"), **res}))
@@ -510,7 +530,7 @@ async def handle_browser_message(ws, raw: str) -> None:
 
     if action in ("list_buttons", "save_button", "delete_button", "run_button",
                   "detect_power_vendor", "list_power_targets", "test_power_button",
-                  "convert_button"):
+                  "convert_button", "cancel_auto_off"):
         await _handle_button_action(ws, action, msg, printer_id, loop)
         return
 
