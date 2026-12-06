@@ -319,13 +319,14 @@ class AdminMixin(HandlerBase):
                 self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
                 return
             uploads.on_file_uploaded(printer_id, local_path, name)
-            if http_common.ws_loop() is None:
+            loop = http_common.ws_loop()
+            if loop is None:
                 self._json({"error": "Server not ready"}, 503)
                 return
             if start_after:
                 printer._pending_owner = current_user(self)   # attribute the print in history
             fut = asyncio.run_coroutine_threadsafe(
-                printer.upload_file(local_path, name, start_after), http_common.ws_loop())
+                printer.upload_file(local_path, name, start_after), loop)
             ok = fut.result(timeout=uploads.forward_timeout(local_path.stat().st_size) + 30)
             if ok:
                 self._json({"ok": True, "filename": name, "started": start_after})
@@ -521,9 +522,13 @@ class AdminMixin(HandlerBase):
             return
         print_opts = job_queue.clean_print_opts(body.get("print_opts") if isinstance(body, dict) else None)
         job_id = body.get("job_id") if isinstance(body, dict) and isinstance(body.get("job_id"), str) else None
+        loop = http_common.ws_loop()
+        if loop is None:
+            self._json({"error": "Server not ready"}, 503)
+            return
         try:
             fut = asyncio.run_coroutine_threadsafe(
-                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id), http_common.ws_loop())
+                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id), loop)
             job = fut.result(timeout=120)
             self._json({"ok": True, "job": job})
         except job_queue.QueueError as e:
@@ -680,10 +685,11 @@ class AdminMixin(HandlerBase):
         # Broadcasting runs on the asyncio loop, this handler runs on its own
         # HTTP request thread -- http_common.ws_loop() is the same loop reference the combo
         # WebSocket adopter below already uses to bridge threads safely.
-        if http_common.ws_loop() is not None:
+        loop = http_common.ws_loop()
+        if loop is not None:
             asyncio.run_coroutine_threadsafe(
                 state.broadcast_to_browsers({"type": "features_changed", "features": features}),
-                http_common.ws_loop(),
+                loop,
             )
 
     def _handle_patch_integrations(self):

@@ -13,8 +13,10 @@ import time
 import urllib.parse
 import urllib.request
 import urllib.error
+from collections.abc import Callable
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import os
 import state
@@ -411,7 +413,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self.wfile.write(body)
             return
         if self.path == "/api/auth-status":
-            resp = {"setup_required": not users.any_users()}
+            resp: dict[str, object] = {"setup_required": not users.any_users()}
             if _auth_ok(self):
                 resp["spoolman_url"] = spoolman_ui_url()
                 user = current_user(self)
@@ -516,7 +518,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             if self._require("printer.advanced"):
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 ids = self._visible_printer_ids()
-                want = (q.get("printer") or [None])[0]
+                want_list = q.get("printer") or []
+                want = want_list[0] if want_list else None
                 if want:
                     ids = ids & {want}
                 names = {pid: p.name for pid, p in state.printers.items()}
@@ -900,7 +903,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
 # cert on HTTPS_PORT keep using the separate WSS_PORT.
 
 _ws_loop: asyncio.AbstractEventLoop | None = None
-_ws_connection_factory = None
+_ws_connection_factory: Callable[..., Any] | None = None
 
 
 def set_ws_adopter(loop, connection_factory) -> None:
@@ -938,7 +941,8 @@ def _looks_like_ws_upgrade(sock, timeout: float = 1.0) -> bool:
 
 def _adopt_ws_socket(sock, client_address) -> None:
     loop = _ws_loop
-    if loop is None:              # never adopted without a loop; be honest
+    factory = _ws_connection_factory
+    if loop is None or factory is None:   # never adopted without a loop; be honest
         try:
             sock.close()
         except Exception:
@@ -947,7 +951,7 @@ def _adopt_ws_socket(sock, client_address) -> None:
 
     async def _do():
         try:
-            await loop.connect_accepted_socket(_ws_connection_factory, sock)
+            await loop.connect_accepted_socket(factory, sock)
         except Exception as e:
             log.warning(f"[WS] Combo adopt failed for {client_address}: {e}")
             try:
