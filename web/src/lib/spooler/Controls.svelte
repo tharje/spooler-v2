@@ -1,7 +1,7 @@
 <script lang="ts">
 	import * as AlertDialog from '$lib/components/ui/alert-dialog/index.js';
 	import { Button, buttonVariants } from '$lib/components/ui/button/index.js';
-	import { Pause, Play, Square, Lightbulb, Power, Timer } from '@lucide/svelte';
+	import { Pause, Play, Square, Lightbulb, Power, Timer, SlidersHorizontal } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import type { Printer } from './types';
 	import { SPEED_MODES, isPaused, isPrinting, speed } from './view';
@@ -86,6 +86,12 @@
 			onclick={() => live.action(p.id, lightOn ? 'light_off' : 'light_on')}
 		>
 			<Lightbulb class="size-4 {lightOn ? 'text-amber-300' : 'text-muted-foreground'}" />
+		</Button>
+	{/if}
+
+	{#if live.controlAvailable(p)}
+		<Button variant="outline" size="icon" class="size-8" disabled={!p.connected} title="Advanced control" aria-label="Advanced control" onclick={() => (live.controlFor = p.id)}>
+			<SlidersHorizontal class="size-4" />
 		</Button>
 	{/if}
 </div>

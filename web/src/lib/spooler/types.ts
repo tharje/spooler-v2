@@ -34,7 +34,12 @@ export type Printer = {
 		LightStatus?: { SecondLight?: number };
 		SpeedFactor?: number;
 		PrintInfo?: { PrintSpeedPct?: number };
+		FanSpeed?: Record<string, number>;
 	};
+	// Advanced control (control.py): what this printer can do, and its limits.
+	capabilities?: string[];
+	limits?: Record<string, { max?: number; assumed?: boolean; idle_only?: boolean }>;
+	controls_verified?: boolean;
 	supports_light?: boolean;
 	firmware_version: string | null;
 	attrs: { MachineName?: string; Name?: string };

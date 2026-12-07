@@ -20,6 +20,9 @@ class Live {
 	spools = $state<Spool[]>([]);
 	queue = $state<QueueJob[]>([]);
 	user = $state<string | null>(null);
+	perms = $state<string[]>([]);
+	// The advanced-control dialog: the printer it is open for.
+	controlFor = $state<string | null>(null);
 	features = $state<Record<string, Feature>>({});
 	buttons = $state<SpoolerButton[]>([]);
 	// printer id -> slot (as a string) -> spool id, as tray_map.json keeps it.
@@ -200,6 +203,11 @@ class Live {
 		if (r?.ok) this.applyFeatures(await r.json());
 	}
 
+	// The same check as controlAvailable() in public/app-control.js.
+	controlAvailable(p: Printer): boolean {
+		return !!this.features.advanced_control?.enabled && this.perms.includes('printer.advanced') && (p.capabilities ?? []).length > 0;
+	}
+
 	lightOn(p: Printer): boolean {
 		const pending = this.lightPending[p.id];
 		if (pending && Date.now() < pending.until) return pending.on;
@@ -256,7 +264,11 @@ class Live {
 
 	async loadUser() {
 		const r = await fetch('/api/me').catch(() => null);
-		if (r?.ok) this.user = (await r.json()).user ?? null;
+		if (r?.ok) {
+			const me = await r.json();
+			this.user = me.user ?? null;
+			this.perms = (me.permissions ?? []).map((x: { key: string } | string) => (typeof x === 'string' ? x : x.key));
+		}
 		else if (r?.status === 401) this.needsLogin = true;
 	}
 }
