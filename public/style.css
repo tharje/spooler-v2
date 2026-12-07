@@ -587,6 +587,29 @@ main {
    green when on, muted when off, unchanged when the target did not say. */
 .card-power-btn.power-on  { color: var(--green); border-color: var(--green); }
 .card-power-btn.power-off { color: var(--text-dim-strong); }
+/* A switch-off is pending: amber outline plus a small clock, so the card says
+   it before it happens. The pulse is decoration and is dropped for anyone who
+   asked for reduced motion. */
+.card-power-btn.auto-off-pending {
+  position: relative;
+  border-color: var(--amber, #d9a441);
+  color: var(--amber, #d9a441);
+  animation: auto-off-pulse 2.4s ease-in-out infinite;
+}
+.card-power-btn .auto-off-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  font-size: 9px;
+  line-height: 1;
+}
+@keyframes auto-off-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 164, 65, 0); }
+  50%      { box-shadow: 0 0 0 3px rgba(217, 164, 65, 0.25); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-power-btn.auto-off-pending { animation: none; }
+}
 
 /* Settings-defined webhook buttons: their own row under the print controls,
    so they never wrap into (and push around) the control row itself. */

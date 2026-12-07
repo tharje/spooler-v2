@@ -22,6 +22,13 @@ def _wire_notify() -> None:
     notify.wire()
 
 
+def _wire_power() -> None:
+    """Auto power-off: a channel like the others, reading print-end and status
+    events and calling the vendor adapter's turn_off."""
+    import power
+    power.wire()
+
+
 def wire() -> None:
     """(Re)build the channel subscriptions from scratch. Safe to call again:
     the subscription set is reset first."""
@@ -30,6 +37,7 @@ def wire() -> None:
     _wire_job_queue()
     _wire_auto_light()
     _wire_notify()
+    _wire_power()
     _wire_mqtt_bridge()
     _wire_tray_inventory()
 

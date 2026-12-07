@@ -320,6 +320,9 @@ class PrinterConnection:
         self.auto_light: bool = False
         self._offline_task: asyncio.Task | None = None   # delayed "printer offline" notice
         self._offline_notified = False
+        # Set by power.py when it switches the plug off on purpose: the
+        # delayed offline notice is suppressed until this moment.
+        self._expected_offline_until: float = 0.0
         self._last_print_status = None
         self._print_start_time: float | None = None
         # Filament bookkeeping for the print in progress (None between prints);
@@ -984,9 +987,14 @@ class PrinterConnection:
         except asyncio.CancelledError:
             return
         self._offline_task = None
-        if not self.connected:
-            self._offline_notified = True
-            state.publish("printer_offline", printer_id=self.id, printer=self.to_dict(), data={"minutes": minutes, "priority": "high"})
+        if self.connected:
+            return
+        if time.monotonic() < getattr(self, "_expected_offline_until", 0.0):
+            # Spooler switched the plug off on purpose (auto power-off): the
+            # delayed "printer offline" notice would be noise, not news.
+            return
+        self._offline_notified = True
+        state.publish("printer_offline", printer_id=self.id, printer=self.to_dict(), data={"minutes": minutes, "priority": "high"})
 
     def _check_notifications(self) -> None:
         if not is_enabled("notifications"):
@@ -1015,7 +1023,13 @@ class PrinterConnection:
         if _print_ended and wanted("finished"):
             fname = pi.get("Filename", "")
             if status == 8:
-                state.publish("print_cancelled", printer_id=self.id, printer=self.to_dict(), data={"filename": fname})
+                # Who stopped it decides whether auto power-off arms: a cancel
+                # Spooler sent is a deliberate action, not a finished print.
+                recent_cmd = (self._last_spooler_cmd_at is not None
+                              and time.time() - self._last_spooler_cmd_at <= 15)
+                state.publish("print_cancelled", printer_id=self.id, printer=self.to_dict(),
+                              data={"filename": fname,
+                                    "initiated_by": "spooler" if recent_cmd else "printer"})
             else:
                 state.publish("print_complete", printer_id=self.id, printer=self.to_dict(), data={"filename": fname})
 
