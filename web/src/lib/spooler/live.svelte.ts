@@ -28,6 +28,9 @@ class Live {
 	// The advanced-control dialog: the printer it is open for.
 	controlFor = $state<string | null>(null);
 	// The file browser: the printer it is open for, and what the printer answered.
+	// The Add printer dialog: open, and what to fill in (a CC2 found by a scan).
+	addPrinter = $state<{ ip?: string; name?: string; type?: string; scan?: boolean } | null>(null);
+	scanning = $state(false);
 	filesFor = $state<string | null>(null);
 	files = $state<{ list: PrinterFile[]; error: string | null; loading: boolean }>({ list: [], error: null, loading: false });
 	// The print dialog: a file on the printer the browser is open for.
@@ -161,6 +164,17 @@ class Live {
 			case 'features_changed':
 				this.applyFeatures(msg.features as Feature[]);
 				break;
+			case 'cc2_discovered':
+				// A CC2 needs its access code before it can be added: offer to.
+				if (!this.perms.includes('printers.manage')) break;
+				for (const ip of (msg.ips as string[]) ?? []) {
+					toast(`CC2 found at ${ip}`, {
+						description: 'Enter its access code to add it.',
+						duration: 12000,
+						action: { label: 'Add', onClick: () => (this.addPrinter = { ip, name: `CC2 (${ip})`, type: 'cc2' }) }
+					});
+				}
+				break;
 			case 'file_list':
 				if (msg.printer_id === this.filesFor)
 					this.files = { list: (msg.files as PrinterFile[]) ?? [], error: (msg.error as string) ?? null, loading: false };
@@ -218,6 +232,14 @@ class Live {
 	async loadFeatures() {
 		const r = await fetch('/api/features').catch(() => null);
 		if (r?.ok) this.applyFeatures(await r.json());
+	}
+
+	// CC1 by UDP broadcast, CC2 by an MQTT port scan; the server answers with
+	// "info" toasts, adds new CC1s itself, and sends cc2_discovered.
+	discover() {
+		this.send({ action: 'discover' });
+		this.scanning = true;
+		setTimeout(() => (this.scanning = false), 7000);
 	}
 
 	openFiles(printerId: string) {

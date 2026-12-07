@@ -12,6 +12,7 @@
 	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
 	import NavContent from '$lib/spooler/NavContent.svelte';
 	import Footer from '$lib/spooler/Footer.svelte';
+	import AddPrinterDialog from '$lib/spooler/AddPrinterDialog.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { navItems, queueCounts } from '$lib/spooler/nav.svelte';
 	import { isActive } from '$lib/spooler/view';
@@ -25,6 +26,8 @@
 	const q = $derived(queueCounts());
 	const tabs = $derived(navItems().filter((n) => n.tab));
 	let menuOpen = $state(false);
+	// Adding and scanning for printers needs printers.manage, like the current frontend.
+	const canManage = $derived(live.perms.includes('printers.manage'));
 
 	const stats = $derived([
 		{ icon: Printer, label: 'Printing', value: `${printing} of ${printers.length}` },
@@ -64,8 +67,10 @@
 			<span class="font-semibold">Spooler</span>
 			<div class="flex-1"></div>
 			{#if !live.connected}<WifiOff class="size-4 text-amber-300" aria-label="Reconnecting" />{/if}
-			<Button variant="ghost" size="icon" disabled aria-label="Discover"><Search /></Button>
-			<Button size="icon" disabled aria-label="Add printer"><Plus /></Button>
+			{#if canManage}
+				<Button variant="ghost" size="icon" aria-label="Discover" disabled={live.scanning} onclick={() => (live.addPrinter = { scan: true })}><Search /></Button>
+				<Button size="icon" aria-label="Add printer" onclick={() => (live.addPrinter = {})}><Plus /></Button>
+			{/if}
 		</div>
 
 		<main class="flex flex-1 flex-col p-4 pb-24 md:p-6 md:pb-6">
@@ -81,8 +86,10 @@
 					{#if !live.connected}
 						<Badge variant="outline" class="gap-1.5 border-amber-500/40 text-amber-300"><WifiOff class="size-3.5" />Reconnecting</Badge>
 					{/if}
-					<Button variant="outline" disabled><Search />Discover</Button>
-					<Button disabled><Plus />Add printer</Button>
+					{#if canManage}
+						<Button variant="outline" disabled={live.scanning} onclick={() => (live.addPrinter = { scan: true })}><Search />{live.scanning ? 'Scanning…' : 'Discover'}</Button>
+						<Button onclick={() => (live.addPrinter = {})}><Plus />Add printer</Button>
+					{/if}
 				</div>
 			</header>
 
@@ -129,3 +136,4 @@
 <ControlDialog />
 <FileBrowser />
 <PrintOptions />
+<AddPrinterDialog />
