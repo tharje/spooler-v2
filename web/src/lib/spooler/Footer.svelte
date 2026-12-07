@@ -33,7 +33,9 @@
 	}
 </script>
 
-<footer class="text-muted-foreground mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-xs">
+<!-- mt-auto: at the bottom of the screen when the page is short, after the cards when it is long. -->
+<div class="mt-auto pt-8"></div>
+<footer class="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-xs">
 	<span class="font-medium">Spooler v2</span>
 	{#if loginOff}
 		<span class="flex items-center gap-1 text-amber-300" title="Login is switched off (AUTH_ENABLED=false): anyone on your network can use Spooler, including features that need login.">

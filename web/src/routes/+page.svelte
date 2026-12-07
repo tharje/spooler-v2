@@ -61,7 +61,7 @@
 			<Button size="icon" disabled aria-label="Add printer"><Plus /></Button>
 		</div>
 
-		<main class="flex-1 p-4 pb-24 md:p-6 md:pb-6">
+		<main class="flex flex-1 flex-col p-4 pb-24 md:p-6 md:pb-6">
 			<header class="mb-4 flex items-center gap-3 md:mb-6">
 				<div class="min-w-0">
 					<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Printers</h1>
