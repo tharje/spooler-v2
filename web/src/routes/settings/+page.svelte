@@ -10,7 +10,7 @@
 	const groups = $derived([
 		{ title: 'Account & access', items: [
 			{ icon: KeyRound, label: 'Change password', href: resolve('/settings/password'), done: true },
-			...(live.perms.includes('users.manage') ? [{ icon: Users, label: 'Users and roles', href: OLD }] : [])
+			...(live.perms.includes('users.manage') ? [{ icon: Users, label: 'Users and roles', href: resolve('/settings/users'), done: true }] : [])
 		] },
 		{ title: 'Printers & alerts', items: [
 			{ icon: Printer, label: 'Printers', href: resolve('/settings/printers'), done: true },
