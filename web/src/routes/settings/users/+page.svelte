@@ -158,7 +158,7 @@
 				<Card.Root size="sm">
 					<Card.Content class="space-y-3">
 						<div class="flex flex-wrap items-center gap-2">
-							<span class="flex-1 font-medium">{u.username}{#if u.username === current}<span class="text-muted-foreground font-normal"> (you)</span>{/if}</span>
+							<span class="flex-1 font-medium">{u.username}{#if u.username === current}<span class="text-muted-foreground ml-1 font-normal">(you)</span>{/if}</span>
 							<select class="border-input bg-background h-8 rounded-md border px-2 text-sm" aria-label="Role of {u.username}" value={u.role}
 								onchange={(e) => updateUser(u.username, { role: e.currentTarget.value })}>{#each roles as r (r.name)}<option value={r.name}>{r.label || r.name}</option>{/each}</select>
 							<Button size="sm" variant="secondary" onclick={() => ((resetFor = u.username), (resetPw = ''))}>Reset password</Button>
