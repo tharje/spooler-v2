@@ -4,6 +4,7 @@ HTTP request handler: static files + /api/ routes.
 
 import asyncio
 import json
+import mimetypes
 import logging
 import ssl
 import socket
@@ -118,6 +119,11 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
+# The new frontend's build (see web/README.md). Absent in a checkout that
+# hasn't run `npm run build`; /new/ then says so instead of failing.
+WEB_BUILD_DIR = Path(os.getenv("SPOOLER_WEB_DIR", str(Path(__file__).parent / "web" / "build")))
+
+
 class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
     """Serve static files from ./public and handle /api/ calls."""
 
@@ -126,6 +132,47 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
 
     def log_message(self, fmt, *args):
         pass  # silence access log
+
+    def _serve_new_frontend(self) -> None:
+        """web/build (the SvelteKit build) under /new/. A path that isn't a file
+        gets index.html, so the app's own routes work on reload. The hashed
+        files under _app/immutable/ never change and can be cached for good;
+        everything else is checked on every load, like public/index.html."""
+        path = self.path.split("?")[0]
+        if path == "/new":
+            # The build links its files relative to /new/, so the slash matters.
+            self.send_response(301)
+            self.send_header("Location", "/new/")
+            self.end_headers()
+            return
+        root = WEB_BUILD_DIR.resolve()
+        index = root / "index.html"
+        if not index.is_file():
+            self._send_text(404, "The new frontend isn't built. Run `npm ci && npm run build` in web/ (see web/README.md).")
+            return
+        rel = urllib.parse.unquote(path[len("/new/"):])
+        target = (root / rel).resolve() if rel else index
+        if not target.is_relative_to(root) or not target.is_file():
+            target = index
+        data = target.read_bytes()
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        immutable = target.relative_to(root).parts[:2] == ("_app", "immutable")
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_text(self, status: int, text: str) -> None:
+        body = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     # ── Auth helpers ─────────────────────────────────────────────────────────
 
@@ -484,6 +531,12 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             return
 
         if not self._check_auth():
+            return
+
+        # The new frontend (web/, SvelteKit) next to the current one while it is
+        # being built: /new/ serves web/build. Behind the login like the rest.
+        if self.path.split("?")[0] == "/new" or self.path.startswith("/new/"):
+            self._serve_new_frontend()
             return
 
         # Spoolman — either proxy through our server or redirect directly to it.

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { asset } from '$app/paths';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import { CircleUser, Zap } from '@lucide/svelte';
 	import { live } from './live.svelte';
@@ -10,7 +11,7 @@
 </script>
 
 <div class="mb-6 flex items-center gap-2 px-2 text-lg font-semibold">
-	<img src="/icon.svg" alt="" class="size-8" />
+	<img src={asset('icon.svg')} alt="" class="size-8" />
 	Spooler
 </div>
 <nav class="space-y-1">

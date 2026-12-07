@@ -10,8 +10,12 @@ const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
 // In development the page runs on Vite's port and the API is proxied (see
 // vite.config.ts). The WebSocket goes straight to Spooler: the session cookie
 // is set for the host, not the port, so logging in on Spooler first is enough.
+// In production, the same choice as public/app-core.js: Spooler takes the
+// WebSocket on its own port, and a reverse proxy (Tailscale Serve, Caddy,
+// nginx) passes it on; only Spooler's own HTTPS port can't, and has a WSS port.
 function wsUrl(): string {
 	if (import.meta.env.DEV) return import.meta.env.VITE_SPOOLER_WS ?? 'ws://localhost:8080/';
+	if (location.protocol === 'https:' && location.port && location.port !== '443') return `wss://${location.hostname}:8766`;
 	return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
 }
 

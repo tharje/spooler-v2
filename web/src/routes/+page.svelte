@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { asset } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
@@ -51,7 +52,7 @@
 					<NavContent onnavigate={() => (menuOpen = false)} />
 				</Sheet.Content>
 			</Sheet.Root>
-			<img src="/icon.svg" alt="" class="size-7" />
+			<img src={asset('icon.svg')} alt="" class="size-7" />
 			<span class="font-semibold">Spooler</span>
 			<div class="flex-1"></div>
 			{#if !live.connected}<WifiOff class="size-4 text-amber-300" aria-label="Reconnecting" />{/if}
@@ -64,7 +65,7 @@
 				<div class="min-w-0">
 					<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Printers</h1>
 					<p class="text-muted-foreground truncate text-sm first-letter:uppercase">
-						{today} · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : 'connecting…'}
+						{today} · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : live.connected ? 'no printers yet' : 'connecting…'}
 					</p>
 				</div>
 				<div class="flex-1"></div>

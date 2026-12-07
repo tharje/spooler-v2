@@ -1,3 +1,13 @@
+# The new frontend (web/, SvelteKit) is built here and served at /new/. Built
+# on the build machine's own platform: the output is plain HTML/JS/CSS, the
+# same for every image architecture, so arm64 doesn't need Node under QEMU.
+FROM --platform=$BUILDPLATFORM node:22-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 WORKDIR /app
 
@@ -14,6 +24,7 @@ RUN pip install --no-cache-dir websockets==17.1 aiomqtt bcrypt pywebpush
 COPY *.py ./
 COPY printers/ printers/
 COPY public/ public/
+COPY --from=web /web/build web/build/
 
 # Runtime data lives in /data (mounted as volume)
 ENV DATA_DIR=/data
