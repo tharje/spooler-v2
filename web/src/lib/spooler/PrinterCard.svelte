@@ -125,7 +125,7 @@
 			<div class="relative">
 				<Progress value={pct} class="h-1.5" />
 				{#each pz.ticks as t (t.layer)}
-					<span class="absolute -top-0.5 h-2.5 w-0.5 rounded bg-amber-300" style="left:{t.at}%" title="Pause at layer {t.layer}"></span>
+					<span class="absolute -top-0.5 left-(--at) h-2.5 w-0.5 rounded bg-amber-300" style:--at="{t.at}%" title="Pause at layer {t.layer}"></span>
 				{/each}
 			</div>
 			<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">

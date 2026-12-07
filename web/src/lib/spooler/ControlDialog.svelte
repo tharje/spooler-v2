@@ -16,6 +16,8 @@
 	import { stateOf } from './view';
 
 	const UNLOCK_MS = 10 * 60 * 1000;
+	// One column per heater the printer has (one to three); whole class names, so Tailwind sees them.
+	const COLS: Record<number, string> = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3' };
 	const WARN_KEY = 'spooler.ctlWarnOff'; // shared with the current frontend
 	const PRESETS = [
 		{ name: 'PLA', nozzle: 210, bed: 60 },
@@ -234,7 +236,7 @@
 			{/if}
 
 			{#if heaters.length}
-				<div class="grid gap-2" style="grid-template-columns: repeat({heaters.length}, minmax(0, 1fr))">
+				<div class="grid gap-2 {COLS[heaters.length] ?? 'grid-cols-3'}">
 					{#each heaters as [h, label, , cur, tgt] (h)}
 						<div class="rounded-lg border p-3 {tgt ? 'border-primary/50 bg-primary/10' : ''}">
 							<div class="text-muted-foreground text-[11px] uppercase tracking-wider">{label}</div>

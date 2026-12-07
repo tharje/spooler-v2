@@ -65,3 +65,13 @@
 	* { @apply border-border outline-ring/50; }
 	body { @apply bg-background text-foreground antialiased; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
 }
+
+/* A filament colour dot. The colour comes from data (Spoolman, the Canvas, the
+   g-code), so the element only sets --swatch; how a swatch looks lives here. */
+@layer components {
+	.swatch {
+		border-radius: 9999px;
+		background: var(--swatch, var(--color-muted-foreground));
+		box-shadow: 0 0 0 1px oklch(1 0 0 / 10%);
+	}
+}
