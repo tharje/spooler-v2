@@ -31,14 +31,14 @@
 	]);
 </script>
 
-<Card.Root class="gap-0 py-0">
-	<Card.Header class="flex flex-row items-center gap-3 py-4">
+<Card.Root size="sm" class="gap-0 py-0">
+	<Card.Header class="flex flex-row items-center gap-2.5 py-3">
 		<span class="relative flex size-2.5">
 			{#if st.live}<span class="absolute inline-flex size-full animate-ping rounded-full bg-sky-400 opacity-60"></span>{/if}
 			<span class="relative inline-flex size-2.5 rounded-full {p.connected ? 'bg-sky-400' : 'bg-zinc-600'}"></span>
 		</span>
 		<div class="min-w-0 flex-1">
-			<Card.Title class="text-base">{p.name}</Card.Title>
+			<Card.Title class="text-sm">{p.name}</Card.Title>
 			<Card.Description class="truncate text-xs">{model(p)}</Card.Description>
 		</div>
 		<Badge variant="secondary" class={st.tone}>{st.label}</Badge>
@@ -60,19 +60,19 @@
 	</div>
 
 	{#if active || (p.filename && ['complete', 'cancelled', 'error'].includes(p.state))}
-		<Card.Content class="space-y-3 py-4">
+		<Card.Content class="space-y-2 py-3">
 			<div class="flex items-baseline justify-between gap-3">
-				<span class="truncate font-medium">{p.filename || 'Print'}</span>
-				<span class="text-primary text-lg font-semibold tabular-nums">{pct}%</span>
+				<span class="truncate text-sm font-medium">{p.filename || 'Print'}</span>
+				<span class="text-primary font-semibold tabular-nums">{pct}%</span>
 			</div>
-			<Progress value={pct} class="h-2" />
+			<Progress value={pct} class="h-1.5" />
 			<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
 				<span class="flex items-center gap-1.5"><Timer class="size-3.5" />{duration(p.time_elapsed)}</span>
 				<span class="flex items-center justify-center gap-1.5"><Layers class="size-3.5" />{p.layer} / {p.total_layer}</span>
 				<span class="flex items-center justify-end gap-1.5"><Clock class="size-3.5" />{active ? duration(p.time_remaining) : '—'}</span>
 			</div>
 			{#if done || used || nextPause}
-				<div class="flex flex-wrap gap-2 text-xs">
+				<div class="flex flex-wrap gap-1.5 text-xs">
 					{#if done}<Badge variant="outline">Done ~{done}</Badge>{/if}
 					{#if used}<Badge variant="outline">{used}</Badge>{/if}
 					{#if nextPause}<Badge variant="outline" class="border-amber-500/40 text-amber-300">Pause at layer {nextPause.layer}</Badge>{/if}
@@ -83,28 +83,28 @@
 	{/if}
 
 	{#if canvas.length || single || spoolman}
-		<Card.Content class="py-4">
-			<div class="text-muted-foreground mb-2 text-[11px] font-medium uppercase tracking-wider">
+		<Card.Content class="py-3">
+			<div class="text-muted-foreground mb-1.5 text-[10px] font-medium uppercase tracking-wider">
 				{canvas.length ? `Canvas · ${canvas.length} slots` : 'Spool'}
 			</div>
 			{#if canvas.length}
-				<div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+				<div class="grid grid-cols-4 gap-1.5">
 					{#each canvas as s (s.n)}
 						<button
-							class="hover:bg-accent flex flex-col items-center gap-1.5 rounded-lg border p-3 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.empty ? 'opacity-50' : ''}"
+							class="hover:bg-accent flex min-w-0 flex-col items-center gap-1 rounded-lg border p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.empty ? 'opacity-50' : ''}"
 							disabled={!spoolman}
 							title="Link a spool to slot {s.n}"
 							onclick={() => openPicker(s.n - 1)}
 						>
-							<Reel pct={s.pct} color={s.color} label={String(s.n)} size={48} />
-							<div class="text-xs font-semibold">{s.material || '—'}{s.grams != null ? ` · ${s.grams} g` : ''}</div>
-							<div class="text-muted-foreground w-full truncate text-[11px]">{s.name}</div>
+							<Reel pct={s.pct} color={s.color} label={String(s.n)} size={36} />
+							<div class="w-full truncate text-[11px] font-semibold">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
+							<div class="text-muted-foreground w-full truncate text-[10px]">{s.name}</div>
 						</button>
 					{/each}
 				</div>
 			{:else if single}
-				<button class="border-primary/60 bg-primary/10 hover:bg-primary/15 flex w-full items-center gap-2.5 rounded-lg border p-2.5 text-left disabled:pointer-events-none" disabled={!spoolman} title="Change the spool" onclick={() => openPicker(null)}>
-					<Reel pct={single.pct} color={single.color} label="1" />
+				<button class="border-primary/60 bg-primary/10 hover:bg-primary/15 flex w-full items-center gap-2.5 rounded-lg border p-2 text-left disabled:pointer-events-none" disabled={!spoolman} title="Change the spool" onclick={() => openPicker(null)}>
+					<Reel pct={single.pct} color={single.color} label="1" size={36} />
 					<div class="min-w-0 text-xs leading-tight">
 						<div class="font-semibold">{single.material} · {single.grams} g</div>
 						<div class="text-muted-foreground truncate">{single.name}</div>
@@ -121,17 +121,17 @@
 
 	<div class="grid grid-cols-3 divide-x">
 		{#each temps as t}
-			<div class="px-3 py-3 sm:px-5">
-				<div class="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">{t.label}</div>
-				<div class="text-xl font-semibold tabular-nums sm:text-2xl {p.connected ? t.tone : 'text-muted-foreground'}">
+			<div class="px-4 py-2">
+				<div class="text-muted-foreground text-[10px] font-medium uppercase tracking-wider">{t.label}</div>
+				<div class="text-lg font-semibold tabular-nums {p.connected ? t.tone : 'text-muted-foreground'}">
 					{p.connected ? Math.round(t.now) : '—'}<span class="text-sm">°C</span>
 				</div>
-				<div class="text-muted-foreground text-xs">Target {t.target ? `${Math.round(t.target)}°C` : '—'}</div>
+				<div class="text-muted-foreground text-[11px]">Target {t.target ? `${Math.round(t.target)}°C` : '—'}</div>
 			</div>
 		{/each}
 	</div>
 
 	<Separator />
 
-	<div class="px-4 py-3 sm:px-6"><Controls {p} /></div>
+	<div class="px-4 py-2.5"><Controls {p} /></div>
 </Card.Root>

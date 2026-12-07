@@ -1,13 +1,19 @@
 <script lang="ts">
 	import { asset } from '$app/paths';
 	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { CircleUser, Zap } from '@lucide/svelte';
+	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
+	import { CircleUser, Zap, LogOut, ChevronsUpDown } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import { navItems } from './nav.svelte';
 
 	let { onnavigate }: { onnavigate?: () => void } = $props();
 	const nav = $derived(navItems());
 	const menuButtons = $derived(live.enabled('webhook_buttons') ? live.buttons.filter((b) => b.placement == null) : []);
+
+	async function signOut() {
+		await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+		location.replace(import.meta.env.DEV ? 'http://localhost:8080/login' : '/login');
+	}
 </script>
 
 <div class="mb-6 flex items-center gap-2 px-2 text-lg font-semibold">
@@ -32,6 +38,15 @@
 		{/each}
 	</div>
 {/if}
-<div class="text-muted-foreground mt-auto flex items-center gap-2 px-3 pt-6 text-sm">
-	<CircleUser class="size-4" />{live.user ?? '…'}
+<div class="mt-auto pt-6">
+	<DropdownMenu.Root>
+		<DropdownMenu.Trigger class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left text-sm" aria-label="Account">
+			<CircleUser class="size-4" /><span class="flex-1 truncate">{live.user ?? '…'}</span><ChevronsUpDown class="size-3.5 opacity-60" />
+		</DropdownMenu.Trigger>
+		<DropdownMenu.Content side="top" align="start" class="w-52">
+			<DropdownMenu.Label>Signed in as {live.user ?? '…'}</DropdownMenu.Label>
+			<DropdownMenu.Separator />
+			<DropdownMenu.Item onSelect={signOut}><LogOut />Sign out</DropdownMenu.Item>
+		</DropdownMenu.Content>
+	</DropdownMenu.Root>
 </div>

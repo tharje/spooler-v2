@@ -1,0 +1,61 @@
+<script lang="ts">
+	// The footer from public/index.html: the version (opens the release notes),
+	// a notice when a newer release is out, Report bug, and a warning while
+	// login is switched off.
+	import { onMount } from 'svelte';
+	import { Bug, TriangleAlert } from '@lucide/svelte';
+	import { live } from './live.svelte';
+	import ChangelogDialog from './ChangelogDialog.svelte';
+	import ReportDialog from './ReportDialog.svelte';
+
+	type Entry = { version: string; date: string; changes: string[] };
+	type Update = { version: string; url?: string; notes?: string };
+
+	let changelog = $state<Entry[]>([]);
+	let update = $state<Update | null>(null);
+	let loginOff = $state(false);
+	let showChangelog = $state(false);
+	let showReport = $state(false);
+
+	onMount(async () => {
+		const get = (u: string) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+		const [cl, up, sec] = await Promise.all([get(`/changelog.json?v=${Date.now()}`), get('/api/update-status'), get('/api/security-status')]);
+		if (Array.isArray(cl)) changelog = cl;
+		update = up?.update ?? null;
+		loginOff = sec?.auth_enabled === false;
+	});
+
+	const releaseUrl = $derived(update?.url && /^https:\/\/github\.com\//.test(update.url) ? update.url : 'https://github.com/tharje/spooler-v2/releases');
+	async function skip() {
+		if (!update) return;
+		await fetch('/api/update-skip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: update.version }) }).catch(() => {});
+		update = null;
+	}
+</script>
+
+<footer class="text-muted-foreground mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-xs">
+	<span class="font-medium">Spooler v2</span>
+	{#if loginOff}
+		<span class="flex items-center gap-1 text-amber-300" title="Login is switched off (AUTH_ENABLED=false): anyone on your network can use Spooler, including features that need login.">
+			<TriangleAlert class="size-3.5" />Login is off
+		</span>
+	{/if}
+	<span class="flex-1"></span>
+	{#if update}
+		<span class="flex items-center gap-2">
+			<a href={releaseUrl} target="_blank" rel="noopener" class="text-primary hover:underline" title={update.notes || 'Open the release page'}>New version {update.version} available</a>
+			<button class="hover:text-foreground underline-offset-2 hover:underline" title="Hide this version" onclick={skip}>Skip</button>
+		</span>
+	{/if}
+	{#if live.enabled('report_problem')}
+		<button class="hover:bg-accent hover:text-foreground flex items-center gap-1.5 rounded-md border px-2 py-1" title="Report a bug" onclick={() => (showReport = true)}>
+			<Bug class="size-3.5" />Report bug
+		</button>
+	{/if}
+	<button class="hover:bg-accent hover:text-foreground rounded-md border px-2 py-1 tabular-nums" title="Release notes" onclick={() => (showChangelog = true)}>
+		v{changelog[0]?.version ?? '…'}
+	</button>
+</footer>
+
+<ChangelogDialog bind:open={showChangelog} {changelog} />
+<ReportDialog bind:open={showReport} version={changelog[0]?.version ?? 'unknown'} />

@@ -6,7 +6,10 @@ import { defineConfig } from 'vite';
 export default defineConfig({
 	// In development, the API goes to a running Spooler (see README).
 	server: {
-		proxy: { '/api': process.env.SPOOLER_URL ?? 'http://localhost:8080' }
+		proxy: {
+			'/api': process.env.SPOOLER_URL ?? 'http://localhost:8080',
+			'/changelog.json': process.env.SPOOLER_URL ?? 'http://localhost:8080'
+		}
 	},
 	plugins: [
 		tailwindcss(),

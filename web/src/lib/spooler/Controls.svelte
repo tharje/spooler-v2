@@ -97,7 +97,7 @@
 </div>
 
 {#if webhooks.length}
-	<div class="mt-3 flex flex-wrap gap-1.5">
+	<div class="mt-2 flex flex-wrap gap-1.5">
 		{#each webhooks as b (b.id)}
 			<Button variant="secondary" size="sm" title={b.confirm ? 'Asks for confirmation' : undefined} onclick={() => live.runButton(b.id, p.id)}>{b.label}</Button>
 		{/each}
@@ -105,11 +105,11 @@
 {/if}
 
 {#if printing || paused}
-	<div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-		<span class="text-muted-foreground w-24 shrink-0 text-xs">Speed: {pct}%</span>
+	<div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+		<span class="text-muted-foreground shrink-0 text-xs">Speed {pct}%</span>
 		<div class="flex flex-wrap gap-1.5">
 			{#each SPEED_MODES as [value, label]}
-				<Button size="sm" variant={pct === value ? 'default' : 'secondary'} onclick={() => live.setSpeed(p.id, value)}>{label}</Button>
+				<Button size="xs" variant={pct === value ? 'default' : 'secondary'} onclick={() => live.setSpeed(p.id, value)}>{label}</Button>
 			{/each}
 		</div>
 	</div>

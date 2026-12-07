@@ -11,6 +11,7 @@
 	import FileBrowser from '$lib/spooler/FileBrowser.svelte';
 	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
 	import NavContent from '$lib/spooler/NavContent.svelte';
+	import Footer from '$lib/spooler/Footer.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { navItems, queueCounts } from '$lib/spooler/nav.svelte';
 	import { isActive } from '$lib/spooler/view';
@@ -98,9 +99,12 @@
 				{/each}
 			</div>
 
-			<div class="grid grid-cols-1 gap-4 md:gap-6 xl:grid-cols-2">
+			<!-- As many columns as fit, each card at least 340 px wide: three on a common laptop screen. -->
+			<div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,340px),1fr))] gap-4">
 				{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
 			</div>
+
+			<Footer />
 		</main>
 
 		<nav class="bg-background/95 fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Main">
