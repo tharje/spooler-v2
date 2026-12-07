@@ -137,7 +137,7 @@
 										</div>
 									{/if}
 									<div class="flex flex-wrap items-center gap-2">
-										<Badge variant="outline" class="text-[10px]">{SOURCE[f.source ?? 'default'] ?? 'default'}</Badge>
+										<Badge variant="outline" class="text-3xs">{SOURCE[f.source ?? 'default'] ?? 'default'}</Badge>
 										{#if f.locked}<span class="text-xs text-warning">Locked by server configuration</span>{/if}
 									</div>
 								</div>

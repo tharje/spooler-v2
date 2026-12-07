@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { hex } from './view';
 	// Assign the spool on a printer without a Canvas, or link one to a Canvas
 	// slot. The material comes first, then the spools of that material (#94).
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -43,7 +44,6 @@
 			return t >= 0 && (live.trayMap[p.id]?.[String(t)] ?? p.tray_spools?.find((x) => x.tray_id === t)?.spool_id) === s.id;
 		});
 
-	const hex = (c?: string | null) => (c ? (c.startsWith('#') ? c : `#${c}`) : '#888888');
 	const name = (s: Spool) => [s.filament?.vendor?.name, s.filament?.material, s.filament?.name].filter(Boolean).join(' ') || `Spool ${s.id}`;
 	const left = (s: Spool) => Math.round(s.remaining_weight ?? 0);
 	const pct = (s: Spool) => {

@@ -168,7 +168,7 @@
 
 	{#if canvas.length || single || spoolman}
 		<Card.Content class="py-3">
-			<div class="text-muted-foreground mb-1.5 text-[10px] font-medium uppercase tracking-wider">
+			<div class="text-muted-foreground mb-1.5 text-3xs font-medium uppercase tracking-wider">
 				{canvas.length ? `Canvas · ${canvas.length} slots` : 'Spool'}
 			</div>
 			{#if canvas.length}
@@ -181,8 +181,8 @@
 							onclick={() => openPicker(s.n - 1)}
 						>
 							<Reel pct={s.pct} color={s.color} label={String(s.n)} size={36} />
-							<div class="w-full truncate text-[11px] font-semibold">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
-							<div class="text-muted-foreground w-full truncate text-[10px]">{s.name}</div>
+							<div class="w-full truncate text-2xs font-semibold">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
+							<div class="text-muted-foreground w-full truncate text-3xs">{s.name}</div>
 						</button>
 					{/each}
 				</div>
@@ -192,8 +192,8 @@
 					<div class="min-w-0 text-xs leading-tight">
 						<div class="font-semibold">
 							{single.material} · {single.grams} g / {single.total} g
-							{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-danger/20 px-1.5 text-[10px] text-danger">Empty</Badge>
-							{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-warning/20 px-1.5 text-[10px] text-warning">Low</Badge>{/if}
+							{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-danger/20 px-1.5 text-3xs text-danger">Empty</Badge>
+							{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-warning/20 px-1.5 text-3xs text-warning">Low</Badge>{/if}
 						</div>
 						<div class="text-muted-foreground truncate">{single.name}</div>
 					</div>
@@ -210,11 +210,11 @@
 	<div class="grid grid-cols-3 divide-x">
 		{#each temps as t}
 			<div class="px-4 py-2">
-				<div class="text-muted-foreground text-[10px] font-medium uppercase tracking-wider">{t.label}</div>
+				<div class="text-muted-foreground text-3xs font-medium uppercase tracking-wider">{t.label}</div>
 				<div class="text-lg font-semibold tabular-nums {p.connected ? t.tone : 'text-muted-foreground'}">
 					{p.connected ? Math.round(t.now) : '—'}<span class="text-sm">°C</span>
 				</div>
-				<div class="text-muted-foreground text-[11px]">Target {t.target ? `${Math.round(t.target)}°C` : '—'}</div>
+				<div class="text-muted-foreground text-2xs">Target {t.target ? `${Math.round(t.target)}°C` : '—'}</div>
 			</div>
 		{/each}
 	</div>

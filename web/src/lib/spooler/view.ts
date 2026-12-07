@@ -136,7 +136,7 @@ export type SlotView = {
 	material: string;
 	grams: number | null;
 	pct: number;
-	color: string;
+	color: string | null;
 	name: string;
 	active: boolean;
 	empty: boolean;
@@ -145,7 +145,8 @@ export type SlotView = {
 	none?: boolean;
 };
 
-const hex = (c: string | null | undefined) => (c ? (c.startsWith('#') ? c : `#${c}`) : '#52525b');
+/** A spool colour as CSS, or null when it has none: the theme's muted colour stands in then. */
+export const hex = (c: string | null | undefined) => (c ? (c.startsWith('#') ? c : `#${c}`) : null);
 
 /** Canvas slots (CC2, or a CC1 with a Canvas), joined with their Spoolman spools.
  *  Shown when the Canvas reports its trays, or when trays are linked (the links

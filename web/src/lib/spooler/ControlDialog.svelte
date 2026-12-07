@@ -239,7 +239,7 @@
 				<div class="grid gap-2 {COLS[heaters.length] ?? 'grid-cols-3'}">
 					{#each heaters as [h, label, , cur, tgt] (h)}
 						<div class="rounded-lg border p-3 {tgt ? 'border-primary/50 bg-primary/10' : ''}">
-							<div class="text-muted-foreground text-[11px] uppercase tracking-wider">{label}</div>
+							<div class="text-muted-foreground text-2xs uppercase tracking-wider">{label}</div>
 							<div class="text-2xl font-semibold tabular-nums">{Math.round(cur ?? 0)}°</div>
 							<div class="text-muted-foreground text-xs">target {tgt ? `${Math.round(tgt)}°` : 'off'}</div>
 						</div>

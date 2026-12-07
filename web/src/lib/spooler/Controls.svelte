@@ -68,7 +68,7 @@
 			onclick={() => live.runButton(power.id, p.id)}
 		>
 			<Power class="size-4 {powerState === 'on' ? 'text-success' : powerState === 'off' ? 'text-muted-foreground' : ''}" />
-			{#if autoOff}<Timer class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full bg-warning p-0.5 text-black" />{/if}
+			{#if autoOff}<Timer class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full bg-warning p-0.5 text-background" />{/if}
 		</Button>
 	{/if}
 

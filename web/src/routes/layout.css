@@ -91,6 +91,8 @@
 	--color-input: var(--input);
 	--color-ring: var(--ring);
 	--color-sidebar: var(--sidebar);
+	--text-2xs: 0.6875rem;
+	--text-3xs: 0.625rem;
 	--color-warning: var(--warning);
 	--color-danger: var(--danger);
 	--color-success: var(--success);
@@ -109,5 +111,9 @@
 		border-radius: 9999px;
 		background: var(--swatch, var(--color-muted-foreground));
 		box-shadow: 0 0 0 1px var(--border);
+	}
+	/* A reel's filled arc: the spool colour, or the muted colour when it has none. */
+	.reel {
+		stroke: var(--swatch, var(--color-muted-foreground));
 	}
 }
