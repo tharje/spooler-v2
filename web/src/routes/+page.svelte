@@ -1,39 +1,41 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import PrinterCard from '$lib/spooler/PrinterCard.svelte';
-	import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, Search, Plus, CircleUser, Printer, Package, Inbox } from '@lucide/svelte';
+	import { live } from '$lib/spooler/live.svelte';
+	import { isActive } from '$lib/spooler/view';
+	import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, Search, Plus, CircleUser, Printer, Inbox, Wifi, WifiOff } from '@lucide/svelte';
 
-	const nav = [
+	onMount(() => live.start());
+
+	const printers = $derived(Object.values(live.printers).sort((a, b) => a.name.localeCompare(b.name)));
+	const online = $derived(printers.filter((p) => p.connected).length);
+	const printing = $derived(printers.filter(isActive).length);
+	// The same split as job_queue.py: the inbox is waiting to be sorted, the rest waits for a printer.
+	const waiting = $derived(live.queue.filter((j) => ['queued', 'assigned'].includes(j.status) && !j.inbox).length);
+	const inbox = $derived(live.queue.filter((j) => j.status === 'queued' && j.inbox).length);
+
+	const nav = $derived([
 		{ icon: LayoutGrid, label: 'Printers', active: true },
-		{ icon: ListOrdered, label: 'Queue', count: 5 },
-		{ icon: Heart, label: 'Requests', count: 2 },
+		{ icon: ListOrdered, label: 'Queue', count: waiting + inbox },
+		{ icon: Heart, label: 'Requests' },
 		{ icon: Disc3, label: 'Spools' },
 		{ icon: ChartColumn, label: 'Stats' },
 		{ icon: Wrench, label: 'Service' },
 		{ icon: Settings, label: 'Settings' }
-	];
+	]);
 
-	const printers = [
-		{ name: 'CC1', meta: 'Centauri Carbon · fw V1.4.49', cam: '/cc1.jpg', file: 'drill-guide-hinge-v2.gcode', pct: 41, layer: '98 / 238', elapsed: '22:34', remaining: '32:05', done: '10:31', filament: '10.6 / 25.6 g', pause: 'Pause at layer 181 · ~18:47',
-		  slots: [{ n: 1, material: 'PETG', grams: 650, pct: 65, color: '#3f3f46', name: 'Elegoo PETG Rapid Black', active: true }],
-		  temps: [{ label: 'Nozzle', now: 240, target: '240°C', tone: 'text-primary' }, { label: 'Bed', now: 70, target: '70°C', tone: 'text-amber-300' }, { label: 'Chamber', now: 34, target: '—', tone: 'text-sky-300' }] },
-		{ name: 'CC2', meta: 'Centauri Carbon 2 · fw V1.1.25', cam: '/cc2.jpg', file: 'spice-drawer-1-1.gcode', pct: 62, layer: '112 / 180', elapsed: '42:47', remaining: '25:57', done: '10:25', filament: '22.5 / 36.2 g',
-		  slots: [
-			{ n: 1, material: 'PETG', grams: 580, pct: 58, color: '#52525b', name: 'Elegoo PETG Rapid Black', active: true },
-			{ n: 2, material: 'PLA', grams: 820, pct: 82, color: '#f4f4f5', name: 'Elegoo PLA White' },
-			{ n: 3, material: 'PLA', grams: 390, pct: 39, color: '#ef4444', name: 'Elegoo PLA Red' },
-			{ n: 4, material: 'PLA', grams: 910, pct: 91, color: '#a1a1aa', name: 'eSun PLA+ Grey' } ],
-		  temps: [{ label: 'Nozzle', now: 245, target: '245°C', tone: 'text-primary' }, { label: 'Bed', now: 70, target: '70°C', tone: 'text-amber-300' }, { label: 'Chamber', now: 34, target: '—', tone: 'text-sky-300' }] }
-	];
+	const stats = $derived([
+		{ icon: Printer, label: 'Printing', value: `${printing} of ${printers.length}` },
+		{ icon: Wifi, label: 'Online', value: `${online} of ${printers.length}` },
+		{ icon: ListOrdered, label: 'In the queue', value: `${waiting} ${waiting === 1 ? 'job' : 'jobs'}` },
+		{ icon: Inbox, label: 'Inbox', value: `${inbox} waiting` }
+	]);
 
-	const stats = [
-		{ icon: Printer, label: 'Printing', value: '2 of 2' },
-		{ icon: ListOrdered, label: 'In the queue', value: '5 jobs · ~6 h' },
-		{ icon: Inbox, label: 'Inbox', value: '2 requests' },
-		{ icon: Package, label: 'Filament today', value: '142 g' }
-	];
+	const today = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+	const loginUrl = import.meta.env.DEV ? 'http://localhost:8080/login' : '/login';
 </script>
 
 <div class="flex min-h-screen">
@@ -50,19 +52,35 @@
 				</a>
 			{/each}
 		</nav>
-		<div class="text-muted-foreground mt-auto flex items-center gap-2 px-3 text-sm"><CircleUser class="size-4" />Polly</div>
+		<div class="text-muted-foreground mt-auto flex items-center gap-2 px-3 text-sm">
+			<CircleUser class="size-4" />{live.user ?? '…'}
+		</div>
 	</aside>
 
 	<main class="flex-1 p-6">
 		<header class="mb-6 flex items-center gap-3">
 			<div>
 				<h1 class="text-2xl font-semibold tracking-tight">Printers</h1>
-				<p class="text-muted-foreground text-sm">Monday 7 December · all printers online</p>
+				<p class="text-muted-foreground text-sm first-letter:uppercase">
+					{today} · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : 'connecting…'}
+				</p>
 			</div>
 			<div class="flex-1"></div>
-			<Button variant="outline"><Search />Discover</Button>
-			<Button><Plus />Add printer</Button>
+			{#if !live.connected}
+				<Badge variant="outline" class="gap-1.5 border-amber-500/40 text-amber-300"><WifiOff class="size-3.5" />Reconnecting</Badge>
+			{/if}
+			<Button variant="outline" disabled><Search />Discover</Button>
+			<Button disabled><Plus />Add printer</Button>
 		</header>
+
+		{#if live.needsLogin}
+			<Card.Root class="mb-6 border-amber-500/40">
+				<Card.Content class="flex items-center gap-3">
+					<span class="flex-1">You're not signed in to Spooler.</span>
+					<Button href={loginUrl}>Sign in</Button>
+				</Card.Content>
+			</Card.Root>
+		{/if}
 
 		<div class="mb-6 grid grid-cols-4 gap-4">
 			{#each stats as s}
@@ -76,7 +94,7 @@
 		</div>
 
 		<div class="grid grid-cols-2 gap-6">
-			{#each printers as p (p.name)}<PrinterCard {p} />{/each}
+			{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
 		</div>
 	</main>
 </div>

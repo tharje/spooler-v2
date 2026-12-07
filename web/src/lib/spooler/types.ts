@@ -1,0 +1,73 @@
+// The parts of Spooler's payloads this frontend reads. Spooler sends more;
+// see PrinterConnection.to_dict() in printers/base.py for the full shape.
+
+export type TraySpool = {
+	tray_id: number;
+	spool_id: number | null;
+	name: string | null;
+	vendor: string | null;
+	material: string | null;
+	color_hex: string | null;
+	remaining_g: number | null;
+	total_g: number | null;
+	remaining_pct: number | null;
+	link_status: string;
+};
+
+export type CanvasTray = {
+	id: number;
+	status: number | null; // 0 empty, 1 loaded, 2 active
+	material: string | null;
+	name: string | null;
+	brand: string | null;
+	color: string | null;
+};
+
+export type Printer = {
+	id: string;
+	name: string;
+	printer_type: string;
+	connected: boolean;
+	state: string;
+	firmware_version: string | null;
+	attrs: { MachineName?: string; Name?: string };
+	camera_url: string | null;
+	camera_connected: boolean | null;
+	filename: string;
+	progress: number | null;
+	layer: number;
+	total_layer: number;
+	time_remaining: number;
+	time_elapsed: number;
+	server_time: number;
+	filament_g: number;
+	filament_planned_g: number | null;
+	gcode_pauses: { layer: number; z?: number }[];
+	nozzle_temp: number;
+	nozzle_target: number;
+	bed_temp: number;
+	bed_target: number;
+	chamber_temp: number;
+	chamber_target: number;
+	tray_slots: number;
+	canvas: { active_tray: number; trays: CanvasTray[] } | null;
+	tray_spools: TraySpool[];
+};
+
+// A Spoolman spool, as /api/spoolman/api/v1/spool returns it.
+export type Spool = {
+	id: number;
+	location?: string | null;
+	remaining_weight?: number | null;
+	initial_weight?: number | null;
+	archived?: boolean;
+	filament: {
+		name?: string | null;
+		material?: string | null;
+		color_hex?: string | null;
+		weight?: number | null;
+		vendor?: { name?: string | null } | null;
+	};
+};
+
+export type QueueJob = { id: string; status: string; inbox?: boolean };
