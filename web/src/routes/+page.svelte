@@ -13,6 +13,7 @@
 	import NavContent from '$lib/spooler/NavContent.svelte';
 	import Footer from '$lib/spooler/Footer.svelte';
 	import AddPrinterDialog from '$lib/spooler/AddPrinterDialog.svelte';
+	import ErrorCodeDialog from '$lib/spooler/ErrorCodeDialog.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { navItems, queueCounts } from '$lib/spooler/nav.svelte';
 	import { isActive } from '$lib/spooler/view';
@@ -137,3 +138,4 @@
 <FileBrowser />
 <PrintOptions />
 <AddPrinterDialog />
+<ErrorCodeDialog />

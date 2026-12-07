@@ -73,13 +73,21 @@
 		<div class="mx-3 mb-3 rounded-lg border p-2.5 text-xs {p.state_reason.kind === 'error' ? 'border-red-500/40 bg-red-500/10' : 'border-amber-500/40 bg-amber-500/10'}">
 			<div><strong>{reason.title}</strong> {reason.by}{reason.detail ? ` — ${reason.detail}` : ''}</div>
 			{#if p.state_reason.action}<div class="text-muted-foreground mt-1">{p.state_reason.action}</div>{/if}
-			{#if p.state_reason.code != null}<div class="text-muted-foreground mt-1">Code: {p.state_reason.code}</div>{/if}
+			{#if p.state_reason.code != null}
+				{#if live.enabled('service_log')}
+					<button class="text-muted-foreground hover:text-foreground mt-1 underline-offset-2 hover:underline" title="What this code means" onclick={() => (live.errorCode = { printerId: p.id, code: String(p.state_reason?.code) })}>Code: {p.state_reason.code} ›</button>
+				{:else}<div class="text-muted-foreground mt-1">Code: {p.state_reason.code}</div>{/if}
+			{/if}
 		</div>
 	{:else if p.standalone_fault}
 		<div class="mx-3 mb-3 rounded-lg border border-red-500/40 bg-red-500/10 p-2.5 text-xs">
 			<div><strong>Fault</strong> reported by printer — {faultText(p.standalone_fault)}</div>
 			{#if p.standalone_fault.action}<div class="text-muted-foreground mt-1">{p.standalone_fault.action}</div>{/if}
-			{#if p.standalone_fault.code != null}<div class="text-muted-foreground mt-1">Code: {p.standalone_fault.code}</div>{/if}
+			{#if p.standalone_fault.code != null}
+				{#if live.enabled('service_log')}
+					<button class="text-muted-foreground hover:text-foreground mt-1 underline-offset-2 hover:underline" title="What this code means" onclick={() => (live.errorCode = { printerId: p.id, code: String(p.standalone_fault?.code) })}>Code: {p.standalone_fault.code} ›</button>
+				{:else}<div class="text-muted-foreground mt-1">Code: {p.standalone_fault.code}</div>{/if}
+			{/if}
 		</div>
 	{/if}
 	{#if stale && p.last_seen}

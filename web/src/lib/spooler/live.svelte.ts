@@ -51,6 +51,8 @@ class Live {
 	now = $state(Date.now() / 1000);
 	// Printers with a service reminder that is due (service_log), for the card notice.
 	serviceDue = $state<Set<string>>(new Set());
+	// The error code dialog: a code reported by a printer, from its card.
+	errorCode = $state<{ printerId: string; code: string } | null>(null);
 	// A light press shows the new state at once. The printer confirms a moment later.
 	lightPending = $state<Record<string, { on: boolean; until: number }>>({});
 	needsLogin = $state(false);
