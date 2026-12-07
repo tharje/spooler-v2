@@ -36,6 +36,29 @@ jobs:
       - name: Run tests
         run: pytest
 
+  # The new frontend (web/): type check and build. Spooler serves the build at /new/.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - name: Types (svelte-check)
+        run: npm run check
+      - name: Unit tests (Vitest)
+        run: npm test
+      - name: Build
+        run: npm run build
+
   # The same image check that gates publishing, so a missing file in the image
   # or a wrong websockets version shows up on the pull request.
   docker:

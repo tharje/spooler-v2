@@ -1,0 +1,223 @@
+<script lang="ts">
+	import * as Card from '$lib/components/ui/card/index.js';
+	import { Badge } from '$lib/components/ui/badge/index.js';
+	import { Progress } from '$lib/components/ui/progress/index.js';
+	import { Separator } from '$lib/components/ui/separator/index.js';
+	import Reel from './Reel.svelte';
+	import Controls from './Controls.svelte';
+	import { Clock, Layers, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb } from '@lucide/svelte';
+	import { Button } from '$lib/components/ui/button/index.js';
+	import type { Printer, Spool } from './types';
+	import { live } from './live.svelte';
+	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, isActive, isPaused, isPrinting, isStale, model, pauses, reasonText, singleSpool, slots, stateOf } from './view';
+
+	let { p, spools }: { p: Printer; spools: Spool[] } = $props();
+
+	const st = $derived(stateOf(p));
+	const active = $derived(isActive(p));
+	const cam = $derived(cameraSrc(p));
+	const canvas = $derived(slots(p));
+	const single = $derived(canvas.length ? null : singleSpool(p, spools));
+	const used = $derived(filament(p));
+	const spoolman = $derived(live.enabled('spoolman'));
+	const openPicker = (trayId: number | null) => (live.picker = { printerId: p.id, trayId });
+	const done = $derived(doneAt(p));
+	const pct = $derived(Math.round(p.progress ?? 0));
+	const pz = $derived(pauses(p));
+	const reason = $derived(p.state_reason ? reasonText(p.state_reason) : null);
+	const stale = $derived(isStale(p, live.serverNow()));
+	// The camera stream dropped: say so, with the CC2's known fix.
+	let camFailed = $state(false);
+	$effect(() => {
+		if (cam) camFailed = false;
+	});
+	// Only a printer that reports its light (CC2) gets the "Light off" cover on the camera.
+	const lightKnown = $derived(p.status?.LightStatus != null);
+	const SPAGHETTI: Record<string, [string, string]> = {
+		ok: ['bg-emerald-400', 'Obico: everything looks OK'],
+		suspect: ['bg-amber-400', 'Obico: something looks off'],
+		alert: ['bg-red-500', 'Obico: possible print failure'],
+		unavailable: ['bg-zinc-500', 'Obico: detector not reachable']
+	};
+	const temps = $derived([
+		{ label: 'Nozzle', now: p.nozzle_temp, target: p.nozzle_target, tone: 'text-primary' },
+		{ label: 'Bed', now: p.bed_temp, target: p.bed_target, tone: 'text-amber-300' },
+		{ label: 'Chamber', now: p.chamber_temp, target: p.chamber_target, tone: 'text-sky-300' }
+	]);
+</script>
+
+<Card.Root size="sm" class="gap-0 py-0">
+	<Card.Header class="flex flex-row items-center gap-2.5 py-3">
+		<span class="relative flex size-2.5">
+			{#if st.live}<span class="absolute inline-flex size-full animate-ping rounded-full bg-sky-400 opacity-60"></span>{/if}
+			<span class="relative inline-flex size-2.5 rounded-full {p.connected ? 'bg-sky-400' : 'bg-zinc-600'}"></span>
+		</span>
+		<div class="min-w-0 flex-1">
+			<Card.Title class="text-sm">{p.name}</Card.Title>
+			<Card.Description class="flex flex-wrap items-center gap-x-1.5 text-xs">
+				<span class="truncate">{model(p)}</span>
+				{#if p.firmware_tested === false && p.firmware_version}
+					<a href="https://github.com/tharje/spooler-v2/issues" target="_blank" rel="noopener" class="text-amber-300 hover:underline"
+						title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">⚠ untested firmware</a>
+				{/if}
+				{#if live.enabled('service_log') && live.serviceDue.has(p.id)}
+					<span class="flex items-center gap-1 text-amber-300" title="A service reminder is due. See the service logbook."><Wrench class="size-3" />service due</span>
+				{/if}
+			</Card.Description>
+		</div>
+		<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
+		<Button variant="ghost" size="icon" class="size-8" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
+	</Card.Header>
+
+	{#if reason && p.state_reason}
+		<div class="mx-3 mb-3 rounded-lg border p-2.5 text-xs {p.state_reason.kind === 'error' ? 'border-red-500/40 bg-red-500/10' : 'border-amber-500/40 bg-amber-500/10'}">
+			<div><strong>{reason.title}</strong> {reason.by}{reason.detail ? ` — ${reason.detail}` : ''}</div>
+			{#if p.state_reason.action}<div class="text-muted-foreground mt-1">{p.state_reason.action}</div>{/if}
+			{#if p.state_reason.code != null}
+				{#if live.enabled('service_log')}
+					<button class="text-muted-foreground hover:text-foreground mt-1 underline-offset-2 hover:underline" title="What this code means" onclick={() => (live.errorCode = { printerId: p.id, code: String(p.state_reason?.code) })}>Code: {p.state_reason.code} ›</button>
+				{:else}<div class="text-muted-foreground mt-1">Code: {p.state_reason.code}</div>{/if}
+			{/if}
+		</div>
+	{:else if p.standalone_fault}
+		<div class="mx-3 mb-3 rounded-lg border border-red-500/40 bg-red-500/10 p-2.5 text-xs">
+			<div><strong>Fault</strong> reported by printer — {faultText(p.standalone_fault)}</div>
+			{#if p.standalone_fault.action}<div class="text-muted-foreground mt-1">{p.standalone_fault.action}</div>{/if}
+			{#if p.standalone_fault.code != null}
+				{#if live.enabled('service_log')}
+					<button class="text-muted-foreground hover:text-foreground mt-1 underline-offset-2 hover:underline" title="What this code means" onclick={() => (live.errorCode = { printerId: p.id, code: String(p.standalone_fault?.code) })}>Code: {p.standalone_fault.code} ›</button>
+				{:else}<div class="text-muted-foreground mt-1">Code: {p.standalone_fault.code}</div>{/if}
+			{/if}
+		</div>
+	{/if}
+	{#if stale && p.last_seen}
+		<div class="mx-3 mb-3 flex items-center gap-1.5 text-xs text-amber-300"><TriangleAlert class="size-3.5" />Last updated {ago(live.serverNow() - p.last_seen)}</div>
+	{/if}
+
+	<div class="relative aspect-video overflow-hidden bg-black">
+		{#if cam && live.enabled('camera') && !camFailed}
+			<img src={cam} alt="Camera of {p.name}" class="size-full object-cover" onerror={() => (camFailed = true)} />
+			<Badge class="absolute left-3 top-3 bg-black/60 text-white backdrop-blur">● Live</Badge>
+			{#if lightKnown && !live.lightOn(p)}
+				<button class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 text-sm text-white/90 hover:bg-black/45" onclick={() => live.action(p.id, 'light_on')}>
+					<Lightbulb class="size-6" />Light off<span class="text-xs text-white/60">Click to turn it on</span>
+				</button>
+			{/if}
+		{:else}
+			<div class="text-muted-foreground grid size-full place-items-center p-4 text-center text-sm">
+				<div class="flex flex-col items-center gap-2">
+					<VideoOff class="size-6" />
+					{#if !p.connected}Printer offline
+					{:else if p.camera_connected === false}Camera not connected on printer
+					{:else if camFailed}No camera feed. If it stays dark, the printer's camera service may have stopped: power cycle the printer.
+					{:else}No camera feed{/if}
+				</div>
+			</div>
+		{/if}
+	</div>
+
+	{#if active || (p.filename && ['complete', 'cancelled', 'error'].includes(p.state))}
+		<Card.Content class="space-y-2 py-3">
+			<div class="flex items-baseline justify-between gap-3">
+				<span class="truncate text-sm font-medium">{p.filename || 'Print'}</span>
+				<span class="text-primary font-semibold tabular-nums">{pct}%</span>
+			</div>
+			<div class="relative">
+				<Progress value={pct} class="h-1.5" />
+				{#each pz.ticks as t (t.layer)}
+					<span class="absolute -top-0.5 h-2.5 w-0.5 rounded bg-amber-300" style="left:{t.at}%" title="Pause at layer {t.layer}"></span>
+				{/each}
+			</div>
+			<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+				<span class="flex items-center gap-1.5"><Timer class="size-3.5" />{duration(p.time_elapsed)}</span>
+				<span class="flex items-center justify-center gap-1.5"><Layers class="size-3.5" />{p.layer} / {p.total_layer}</span>
+				<span class="flex items-center justify-end gap-1.5"><Clock class="size-3.5" />{active ? duration(p.time_remaining) : '—'}</span>
+			</div>
+			{#if done || used || pz.next || isPaused(p)}
+				<div class="flex flex-wrap gap-1.5 text-xs">
+					{#if isPaused(p)}<Badge variant="outline">Paused — finish time updates when print resumes</Badge>
+					{:else if done}<Badge variant="outline">{done}</Badge>{/if}
+					{#if used}<Badge variant="outline">{used}</Badge>{/if}
+					{#if pz.next}
+						<Badge variant="outline" class="border-amber-500/40 text-amber-300">
+							Pause at layer {pz.next.layer}{pz.next.eta != null ? ` · ~${duration(pz.next.eta)}` : ''}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
+						</Badge>
+					{/if}
+				</div>
+			{/if}
+			{#if isPrinting(p) && p.spaghetti}
+				{@const sp = SPAGHETTI[p.spaghetti.state] ?? ['bg-zinc-500', 'Obico']}
+				<div class="flex items-center gap-2 text-xs" title="Last check {new Date(p.spaghetti.at * 1000).toLocaleTimeString()}">
+					<span class="size-2 rounded-full {sp[0]}"></span>
+					<span class="flex-1">{sp[1]}{p.spaghetti.state === 'suspect' && p.spaghetti.frames ? ` (${p.spaghetti.bad} of ${p.spaghetti.frames} checks)` : ''}</span>
+					<span class="text-muted-foreground">{new Date(p.spaghetti.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+				</div>
+			{/if}
+			{#if isPrinting(p) && p.dataset}
+				<div class="flex flex-wrap items-center gap-2 text-xs" title="Pictures saved for the failure-detection data">
+					<span class="text-muted-foreground flex-1">Collecting pictures ({p.dataset.pictures})</span>
+					<Button size="xs" variant="secondary" onclick={() => live.markPicture(p.id, 'ok')}>Looks OK</Button>
+					<Button size="xs" variant="secondary" onclick={() => live.markPicture(p.id, 'failed')}>Failing now</Button>
+				</div>
+			{/if}
+		</Card.Content>
+		<Separator />
+	{/if}
+
+	{#if canvas.length || single || spoolman}
+		<Card.Content class="py-3">
+			<div class="text-muted-foreground mb-1.5 text-[10px] font-medium uppercase tracking-wider">
+				{canvas.length ? `Canvas · ${canvas.length} slots` : 'Spool'}
+			</div>
+			{#if canvas.length}
+				<div class="grid grid-cols-4 gap-1.5">
+					{#each canvas as s (s.n)}
+						<button
+							class="hover:bg-accent flex min-w-0 flex-col items-center gap-1 rounded-lg border p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.empty ? 'opacity-50' : ''}"
+							disabled={!spoolman}
+							title="Link a spool to slot {s.n}"
+							onclick={() => openPicker(s.n - 1)}
+						>
+							<Reel pct={s.pct} color={s.color} label={String(s.n)} size={36} />
+							<div class="w-full truncate text-[11px] font-semibold">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
+							<div class="text-muted-foreground w-full truncate text-[10px]">{s.name}</div>
+						</button>
+					{/each}
+				</div>
+			{:else if single}
+				<button class="border-primary/60 bg-primary/10 hover:bg-primary/15 flex w-full items-center gap-2.5 rounded-lg border p-2 text-left disabled:pointer-events-none" disabled={!spoolman} title="Change the spool" onclick={() => openPicker(null)}>
+					<Reel pct={single.pct} color={single.color} label="1" size={36} />
+					<div class="min-w-0 text-xs leading-tight">
+						<div class="font-semibold">
+							{single.material} · {single.grams} g / {single.total} g
+							{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-red-500/20 px-1.5 text-[10px] text-red-300">Empty</Badge>
+							{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-amber-500/20 px-1.5 text-[10px] text-amber-300">Low</Badge>{/if}
+						</div>
+						<div class="text-muted-foreground truncate">{single.name}</div>
+					</div>
+				</button>
+			{:else}
+				<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center justify-center rounded-lg border border-dashed p-3 text-sm" onclick={() => openPicker(null)}>
+					No spool assigned · Assign
+				</button>
+			{/if}
+		</Card.Content>
+		<Separator />
+	{/if}
+
+	<div class="grid grid-cols-3 divide-x">
+		{#each temps as t}
+			<div class="px-4 py-2">
+				<div class="text-muted-foreground text-[10px] font-medium uppercase tracking-wider">{t.label}</div>
+				<div class="text-lg font-semibold tabular-nums {p.connected ? t.tone : 'text-muted-foreground'}">
+					{p.connected ? Math.round(t.now) : '—'}<span class="text-sm">°C</span>
+				</div>
+				<div class="text-muted-foreground text-[11px]">Target {t.target ? `${Math.round(t.target)}°C` : '—'}</div>
+			</div>
+		{/each}
+	</div>
+
+	<Separator />
+
+	<div class="px-4 py-2.5"><Controls {p} /></div>
+</Card.Root>

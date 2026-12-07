@@ -1,0 +1,8 @@
+# Keep the build context small: the image copies only what the Dockerfile
+# names, but Docker sends the whole folder first.
+.git
+venv
+**/__pycache__
+web/node_modules
+web/.svelte-kit
+web/build

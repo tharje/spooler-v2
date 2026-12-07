@@ -1,0 +1,152 @@
+// The parts of Spooler's payloads this frontend reads. Spooler sends more;
+// see PrinterConnection.to_dict() in printers/base.py for the full shape.
+
+export type TraySpool = {
+	tray_id: number;
+	spool_id: number | null;
+	name: string | null;
+	vendor: string | null;
+	material: string | null;
+	color_hex: string | null;
+	remaining_g: number | null;
+	total_g: number | null;
+	remaining_pct: number | null;
+	link_status: string;
+};
+
+export type CanvasTray = {
+	id: number;
+	status: number | null; // 0 empty, 1 loaded, 2 active
+	material: string | null;
+	name: string | null;
+	brand: string | null;
+	color: string | null;
+};
+
+export type Printer = {
+	id: string;
+	name: string;
+	printer_type: string;
+	connected: boolean;
+	state: string;
+	// Why a print paused, stopped or failed (printers/base.py), and a fault outside a print.
+	state_reason?: Reason | null;
+	standalone_fault?: Omit<Reason, 'kind' | 'initiated_by'> | null;
+	phase?: string;
+	last_seen?: number | null;
+	firmware_tested?: boolean | null;
+	ip?: string;
+	filament_mm?: number;
+	gcode_layers?: number | null;
+	// Obico failure detection (spaghetti.py) and the picture collection (dataset.py).
+	spaghetti?: { state: 'ok' | 'suspect' | 'alert' | 'unavailable'; at: number; bad?: number; frames?: number } | null;
+	dataset?: { pictures: number } | null;
+	// The printer's raw status. The card reads the light and the speed from it.
+	status: {
+		LightStatus?: { SecondLight?: number };
+		SpeedFactor?: number;
+		PrintInfo?: { PrintSpeedPct?: number };
+		FanSpeed?: Record<string, number>;
+		// The raw Canvas report: the print dialog needs canvas_id per tray for slot_map.
+		canvas_info?: {
+			canvas_list?: {
+				canvas_id?: number;
+				connected?: number;
+				tray_list?: { tray_id: number; status?: number; filament_type?: string; filament_color?: string; brand?: string; filament_name?: string }[];
+			}[];
+		};
+	};
+	supports_upload?: boolean;
+	upload_unsupported_reason?: string | null;
+	// Advanced control (control.py): what this printer can do, and its limits.
+	capabilities?: string[];
+	limits?: Record<string, { max?: number; assumed?: boolean; idle_only?: boolean }>;
+	controls_verified?: boolean;
+	supports_light?: boolean;
+	firmware_version: string | null;
+	attrs: { MachineName?: string; Name?: string };
+	camera_url: string | null;
+	camera_connected: boolean | null;
+	filename: string;
+	progress: number | null;
+	layer: number;
+	total_layer: number;
+	time_remaining: number;
+	time_elapsed: number;
+	server_time: number;
+	filament_g: number;
+	filament_planned_g: number | null;
+	gcode_pauses: { layer: number; z?: number | string }[];
+	nozzle_temp: number;
+	nozzle_target: number;
+	bed_temp: number;
+	bed_target: number;
+	chamber_temp: number;
+	chamber_target: number;
+	tray_slots: number;
+	canvas: { active_tray: number; trays: CanvasTray[] } | null;
+	tray_spools: TraySpool[];
+};
+
+// A Spoolman spool, as /api/spoolman/api/v1/spool returns it.
+export type Spool = {
+	id: number;
+	location?: string | null;
+	remaining_weight?: number | null;
+	initial_weight?: number | null;
+	archived?: boolean;
+	filament: {
+		name?: string | null;
+		material?: string | null;
+		color_hex?: string | null;
+		weight?: number | null;
+		vendor?: { name?: string | null } | null;
+	};
+};
+
+export type QueueJob = { id: string; status: string; inbox?: boolean };
+
+// A webhook or power button (buttons.py), as this user may see it.
+export type SpoolerButton = {
+	id: string;
+	label: string;
+	kind?: 'webhook' | 'power';
+	placement: string | null; // a printer id, or null for the menu
+	confirm?: boolean;
+	state?: 'on' | 'off' | null;
+	auto_off_state?: 'armed' | 'cooling' | 'switching_off' | null;
+};
+
+export type Feature = { key: string; enabled: boolean };
+
+// A file on a printer (file_list), with what the printer or the file says about it.
+export type PrinterFile = {
+	name?: string;
+	path: string;
+	size?: number;
+	is_dir?: boolean;
+	print_time?: number;
+	layers?: number;
+	filament_g?: number;
+	filament_mm?: number;
+	color_map?: { t: number; color?: string; name?: string }[];
+};
+
+export type FileInfo = {
+	printer_id: string;
+	filename: string;
+	thumbnail_b64?: string;
+	print_time?: number;
+	layers?: number;
+	filament_g?: number;
+	color_map?: PrinterFile['color_map'];
+};
+
+export type Reason = {
+	kind?: 'pause' | 'stop' | 'error';
+	initiated_by?: 'spooler' | 'printer' | 'unknown';
+	category?: string;
+	message?: string;
+	action?: string;
+	code?: string | number;
+};
