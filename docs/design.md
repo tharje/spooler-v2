@@ -9,7 +9,7 @@ When this guide and the code disagree, the theme in `web/src/routes/layout.css` 
 - **Calm until something needs you.** Most of the time a printer is fine, and the page should look quiet. Colour is for state: a warning, an error, something done. Not for decoration.
 - **The printer is the main thing.** The camera, the progress and the controls come first. Settings and details sit one step away.
 - **Works on a phone.** Every page has to work at 360 px wide with a thumb, not just on a desktop.
-- **Dark by default, light as a choice.** Both have to look finished, not one of them as an afterthought.
+- **Follows the system, light and dark equal.** Spooler starts in the mode the browser or the operating system is set to. Both have to look finished, not one of them as an afterthought.
 - **Plain words.** Short labels in English, saying what happens ("Pause", "Link a spool"), not how it works inside.
 
 ## Prototypes first
@@ -89,7 +89,8 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 
 ## Light and dark mode
 
-- The choice is stored in the browser (`localStorage` key `theme`, `light` or `dark`, dark by default) and shared by the current and the new frontend.
+- Spooler follows the browser's or the operating system's setting (`prefers-color-scheme`) by default, and live: when the system switches, Spooler switches too.
+- Settings offers System, Light and Dark. The choice is stored in the browser (`localStorage` key `theme`: `light` or `dark`, no value for System) and shared by the current and the new frontend.
 - It is applied before the first paint, so the page never flashes the other mode.
 - Check every new page in both modes, and on a phone, before asking for review.
 
