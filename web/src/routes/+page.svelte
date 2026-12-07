@@ -33,7 +33,14 @@
 		{ icon: Inbox, label: 'Inbox', value: `${q.inbox} waiting` }
 	]);
 
-	const today = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+	// Today's date and the time, in the browser's own language and clock (24 h or 12 h).
+	let now = $state(new Date());
+	onMount(() => {
+		const t = setInterval(() => (now = new Date()), 10_000);
+		return () => clearInterval(t);
+	});
+	const today = $derived(now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
+	const clock = $derived(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
 	const loginUrl = import.meta.env.DEV ? 'http://localhost:8080/login' : '/login';
 </script>
 
@@ -66,7 +73,7 @@
 				<div class="min-w-0">
 					<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Printers</h1>
 					<p class="text-muted-foreground truncate text-sm first-letter:uppercase">
-						{today} · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : live.connected ? 'no printers yet' : 'connecting…'}
+						{today} · <time class="tabular-nums">{clock}</time> · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : live.connected ? 'no printers yet' : 'connecting…'}
 					</p>
 				</div>
 				<div class="flex-1"></div>
