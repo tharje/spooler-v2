@@ -78,3 +78,16 @@ export type Spool = {
 };
 
 export type QueueJob = { id: string; status: string; inbox?: boolean };
+
+// A webhook or power button (buttons.py), as this user may see it.
+export type SpoolerButton = {
+	id: string;
+	label: string;
+	kind?: 'webhook' | 'power';
+	placement: string | null; // a printer id, or null for the menu
+	confirm?: boolean;
+	state?: 'on' | 'off' | null;
+	auto_off_state?: 'armed' | 'cooling' | 'switching_off' | null;
+};
+
+export type Feature = { key: string; enabled: boolean };

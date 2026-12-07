@@ -6,7 +6,7 @@
 	import PrinterCard from '$lib/spooler/PrinterCard.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { isActive } from '$lib/spooler/view';
-	import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, Search, Plus, CircleUser, Printer, Inbox, Wifi, WifiOff } from '@lucide/svelte';
+	import { Zap, LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, Search, Plus, CircleUser, Printer, Inbox, Wifi, WifiOff } from '@lucide/svelte';
 
 	onMount(() => live.start());
 
@@ -52,6 +52,18 @@
 				</a>
 			{/each}
 		</nav>
+		{#if live.enabled('webhook_buttons')}
+			{@const menuButtons = live.buttons.filter((b) => b.placement == null)}
+			{#if menuButtons.length}
+				<div class="mt-4 space-y-1 border-t pt-4">
+					{#each menuButtons as b (b.id)}
+						<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm" onclick={() => live.runButton(b.id)}>
+							<Zap class="size-4" /><span class="flex-1">{b.label}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+		{/if}
 		<div class="text-muted-foreground mt-auto flex items-center gap-2 px-3 text-sm">
 			<CircleUser class="size-4" />{live.user ?? '…'}
 		</div>
