@@ -101,6 +101,16 @@
 
 @layer base {
 	* { @apply border-border outline-ring/50; }
+	/* Native controls and scrollbars follow the theme. */
+	:root { color-scheme: light; }
+	.dark { color-scheme: dark; }
+	/* Thin scrollbars in the theme's colours, as in the current frontend: no white bar or arrows. */
+	* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+	*:hover { scrollbar-color: var(--color-muted-foreground) transparent; }
+	::-webkit-scrollbar { width: 6px; height: 6px; }
+	::-webkit-scrollbar-track { background: transparent; }
+	::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+	::-webkit-scrollbar-thumb:hover { background: var(--color-muted-foreground); }
 	body { @apply bg-background text-foreground antialiased; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
 }
 
