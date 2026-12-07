@@ -1,9 +1,13 @@
 // The menu, shared by the sidebar (wide screens), the slide-in menu and the
-// tab bar (phones).
-import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings } from '@lucide/svelte';
+// tab bar (phones). A page that isn't in the new frontend yet opens in the
+// current one (public/, which takes the page from the #hash), so no menu item
+// is dead while the pages move over one by one.
+import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, CircleUser } from '@lucide/svelte';
+import { resolve } from '$app/paths';
+import { page } from '$app/state';
 import { live } from './live.svelte';
 
-export type NavItem = { icon: typeof LayoutGrid; label: string; active?: boolean; count?: number; tab?: boolean };
+export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; old: boolean; active: boolean; count?: number; tab?: boolean };
 
 // The same split as job_queue.py: the inbox waits to be sorted, the rest waits for a printer.
 export const queueCounts = () => ({
@@ -11,15 +15,21 @@ export const queueCounts = () => ({
 	inbox: live.queue.filter((j) => j.status === 'queued' && j.inbox).length
 });
 
+const here = (href: string) => page.url.pathname.replace(/\/$/, '') === href.replace(/\/$/, '');
+const item = (icon: NavItem['icon'], label: string, href: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href, old: false, active: here(href), ...extra });
+const oldPage = (icon: NavItem['icon'], label: string, hash: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href: `/#${hash}`, old: true, active: false, ...extra });
+
 export function navItems(): NavItem[] {
 	const q = queueCounts();
 	return [
-		{ icon: LayoutGrid, label: 'Printers', active: true, tab: true },
-		{ icon: ListOrdered, label: 'Queue', count: q.waiting + q.inbox, tab: true },
-		{ icon: Heart, label: 'Requests', tab: true },
-		{ icon: Disc3, label: 'Spools', tab: true },
-		{ icon: ChartColumn, label: 'Stats' },
-		{ icon: Wrench, label: 'Service' },
-		{ icon: Settings, label: 'Settings' }
+		item(LayoutGrid, 'Printers', resolve('/'), { tab: true }),
+		oldPage(ListOrdered, 'Queue', 'queue', { count: q.waiting + q.inbox, tab: true }),
+		oldPage(Heart, 'Requests', 'requests', { tab: true }),
+		oldPage(Disc3, 'Spools', 'spools', { tab: true }),
+		oldPage(ChartColumn, 'Stats', 'stats'),
+		oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined }),
+		item(Settings, 'Settings', resolve('/settings'))
 	];
 }
+
+export const meItem = (): NavItem => item(CircleUser, 'Me', resolve('/me'));

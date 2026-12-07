@@ -1,0 +1,48 @@
+<script lang="ts">
+	// Settings: the menu of the current frontend's settings page. The pages move
+	// over one by one; until then an item opens the current Spooler's settings.
+	import * as Card from '$lib/components/ui/card/index.js';
+	import { ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft } from '@lucide/svelte';
+	import { live } from '$lib/spooler/live.svelte';
+
+	const OLD = '/#settings';
+	const groups = $derived([
+		{ title: 'Account & access', items: [
+			{ icon: KeyRound, label: 'Change password', href: OLD },
+			...(live.perms.includes('users.manage') ? [{ icon: Users, label: 'Users and roles', href: OLD }] : [])
+		] },
+		{ title: 'Printers & alerts', items: [
+			{ icon: Printer, label: 'Printers', href: OLD },
+			...(live.enabled('webhook_buttons') && live.perms.includes('settings.manage') ? [{ icon: Zap, label: 'Webhook buttons', href: OLD }] : []),
+			{ icon: Bell, label: 'Notifications', href: OLD }
+		] },
+		{ title: 'System', items: [
+			{ icon: Archive, label: 'Backup', href: OLD },
+			{ icon: Plug, label: 'Services and data', href: OLD },
+			{ icon: Code, label: 'API access', href: OLD },
+			{ icon: ToggleLeft, label: 'Features', href: OLD }
+		] }
+	]);
+</script>
+
+<svelte:head><title>Settings – Spooler</title></svelte:head>
+
+<header class="mb-4 md:mb-6">
+	<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Settings</h1>
+	<p class="text-muted-foreground text-sm">These pages still open in the current Spooler page while they move to the new one.</p>
+</header>
+
+<div class="max-w-2xl space-y-6">
+	{#each groups as g (g.title)}
+		<section class="space-y-2">
+			<h2 class="text-muted-foreground px-1 text-xs font-medium uppercase tracking-wider">{g.title}</h2>
+			<Card.Root class="gap-0 divide-y py-0">
+				{#each g.items as it (it.label)}
+					<a href={it.href} data-sveltekit-reload class="hover:bg-accent flex items-center gap-3 px-4 py-3 text-sm first:rounded-t-xl last:rounded-b-xl">
+						<it.icon class="text-muted-foreground size-4" /><span class="flex-1">{it.label}</span><ChevronRight class="text-muted-foreground size-4" />
+					</a>
+				{/each}
+			</Card.Root>
+		</section>
+	{/each}
+</div>

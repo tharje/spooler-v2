@@ -1,13 +1,65 @@
 <script lang="ts">
 	import './layout.css';
+	import { asset } from '$app/paths';
+	import { onMount } from 'svelte';
 	import { Toaster } from '$lib/components/ui/sonner/index.js';
+	import { Badge } from '$lib/components/ui/badge/index.js';
+	import * as Sheet from '$lib/components/ui/sheet/index.js';
 	import ConfirmHost from '$lib/spooler/ConfirmHost.svelte';
+	import NavContent from '$lib/spooler/NavContent.svelte';
+	import Footer from '$lib/spooler/Footer.svelte';
+	import { live } from '$lib/spooler/live.svelte';
+	import { navItems } from '$lib/spooler/nav.svelte';
+	import { Menu, WifiOff } from '@lucide/svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
+
+	// One connection to Spooler for every page.
+	onMount(() => live.start());
+
+	const tabs = $derived(navItems().filter((n) => n.tab));
+	let menuOpen = $state(false);
 </script>
 
 <Toaster position="bottom-center" richColors />
 <ConfirmHost />
 
-{@render children()}
+<div class="flex min-h-dvh">
+	<!-- Wide screens: the sidebar. -->
+	<aside class="bg-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-r px-3 py-4 md:flex">
+		<NavContent />
+	</aside>
+
+	<div class="flex min-w-0 flex-1 flex-col">
+		<!-- Phones: a top bar with the menu, and a tab bar at the bottom. -->
+		<div class="bg-background/90 sticky top-0 z-30 flex items-center gap-2 border-b px-3 py-2 backdrop-blur md:hidden">
+			<Sheet.Root bind:open={menuOpen}>
+				<Sheet.Trigger class="hover:bg-accent grid size-10 place-items-center rounded-md" aria-label="Menu"><Menu class="size-5" /></Sheet.Trigger>
+				<Sheet.Content side="left" class="bg-sidebar flex w-72 flex-col px-3 py-4">
+					<Sheet.Title class="sr-only">Menu</Sheet.Title>
+					<NavContent onnavigate={() => (menuOpen = false)} />
+				</Sheet.Content>
+			</Sheet.Root>
+			<img src={asset('icon.svg')} alt="" class="size-7" />
+			<span class="font-semibold">Spooler</span>
+			<div class="flex-1"></div>
+			{#if !live.connected}<WifiOff class="size-4 text-amber-300" aria-label="Reconnecting" />{/if}
+		</div>
+
+		<main class="flex flex-1 flex-col p-4 pb-24 md:p-6 md:pb-6">
+			{@render children()}
+			<Footer />
+		</main>
+
+		<nav class="bg-background/95 fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Main">
+			{#each tabs as n (n.label)}
+				<a href={n.href} data-sveltekit-reload={n.old ? '' : undefined} aria-current={n.active ? 'page' : undefined}
+					class="relative flex flex-col items-center gap-1 py-2 text-[11px] {n.active ? 'text-primary' : 'text-muted-foreground'}">
+					<n.icon class="size-5" />{n.label}
+					{#if n.count}<Badge class="absolute left-1/2 top-1 ml-2 h-4 min-w-4 justify-center px-1 text-[10px]">{n.count}</Badge>{/if}
+				</a>
+			{/each}
+		</nav>
+	</div>
+</div>
