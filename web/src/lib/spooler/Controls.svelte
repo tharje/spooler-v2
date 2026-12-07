@@ -105,7 +105,7 @@
 {/if}
 
 {#if printing || paused}
-	<div class="mt-3 flex items-center gap-3">
+	<div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
 		<span class="text-muted-foreground w-24 shrink-0 text-xs">Speed: {pct}%</span>
 		<div class="flex flex-wrap gap-1.5">
 			{#each SPEED_MODES as [value, label]}

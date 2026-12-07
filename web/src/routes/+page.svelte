@@ -3,116 +3,114 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Card from '$lib/components/ui/card/index.js';
+	import * as Sheet from '$lib/components/ui/sheet/index.js';
 	import PrinterCard from '$lib/spooler/PrinterCard.svelte';
 	import SpoolPicker from '$lib/spooler/SpoolPicker.svelte';
 	import ControlDialog from '$lib/spooler/ControlDialog.svelte';
 	import FileBrowser from '$lib/spooler/FileBrowser.svelte';
 	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
+	import NavContent from '$lib/spooler/NavContent.svelte';
 	import { live } from '$lib/spooler/live.svelte';
+	import { navItems, queueCounts } from '$lib/spooler/nav.svelte';
 	import { isActive } from '$lib/spooler/view';
-	import { Zap, LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, Search, Plus, CircleUser, Printer, Inbox, Wifi, WifiOff } from '@lucide/svelte';
+	import { Search, Plus, Printer, Inbox, Wifi, WifiOff, ListOrdered, Menu } from '@lucide/svelte';
 
 	onMount(() => live.start());
 
 	const printers = $derived(Object.values(live.printers).sort((a, b) => a.name.localeCompare(b.name)));
 	const online = $derived(printers.filter((p) => p.connected).length);
 	const printing = $derived(printers.filter(isActive).length);
-	// The same split as job_queue.py: the inbox is waiting to be sorted, the rest waits for a printer.
-	const waiting = $derived(live.queue.filter((j) => ['queued', 'assigned'].includes(j.status) && !j.inbox).length);
-	const inbox = $derived(live.queue.filter((j) => j.status === 'queued' && j.inbox).length);
-
-	const nav = $derived([
-		{ icon: LayoutGrid, label: 'Printers', active: true },
-		{ icon: ListOrdered, label: 'Queue', count: waiting + inbox },
-		{ icon: Heart, label: 'Requests' },
-		{ icon: Disc3, label: 'Spools' },
-		{ icon: ChartColumn, label: 'Stats' },
-		{ icon: Wrench, label: 'Service' },
-		{ icon: Settings, label: 'Settings' }
-	]);
+	const q = $derived(queueCounts());
+	const tabs = $derived(navItems().filter((n) => n.tab));
+	let menuOpen = $state(false);
 
 	const stats = $derived([
 		{ icon: Printer, label: 'Printing', value: `${printing} of ${printers.length}` },
 		{ icon: Wifi, label: 'Online', value: `${online} of ${printers.length}` },
-		{ icon: ListOrdered, label: 'In the queue', value: `${waiting} ${waiting === 1 ? 'job' : 'jobs'}` },
-		{ icon: Inbox, label: 'Inbox', value: `${inbox} waiting` }
+		{ icon: ListOrdered, label: 'In the queue', value: `${q.waiting} ${q.waiting === 1 ? 'job' : 'jobs'}` },
+		{ icon: Inbox, label: 'Inbox', value: `${q.inbox} waiting` }
 	]);
 
 	const today = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
 	const loginUrl = import.meta.env.DEV ? 'http://localhost:8080/login' : '/login';
 </script>
 
-<div class="flex min-h-screen">
-	<aside class="bg-sidebar flex w-60 shrink-0 flex-col border-r px-3 py-4">
-		<div class="mb-6 flex items-center gap-2 px-2 text-lg font-semibold">
-			<img src="/icon.svg" alt="Spooler" class="size-8" />
-			Spooler
+<div class="flex min-h-dvh">
+	<!-- Wide screens: the sidebar. -->
+	<aside class="bg-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-r px-3 py-4 md:flex">
+		<NavContent />
+	</aside>
+
+	<div class="flex min-w-0 flex-1 flex-col">
+		<!-- Phones: a top bar with the menu, and a tab bar at the bottom. -->
+		<div class="bg-background/90 sticky top-0 z-30 flex items-center gap-2 border-b px-3 py-2 backdrop-blur md:hidden">
+			<Sheet.Root bind:open={menuOpen}>
+				<Sheet.Trigger class="hover:bg-accent grid size-10 place-items-center rounded-md" aria-label="Menu"><Menu class="size-5" /></Sheet.Trigger>
+				<Sheet.Content side="left" class="bg-sidebar flex w-72 flex-col px-3 py-4">
+					<Sheet.Title class="sr-only">Menu</Sheet.Title>
+					<NavContent onnavigate={() => (menuOpen = false)} />
+				</Sheet.Content>
+			</Sheet.Root>
+			<img src="/icon.svg" alt="" class="size-7" />
+			<span class="font-semibold">Spooler</span>
+			<div class="flex-1"></div>
+			{#if !live.connected}<WifiOff class="size-4 text-amber-300" aria-label="Reconnecting" />{/if}
+			<Button variant="ghost" size="icon" disabled aria-label="Discover"><Search /></Button>
+			<Button size="icon" disabled aria-label="Add printer"><Plus /></Button>
 		</div>
-		<nav class="space-y-1">
-			{#each nav as n}
-				<a href="#top" class="flex items-center gap-3 rounded-md px-3 py-2 text-sm {n.active ? 'bg-primary/15 text-primary font-medium' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}">
-					<n.icon class="size-4" /><span class="flex-1">{n.label}</span>
-					{#if n.count}<Badge class="h-5 min-w-5 justify-center px-1.5">{n.count}</Badge>{/if}
+
+		<main class="flex-1 p-4 pb-24 md:p-6 md:pb-6">
+			<header class="mb-4 flex items-center gap-3 md:mb-6">
+				<div class="min-w-0">
+					<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Printers</h1>
+					<p class="text-muted-foreground truncate text-sm first-letter:uppercase">
+						{today} · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : 'connecting…'}
+					</p>
+				</div>
+				<div class="flex-1"></div>
+				<div class="hidden items-center gap-3 md:flex">
+					{#if !live.connected}
+						<Badge variant="outline" class="gap-1.5 border-amber-500/40 text-amber-300"><WifiOff class="size-3.5" />Reconnecting</Badge>
+					{/if}
+					<Button variant="outline" disabled><Search />Discover</Button>
+					<Button disabled><Plus />Add printer</Button>
+				</div>
+			</header>
+
+			{#if live.needsLogin}
+				<Card.Root class="mb-6 border-amber-500/40">
+					<Card.Content class="flex items-center gap-3">
+						<span class="flex-1">You're not signed in to Spooler.</span>
+						<Button href={loginUrl}>Sign in</Button>
+					</Card.Content>
+				</Card.Root>
+			{/if}
+
+			<div class="mb-4 grid grid-cols-2 gap-3 md:mb-6 md:gap-4 lg:grid-cols-4">
+				{#each stats as s (s.label)}
+					<Card.Root size="sm" class="py-3 md:py-4">
+						<Card.Content class="flex flex-row items-center justify-start gap-3 text-left">
+							<div class="bg-muted grid size-9 shrink-0 place-items-center rounded-lg"><s.icon class="text-muted-foreground size-4" /></div>
+							<div class="min-w-0"><div class="text-muted-foreground truncate text-xs">{s.label}</div><div class="truncate font-semibold">{s.value}</div></div>
+						</Card.Content>
+					</Card.Root>
+				{/each}
+			</div>
+
+			<div class="grid grid-cols-1 gap-4 md:gap-6 xl:grid-cols-2">
+				{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
+			</div>
+		</main>
+
+		<nav class="bg-background/95 fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Main">
+			{#each tabs as n (n.label)}
+				<a href="#top" aria-current={n.active ? 'page' : undefined} class="relative flex flex-col items-center gap-1 py-2 text-[11px] {n.active ? 'text-primary' : 'text-muted-foreground'}">
+					<n.icon class="size-5" />{n.label}
+					{#if n.count}<Badge class="absolute left-1/2 top-1 ml-2 h-4 min-w-4 justify-center px-1 text-[10px]">{n.count}</Badge>{/if}
 				</a>
 			{/each}
 		</nav>
-		{#if live.enabled('webhook_buttons')}
-			{@const menuButtons = live.buttons.filter((b) => b.placement == null)}
-			{#if menuButtons.length}
-				<div class="mt-4 space-y-1 border-t pt-4">
-					{#each menuButtons as b (b.id)}
-						<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm" onclick={() => live.runButton(b.id)}>
-							<Zap class="size-4" /><span class="flex-1">{b.label}</span>
-						</button>
-					{/each}
-				</div>
-			{/if}
-		{/if}
-		<div class="text-muted-foreground mt-auto flex items-center gap-2 px-3 text-sm">
-			<CircleUser class="size-4" />{live.user ?? '…'}
-		</div>
-	</aside>
-
-	<main class="flex-1 p-6">
-		<header class="mb-6 flex items-center gap-3">
-			<div>
-				<h1 class="text-2xl font-semibold tracking-tight">Printers</h1>
-				<p class="text-muted-foreground text-sm first-letter:uppercase">
-					{today} · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : 'connecting…'}
-				</p>
-			</div>
-			<div class="flex-1"></div>
-			{#if !live.connected}
-				<Badge variant="outline" class="gap-1.5 border-amber-500/40 text-amber-300"><WifiOff class="size-3.5" />Reconnecting</Badge>
-			{/if}
-			<Button variant="outline" disabled><Search />Discover</Button>
-			<Button disabled><Plus />Add printer</Button>
-		</header>
-
-		{#if live.needsLogin}
-			<Card.Root class="mb-6 border-amber-500/40">
-				<Card.Content class="flex items-center gap-3">
-					<span class="flex-1">You're not signed in to Spooler.</span>
-					<Button href={loginUrl}>Sign in</Button>
-				</Card.Content>
-			</Card.Root>
-		{/if}
-
-		<div class="mb-6 grid grid-cols-4 gap-4">
-			{#each stats as s}
-				<Card.Root size="sm" class="py-4">
-					<Card.Content class="flex flex-row items-center justify-start gap-3 text-left">
-						<div class="bg-muted grid size-9 place-items-center rounded-lg"><s.icon class="text-muted-foreground size-4" /></div>
-						<div><div class="text-muted-foreground text-xs">{s.label}</div><div class="font-semibold">{s.value}</div></div>
-					</Card.Content>
-				</Card.Root>
-			{/each}
-		</div>
-
-		<div class="grid grid-cols-2 gap-6">
-			{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
-		</div>
-	</main>
+	</div>
 </div>
 
 <SpoolPicker />

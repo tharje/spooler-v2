@@ -88,7 +88,7 @@
 				{canvas.length ? `Canvas · ${canvas.length} slots` : 'Spool'}
 			</div>
 			{#if canvas.length}
-				<div class="grid gap-2" style="grid-template-columns: repeat({Math.min(canvas.length, 4)}, minmax(0, 1fr))">
+				<div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
 					{#each canvas as s (s.n)}
 						<button
 							class="hover:bg-accent flex flex-col items-center gap-1.5 rounded-lg border p-3 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.empty ? 'opacity-50' : ''}"
@@ -121,9 +121,9 @@
 
 	<div class="grid grid-cols-3 divide-x">
 		{#each temps as t}
-			<div class="px-5 py-3">
+			<div class="px-3 py-3 sm:px-5">
 				<div class="text-muted-foreground text-[11px] font-medium uppercase tracking-wider">{t.label}</div>
-				<div class="text-2xl font-semibold tabular-nums {p.connected ? t.tone : 'text-muted-foreground'}">
+				<div class="text-xl font-semibold tabular-nums sm:text-2xl {p.connected ? t.tone : 'text-muted-foreground'}">
 					{p.connected ? Math.round(t.now) : '—'}<span class="text-sm">°C</span>
 				</div>
 				<div class="text-muted-foreground text-xs">Target {t.target ? `${Math.round(t.target)}°C` : '—'}</div>
@@ -133,5 +133,5 @@
 
 	<Separator />
 
-	<div class="px-6 py-3"><Controls {p} /></div>
+	<div class="px-4 py-3 sm:px-6"><Controls {p} /></div>
 </Card.Root>
