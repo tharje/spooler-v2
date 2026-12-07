@@ -36,6 +36,8 @@ export type Printer = {
 	last_seen?: number | null;
 	firmware_tested?: boolean | null;
 	ip?: string;
+	auto_light?: boolean;
+	has_access_code?: boolean;
 	filament_mm?: number;
 	gcode_layers?: number | null;
 	// Obico failure detection (spaghetti.py) and the picture collection (dataset.py).
