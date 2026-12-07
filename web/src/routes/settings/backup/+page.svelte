@@ -74,7 +74,7 @@
 		<Card.Content class="space-y-3">
 			<label class="flex items-start gap-3 text-sm"><Checkbox class="mt-0.5" bind:checked={secrets} /><span>Include secrets (printer access codes) — off by default; without them, codes must be re-entered after restoring</span></label>
 			<label class="flex items-start gap-3 text-sm"><Checkbox class="mt-0.5" bind:checked={files} /><span>Include files — the queue's g-code files and previews, files sent with print requests and pictures of finished prints. Can make the backup large. Automatic backups leave them out.</span></label>
-			<Button href={downloadUrl()} download data-sveltekit-reload><Download />Download backup</Button>
+			<Button class="self-start" href={downloadUrl()} download data-sveltekit-reload><Download />Download backup</Button>
 		</Card.Content>
 	</Card.Root>
 
@@ -83,7 +83,7 @@
 			<Card.Title class="text-base">Restore from file</Card.Title>
 			<Card.Description class="flex gap-2 text-amber-300"><TriangleAlert class="mt-0.5 size-4 shrink-0" />This overwrites current printers, history and settings. A safety copy of the current state is taken automatically first. Spooler restarts immediately after.</Card.Description>
 		</Card.Header>
-		<Card.Content class="flex flex-wrap items-center gap-3">
+		<Card.Content class="flex flex-row flex-wrap items-center justify-start gap-3">
 			<Input type="file" accept=".zip" class="max-w-xs" aria-label="Backup file" onchange={(e) => (restoreFile = e.currentTarget.files?.[0] ?? null)} />
 			<Button variant="destructive" disabled={!restoreFile || restoring} onclick={restore}>
 				{#if restoring}<LoaderCircle class="animate-spin" />Restoring…{:else}<Upload />Restore{/if}
@@ -97,7 +97,7 @@
 			<Card.Description>Also always taken before version upgrades. Last 7 are kept.</Card.Description>
 		</Card.Header>
 		<Card.Content class="space-y-4">
-			<div class="flex flex-wrap items-end gap-3">
+			<div class="flex flex-wrap items-end justify-start gap-3">
 				<div class="space-y-1.5"><Label for="bk-days">Interval (days, 0 to disable)</Label><Input id="bk-days" type="number" min="0" step="1" class="w-24" bind:value={interval} /></div>
 				<Button variant="secondary" onclick={saveInterval}>Save interval</Button>
 			</div>
