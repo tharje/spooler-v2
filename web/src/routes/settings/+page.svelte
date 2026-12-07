@@ -15,11 +15,11 @@
 		{ title: 'Printers & alerts', items: [
 			{ icon: Printer, label: 'Printers', href: resolve('/settings/printers'), done: true },
 			...(live.enabled('webhook_buttons') && live.perms.includes('settings.manage') ? [{ icon: Zap, label: 'Webhook buttons', href: OLD }] : []),
-			{ icon: Bell, label: 'Notifications', href: resolve('/settings/notifications'), done: true }
+			...(live.enabled('notifications') ? [{ icon: Bell, label: 'Notifications', href: resolve('/settings/notifications'), done: true }] : [])
 		] },
 		{ title: 'System', items: [
-			{ icon: Archive, label: 'Backup', href: resolve('/settings/backup'), done: true },
-			{ icon: Plug, label: 'Services and data', href: OLD },
+			...(live.enabled('backup') ? [{ icon: Archive, label: 'Backup', href: resolve('/settings/backup'), done: true }] : []),
+			{ icon: Plug, label: 'Services and data', href: resolve('/settings/integrations'), done: true },
 			{ icon: Code, label: 'API access', href: resolve('/settings/api'), done: true },
 			{ icon: ToggleLeft, label: 'Features', href: resolve('/settings/features'), done: true }
 		] }

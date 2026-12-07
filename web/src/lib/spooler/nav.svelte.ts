@@ -26,13 +26,16 @@ const oldPage = (icon: NavItem['icon'], label: string, hash: string, extra: Part
 
 export function navItems(): NavItem[] {
 	const q = queueCounts();
+	// A page whose feature is switched off is left out, as in the current frontend.
+	const on = (feature: string, x: NavItem) => (live.enabled(feature) ? [x] : []);
 	return [
 		item(LayoutGrid, 'Printers', resolve('/'), { tab: true }),
-		oldPage(ListOrdered, 'Queue', 'queue', { count: q.waiting + q.inbox, tab: true }),
-		oldPage(Heart, 'Requests', 'requests', { tab: true }),
-		oldPage(Disc3, 'Spools', 'spools', { tab: true }),
-		oldPage(ChartColumn, 'Stats', 'stats'),
-		oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined }),
+		...on('job_queue', oldPage(ListOrdered, 'Queue', 'queue', { count: q.waiting + q.inbox, tab: true })),
+		// Requests also needs a permission to ask for prints or to handle them.
+		...(['print.request', 'requests.manage'].some((p) => live.perms.includes(p)) ? on('print_requests', oldPage(Heart, 'Requests', 'requests', { tab: true })) : []),
+		...on('spoolman', oldPage(Disc3, 'Spools', 'spools', { tab: true })),
+		...on('statistics', oldPage(ChartColumn, 'Stats', 'stats')),
+		...on('service_log', oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined })),
 		item(Settings, 'Settings', resolve('/settings'))
 	];
 }
