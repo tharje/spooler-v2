@@ -54,6 +54,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Types (svelte-check)
         run: npm run check
+      - name: Unit tests (Vitest)
+        run: npm test
       - name: Build
         run: npm run build
 

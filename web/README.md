@@ -22,6 +22,7 @@ cd web
 npm ci
 npm run dev        # http://localhost:5173/new/, against Spooler on http://localhost:8080
 npm run check      # type check (svelte-check)
+npm test           # unit tests (Vitest), e.g. src/lib/spooler/view.test.ts
 npm run build      # static files in web/build, which Spooler serves at /new/
 ```
 

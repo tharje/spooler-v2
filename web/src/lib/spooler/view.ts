@@ -33,9 +33,11 @@ export const SPEED_MODES: [number, string][] = [[50, 'Silent'], [100, 'Normal'],
 
 export const isActive = (p: Printer) => ['printing', 'preparing', 'pausing', 'paused', 'stopping'].includes(p.state);
 
-/** 4980 -> "1h 23m", 300 -> "5m", 0 -> "0m". */
+/** 4980 -> "1h 23m", 300 -> "5m", 59 -> "<1m", 0 -> "0m". Under a minute is
+ *  not "0m", which would read as done while a print still has seconds left. */
 export function duration(seconds: number | null | undefined): string {
 	const s = Math.max(0, Math.round(seconds ?? 0));
+	if (s > 0 && s < 60) return '<1m';
 	const h = Math.floor(s / 3600);
 	const m = Math.floor((s % 3600) / 60);
 	return h ? `${h}h ${m}m` : `${m}m`;
