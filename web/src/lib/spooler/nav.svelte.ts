@@ -15,7 +15,12 @@ export const queueCounts = () => ({
 	inbox: live.queue.filter((j) => j.status === 'queued' && j.inbox).length
 });
 
-const here = (href: string) => page.url.pathname.replace(/\/$/, '') === href.replace(/\/$/, '');
+// The page itself, or one of its subpages (Settings stays lit on /settings/printers).
+const here = (href: string) => {
+	const path = page.url.pathname.replace(/\/$/, '');
+	const h = href.replace(/\/$/, '');
+	return path === h || (h !== resolve('/').replace(/\/$/, '') && path.startsWith(h + '/'));
+};
 const item = (icon: NavItem['icon'], label: string, href: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href, old: false, active: here(href), ...extra });
 const oldPage = (icon: NavItem['icon'], label: string, hash: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href: `/#${hash}`, old: true, active: false, ...extra });
 
