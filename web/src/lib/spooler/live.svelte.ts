@@ -22,6 +22,10 @@ class Live {
 	user = $state<string | null>(null);
 	features = $state<Record<string, Feature>>({});
 	buttons = $state<SpoolerButton[]>([]);
+	// printer id -> slot (as a string) -> spool id, as tray_map.json keeps it.
+	trayMap = $state<Record<string, Record<string, number>>>({});
+	// The spool picker: a printer, and a Canvas slot or null for the printer's one spool.
+	picker = $state<{ printerId: string; trayId: number | null } | null>(null);
 	buttonStates = $state<Record<string, string>>({});
 	autoOffStates = $state<Record<string, string>>({});
 	connected = $state(false);
@@ -145,6 +149,9 @@ class Live {
 				this.applyFeatures(msg.features as Feature[]);
 				break;
 			case 'tray_map':
+				this.trayMap = (msg.tray_map as Record<string, Record<string, number>>) ?? {};
+				this.loadSpools();
+				break;
 			case 'ledger_update':
 				this.loadSpools();
 				break;
@@ -197,6 +204,44 @@ class Live {
 		const pending = this.lightPending[p.id];
 		if (pending && Date.now() < pending.until) return pending.on;
 		return !!p.status?.LightStatus?.SecondLight;
+	}
+
+	// Canvas slot -> spool, over the live connection (ws_handler.py link_tray,
+	// which also sets the spool's Spoolman location). Without it nothing is saved.
+	linkTray(printerId: string, trayId: number, spoolId: number | null) {
+		if (this.#ws?.readyState !== WebSocket.OPEN) {
+			toast.error('Not connected to Spooler. Nothing was linked. Wait for the connection and try again.');
+			return false;
+		}
+		this.send({ action: 'link_tray', printer_id: printerId, tray_id: trayId, spool_id: spoolId });
+		toast(spoolId != null ? `Slot ${trayId + 1} linked` : `Slot ${trayId + 1} unlinked`);
+		return true;
+	}
+
+	// The one spool on a printer without a Canvas is the Spoolman spool whose
+	// location is the printer's name. Clear the old one, then set the new one.
+	async assignSpool(printerId: string, spoolId: number | null) {
+		const p = this.printers[printerId];
+		const loc = p?.name || printerId;
+		const patch = (id: number, location: string) =>
+			fetch(`/api/spoolman/api/v1/spool/${id}`, {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ location })
+			}).then((r) => {
+				if (!r.ok) throw new Error(String(r.status));
+			});
+		try {
+			const cur = this.spools.find((s) => s.location === loc || s.location === printerId);
+			if (cur && cur.id !== spoolId) await patch(cur.id, '');
+			if (spoolId != null) await patch(spoolId, loc);
+			await this.loadSpools();
+			toast(spoolId != null ? 'Spool assigned' : 'Spool unassigned');
+			return true;
+		} catch {
+			toast.error('Failed to assign spool');
+			return false;
+		}
 	}
 
 	async loadSpools() {

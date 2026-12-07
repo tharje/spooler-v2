@@ -7,6 +7,7 @@
 	import Controls from './Controls.svelte';
 	import { Clock, Layers, Timer, VideoOff } from '@lucide/svelte';
 	import type { Printer, Spool } from './types';
+	import { live } from './live.svelte';
 	import { cameraSrc, doneAt, duration, filament, isActive, model, singleSpool, slots, stateOf } from './view';
 
 	let { p, spools }: { p: Printer; spools: Spool[] } = $props();
@@ -17,6 +18,8 @@
 	const canvas = $derived(slots(p));
 	const single = $derived(canvas.length ? null : singleSpool(p, spools));
 	const used = $derived(filament(p));
+	const spoolman = $derived(live.enabled('spoolman'));
+	const openPicker = (trayId: number | null) => (live.picker = { printerId: p.id, trayId });
 	const done = $derived(doneAt(p));
 	const pct = $derived(Math.round(p.progress ?? 0));
 	const nextPause = $derived(p.gcode_pauses?.find((x) => x.layer > p.layer));
@@ -77,7 +80,7 @@
 		<Separator />
 	{/if}
 
-	{#if canvas.length || single}
+	{#if canvas.length || single || spoolman}
 		<Card.Content class="py-4">
 			<div class="text-muted-foreground mb-2 text-[11px] font-medium uppercase tracking-wider">
 				{canvas.length ? `Canvas · ${canvas.length} slots` : 'Spool'}
@@ -85,21 +88,30 @@
 			{#if canvas.length}
 				<div class="grid gap-2" style="grid-template-columns: repeat({Math.min(canvas.length, 4)}, minmax(0, 1fr))">
 					{#each canvas as s (s.n)}
-						<div class="flex flex-col items-center gap-1.5 rounded-lg border p-3 text-center {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.empty ? 'opacity-50' : ''}">
+						<button
+							class="hover:bg-accent flex flex-col items-center gap-1.5 rounded-lg border p-3 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.empty ? 'opacity-50' : ''}"
+							disabled={!spoolman}
+							title="Link a spool to slot {s.n}"
+							onclick={() => openPicker(s.n - 1)}
+						>
 							<Reel pct={s.pct} color={s.color} label={String(s.n)} size={48} />
 							<div class="text-xs font-semibold">{s.material || '—'}{s.grams != null ? ` · ${s.grams} g` : ''}</div>
 							<div class="text-muted-foreground w-full truncate text-[11px]">{s.name}</div>
-						</div>
+						</button>
 					{/each}
 				</div>
 			{:else if single}
-				<div class="border-primary/60 bg-primary/10 flex items-center gap-2.5 rounded-lg border p-2.5">
+				<button class="border-primary/60 bg-primary/10 hover:bg-primary/15 flex w-full items-center gap-2.5 rounded-lg border p-2.5 text-left disabled:pointer-events-none" disabled={!spoolman} title="Change the spool" onclick={() => openPicker(null)}>
 					<Reel pct={single.pct} color={single.color} label="1" />
 					<div class="min-w-0 text-xs leading-tight">
 						<div class="font-semibold">{single.material} · {single.grams} g</div>
 						<div class="text-muted-foreground truncate">{single.name}</div>
 					</div>
-				</div>
+				</button>
+			{:else}
+				<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center justify-center rounded-lg border border-dashed p-3 text-sm" onclick={() => openPicker(null)}>
+					No spool assigned · Assign
+				</button>
 			{/if}
 		</Card.Content>
 		<Separator />

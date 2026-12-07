@@ -4,6 +4,7 @@
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import PrinterCard from '$lib/spooler/PrinterCard.svelte';
+	import SpoolPicker from '$lib/spooler/SpoolPicker.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { isActive } from '$lib/spooler/view';
 	import { Zap, LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, Search, Plus, CircleUser, Printer, Inbox, Wifi, WifiOff } from '@lucide/svelte';
@@ -110,3 +111,5 @@
 		</div>
 	</main>
 </div>
+
+<SpoolPicker />
