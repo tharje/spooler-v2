@@ -20,7 +20,7 @@
 		{ title: 'System', items: [
 			{ icon: Archive, label: 'Backup', href: resolve('/settings/backup'), done: true },
 			{ icon: Plug, label: 'Services and data', href: OLD },
-			{ icon: Code, label: 'API access', href: OLD },
+			{ icon: Code, label: 'API access', href: resolve('/settings/api'), done: true },
 			{ icon: ToggleLeft, label: 'Features', href: resolve('/settings/features'), done: true }
 		] }
 	]);
