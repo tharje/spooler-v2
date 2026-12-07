@@ -12,6 +12,10 @@ When this guide and the code disagree, the theme in `web/src/routes/layout.css` 
 - **Dark by default, light as a choice.** Both have to look finished, not one of them as an afterthought.
 - **Plain words.** Short labels in English, saying what happens ("Pause", "Link a spool"), not how it works inside.
 
+## Prototypes first
+
+New designs, pages and components start as a throwaway, self-contained HTML prototype: one file that opens in a browser, with made-up data. It goes on the issue or the pull request so we can look at it, discuss it and refine it before anything is built. It is for discussion, not code to merge.
+
 ## Logo
 
 The logo is an orange spool seen from the side (two circles and four spokes) on a dark rounded square. It is in `public/icon.svg` and is used as-is: no other colours, no stretching, no effects. Next to the name it is shown as the icon followed by "Spooler" in semibold.
@@ -88,6 +92,14 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 - The choice is stored in the browser (`localStorage` key `theme`, `light` or `dark`, dark by default) and shared by the current and the new frontend.
 - It is applied before the first paint, so the page never flashes the other mode.
 - Check every new page in both modes, and on a phone, before asking for review.
+
+### Vendor themes (optional)
+
+Spooler can take on a palette that matches the printer vendor or the slicer, for example when it runs inside OrcaSlicer's Device tab, so it looks seamless there. A vendor theme:
+
+- only changes theme tokens (colours, and corner radius if needed), as another set of values next to light and dark in `layout.css`;
+- never changes the logo, the layout or what the state roles mean: a warning still reads as a warning;
+- is off by default and chosen by the user, or by the host it runs in.
 
 ## Accessibility
 
