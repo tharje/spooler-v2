@@ -124,6 +124,9 @@ Fields of an item:
 | `has_picture`, `picture_url` | bool, string or null | whether a picture exists, and where to fetch it |
 | `raw` | object | only with `include=raw` |
 
+`initiated_by` is `spooler` (started from Spooler), `printer` (the printer reported a cause), `gcode` (a pause the
+file planned) or `unknown`.
+
 ### `GET /history/{id}`
 
 One print, same shape as an item above (also accepts `include=raw`). `404` if there is no such print.

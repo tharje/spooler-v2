@@ -239,6 +239,15 @@ def test_readable_texts_sit_next_to_the_raw_codes():
     assert e["filament_mm"] == 4144.5 and e["filament_m"] == 4.144
 
 
+def test_a_planned_pause_reads_as_gcode_in_the_external_api():
+    import stats
+    e = stats.public_entry({"id": A, "timestamp": "2026-12-07T04:00:00", "end_state": "cancelled",
+                            "pauses": [{"since": "2026-12-07T01:27:17", "until": "2026-12-07T01:32:27",
+                                        "duration_s": 310, "category": "unknown", "initiated_by": "gcode"}]})
+    assert e["pauses"][0]["initiated_by"] == "gcode"
+    assert e["pauses"][0]["initiated_by_label"] == "Planned in the g-code"
+
+
 def test_error_cause_text_includes_message_and_code():
     import stats
     e = stats.public_entry({"id": B, "timestamp": "2026-10-05T10:00:00", "end_state": "error",
