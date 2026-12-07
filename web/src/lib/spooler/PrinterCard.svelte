@@ -20,7 +20,9 @@
 	const single = $derived(canvas.length ? null : singleSpool(p, spools));
 	const used = $derived(filament(p));
 	const spoolman = $derived(live.enabled('spoolman'));
-	const openPicker = (trayId: number | null) => (live.picker = { printerId: p.id, trayId });
+	const openPicker = (trayId: number | null) => {
+		live.picker = { printerId: p.id, trayId };
+	};
 	const done = $derived(doneAt(p));
 	const pct = $derived(Math.round(p.progress ?? 0));
 	const pz = $derived(pauses(p));
@@ -34,34 +36,34 @@
 	// Only a printer that reports its light (CC2) gets the "Light off" cover on the camera.
 	const lightKnown = $derived(p.status?.LightStatus != null);
 	const SPAGHETTI: Record<string, [string, string]> = {
-		ok: ['bg-emerald-400', 'Obico: everything looks OK'],
-		suspect: ['bg-amber-400', 'Obico: something looks off'],
-		alert: ['bg-red-500', 'Obico: possible print failure'],
-		unavailable: ['bg-zinc-500', 'Obico: detector not reachable']
+		ok: ['bg-success', 'Obico: everything looks OK'],
+		suspect: ['bg-warning', 'Obico: something looks off'],
+		alert: ['bg-danger', 'Obico: possible print failure'],
+		unavailable: ['bg-muted-foreground', 'Obico: detector not reachable']
 	};
 	const temps = $derived([
 		{ label: 'Nozzle', now: p.nozzle_temp, target: p.nozzle_target, tone: 'text-primary' },
-		{ label: 'Bed', now: p.bed_temp, target: p.bed_target, tone: 'text-amber-300' },
-		{ label: 'Chamber', now: p.chamber_temp, target: p.chamber_target, tone: 'text-sky-300' }
+		{ label: 'Bed', now: p.bed_temp, target: p.bed_target, tone: 'text-warning' },
+		{ label: 'Chamber', now: p.chamber_temp, target: p.chamber_target, tone: 'text-info' }
 	]);
 </script>
 
 <Card.Root size="sm" class="gap-0 py-0">
 	<Card.Header class="flex flex-row items-center gap-2.5 py-3">
 		<span class="relative flex size-2.5">
-			{#if st.live}<span class="absolute inline-flex size-full animate-ping rounded-full bg-sky-400 opacity-60"></span>{/if}
-			<span class="relative inline-flex size-2.5 rounded-full {p.connected ? 'bg-sky-400' : 'bg-zinc-600'}"></span>
+			{#if st.live}<span class="absolute inline-flex size-full animate-ping rounded-full bg-info opacity-60"></span>{/if}
+			<span class="relative inline-flex size-2.5 rounded-full {p.connected ? 'bg-info' : 'bg-muted-foreground'}"></span>
 		</span>
 		<div class="min-w-0 flex-1">
 			<Card.Title class="text-sm">{p.name}</Card.Title>
 			<Card.Description class="flex flex-wrap items-center gap-x-1.5 text-xs">
 				<span class="truncate">{model(p)}</span>
 				{#if p.firmware_tested === false && p.firmware_version}
-					<a href="https://github.com/tharje/spooler-v2/issues" target="_blank" rel="noopener" class="text-amber-300 hover:underline"
+					<a href="https://github.com/tharje/spooler-v2/issues" target="_blank" rel="noopener" class="text-warning hover:underline"
 						title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">⚠ untested firmware</a>
 				{/if}
 				{#if live.enabled('service_log') && live.serviceDue.has(p.id)}
-					<span class="flex items-center gap-1 text-amber-300" title="A service reminder is due. See the service logbook."><Wrench class="size-3" />service due</span>
+					<span class="flex items-center gap-1 text-warning" title="A service reminder is due. See the service logbook."><Wrench class="size-3" />service due</span>
 				{/if}
 			</Card.Description>
 		</div>
@@ -70,7 +72,7 @@
 	</Card.Header>
 
 	{#if reason && p.state_reason}
-		<div class="mx-3 mb-3 rounded-lg border p-2.5 text-xs {p.state_reason.kind === 'error' ? 'border-red-500/40 bg-red-500/10' : 'border-amber-500/40 bg-amber-500/10'}">
+		<div class="mx-3 mb-3 rounded-lg border p-2.5 text-xs {p.state_reason.kind === 'error' ? 'border-danger/40 bg-danger/10' : 'border-warning/40 bg-warning/10'}">
 			<div><strong>{reason.title}</strong> {reason.by}{reason.detail ? ` — ${reason.detail}` : ''}</div>
 			{#if p.state_reason.action}<div class="text-muted-foreground mt-1">{p.state_reason.action}</div>{/if}
 			{#if p.state_reason.code != null}
@@ -80,7 +82,7 @@
 			{/if}
 		</div>
 	{:else if p.standalone_fault}
-		<div class="mx-3 mb-3 rounded-lg border border-red-500/40 bg-red-500/10 p-2.5 text-xs">
+		<div class="mx-3 mb-3 rounded-lg border border-danger/40 bg-danger/10 p-2.5 text-xs">
 			<div><strong>Fault</strong> reported by printer — {faultText(p.standalone_fault)}</div>
 			{#if p.standalone_fault.action}<div class="text-muted-foreground mt-1">{p.standalone_fault.action}</div>{/if}
 			{#if p.standalone_fault.code != null}
@@ -91,7 +93,7 @@
 		</div>
 	{/if}
 	{#if stale && p.last_seen}
-		<div class="mx-3 mb-3 flex items-center gap-1.5 text-xs text-amber-300"><TriangleAlert class="size-3.5" />Last updated {ago(live.serverNow() - p.last_seen)}</div>
+		<div class="mx-3 mb-3 flex items-center gap-1.5 text-xs text-warning"><TriangleAlert class="size-3.5" />Last updated {ago(live.serverNow() - p.last_seen)}</div>
 	{/if}
 
 	<div class="relative aspect-video overflow-hidden bg-black">
@@ -125,7 +127,7 @@
 			<div class="relative">
 				<Progress value={pct} class="h-1.5" />
 				{#each pz.ticks as t (t.layer)}
-					<span class="absolute -top-0.5 left-(--at) h-2.5 w-0.5 rounded bg-amber-300" style:--at="{t.at}%" title="Pause at layer {t.layer}"></span>
+					<span class="absolute -top-0.5 left-(--at) h-2.5 w-0.5 rounded bg-warning" style:--at="{t.at}%" title="Pause at layer {t.layer}"></span>
 				{/each}
 			</div>
 			<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
@@ -139,14 +141,14 @@
 					{:else if done}<Badge variant="outline">{done}</Badge>{/if}
 					{#if used}<Badge variant="outline">{used}</Badge>{/if}
 					{#if pz.next}
-						<Badge variant="outline" class="border-amber-500/40 text-amber-300">
+						<Badge variant="outline" class="border-warning/40 text-warning">
 							Pause at layer {pz.next.layer}{pz.next.eta != null ? ` · ~${duration(pz.next.eta)}` : ''}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
 						</Badge>
 					{/if}
 				</div>
 			{/if}
 			{#if isPrinting(p) && p.spaghetti}
-				{@const sp = SPAGHETTI[p.spaghetti.state] ?? ['bg-zinc-500', 'Obico']}
+				{@const sp = SPAGHETTI[p.spaghetti.state] ?? ['bg-muted-foreground', 'Obico']}
 				<div class="flex items-center gap-2 text-xs" title="Last check {new Date(p.spaghetti.at * 1000).toLocaleTimeString()}">
 					<span class="size-2 rounded-full {sp[0]}"></span>
 					<span class="flex-1">{sp[1]}{p.spaghetti.state === 'suspect' && p.spaghetti.frames ? ` (${p.spaghetti.bad} of ${p.spaghetti.frames} checks)` : ''}</span>
@@ -190,8 +192,8 @@
 					<div class="min-w-0 text-xs leading-tight">
 						<div class="font-semibold">
 							{single.material} · {single.grams} g / {single.total} g
-							{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-red-500/20 px-1.5 text-[10px] text-red-300">Empty</Badge>
-							{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-amber-500/20 px-1.5 text-[10px] text-amber-300">Low</Badge>{/if}
+							{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-danger/20 px-1.5 text-[10px] text-danger">Empty</Badge>
+							{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-warning/20 px-1.5 text-[10px] text-warning">Low</Badge>{/if}
 						</div>
 						<div class="text-muted-foreground truncate">{single.name}</div>
 					</div>

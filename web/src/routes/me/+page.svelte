@@ -12,6 +12,7 @@
 	import { Star, Timer, Spool, Handshake, LoaderCircle } from '@lucide/svelte';
 	import { ask } from '$lib/spooler/confirm.svelte';
 	import { signOut } from '$lib/spooler/account';
+	import { theme } from '$lib/spooler/theme.svelte';
 
 	type Me = {
 		user: string | null;
@@ -109,7 +110,7 @@
 <header class="mb-4 md:mb-6"><h1 class="text-xl font-semibold tracking-tight md:text-2xl">Me</h1></header>
 
 {#if error}
-	<p class="text-sm text-red-300">{error}</p>
+	<p class="text-sm text-danger">{error}</p>
 {:else if !me}
 	<p class="text-muted-foreground flex items-center gap-2 text-sm"><LoaderCircle class="size-4 animate-spin" />Loading…</p>
 {:else}
@@ -209,7 +210,7 @@
 					{#each me.commands.slice(0, 8) as e, i (i)}
 						<div class="flex items-center gap-3 py-2">
 							<div class="min-w-0 flex-1"><div class="font-medium">{LABEL[e.action] ?? e.action}{paramText(e) ? ` · ${paramText(e)}` : ''}</div><div class="text-muted-foreground text-xs">{e.printer} · {new Date(e.time * 1000).toLocaleString()}</div></div>
-							<span class="text-xs {e.result === 'ok' ? 'text-emerald-300' : 'text-red-300'}">{e.result === 'ok' ? 'OK' : e.result}</span>
+							<span class="text-xs {e.result === 'ok' ? 'text-success' : 'text-danger'}">{e.result === 'ok' ? 'OK' : e.result}</span>
 						</div>
 					{/each}
 				</Card.Content>
@@ -220,6 +221,7 @@
 			<Card.Header><Card.Title>Account</Card.Title></Card.Header>
 			<Card.Content class="divide-y text-sm">
 				<div class="flex items-center gap-3 py-2"><div class="flex-1 font-medium">Password</div><Button size="sm" variant="secondary" href={resolve('/settings/password')}>Change</Button></div>
+				<div class="flex items-center gap-3 py-2"><div class="flex-1"><div class="font-medium">Appearance</div><div class="text-muted-foreground text-xs">{theme.light ? 'Light mode' : 'Dark mode'}</div></div><Button size="sm" variant="secondary" onclick={() => theme.set(!theme.light)}>{theme.light ? 'Use dark' : 'Use light'}</Button></div>
 				{#if me.sessions > 1}
 					<div class="flex items-center gap-3 py-2"><div class="flex-1"><div class="font-medium">Signed in</div><div class="text-muted-foreground text-xs">on {me.sessions} devices or browsers</div></div><Button size="sm" variant="secondary" onclick={signOutOthers}>Sign out the others</Button></div>
 				{:else if me.user}

@@ -2,9 +2,11 @@
 	// Settings: the menu of the current frontend's settings page. The pages move
 	// over one by one; until then an item opens the current Spooler's settings.
 	import * as Card from '$lib/components/ui/card/index.js';
-	import { ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft } from '@lucide/svelte';
+	import { Sun, ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft } from '@lucide/svelte';
 	import { resolve } from '$app/paths';
 	import { live } from '$lib/spooler/live.svelte';
+	import { theme } from '$lib/spooler/theme.svelte';
+	import { Switch } from '$lib/components/ui/switch/index.js';
 
 	const OLD = '/#settings';
 	const groups = $derived([
@@ -46,4 +48,13 @@
 			</Card.Root>
 		</section>
 	{/each}
+	<section class="space-y-2">
+		<h2 class="text-muted-foreground px-1 text-xs font-medium uppercase tracking-wider">Appearance</h2>
+		<Card.Root class="gap-0 py-0">
+			<label class="flex items-center gap-3 px-4 py-3 text-sm">
+				<Sun class="text-muted-foreground size-4" /><span class="flex-1">Light mode</span>
+				<Switch checked={theme.light} onCheckedChange={(v) => theme.set(v)} aria-label="Light mode" />
+			</label>
+		</Card.Root>
+	</section>
 </div>

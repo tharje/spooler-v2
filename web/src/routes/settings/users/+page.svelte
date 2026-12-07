@@ -162,7 +162,7 @@
 							<select class="border-input bg-background h-8 rounded-md border px-2 text-sm" aria-label="Role of {u.username}" value={u.role}
 								onchange={(e) => updateUser(u.username, { role: e.currentTarget.value })}>{#each roles as r (r.name)}<option value={r.name}>{r.label || r.name}</option>{/each}</select>
 							<Button size="sm" variant="secondary" onclick={() => ((resetFor = u.username), (resetPw = ''))}>Reset password</Button>
-							<Button size="sm" variant="ghost" class="text-red-300 hover:text-red-200" onclick={() => deleteUser(u.username)}>Delete</Button>
+							<Button size="sm" variant="ghost" class="text-danger hover:text-danger/80" onclick={() => deleteUser(u.username)}>Delete</Button>
 						</div>
 						<div class="flex flex-wrap items-end gap-3 border-t pt-3">
 							<div class="flex-1 space-y-1"><div class="text-muted-foreground text-xs">Printers</div>
@@ -209,7 +209,7 @@
 								{#key gen}<PrinterPicker bind:value={rolePrinters[r.name]} {printers} />{/key}</div>
 							<div class="flex gap-2">
 								<Button size="sm" onclick={() => saveRole(r.name)}>Save role</Button>
-								{#if !r.builtin}<Button size="sm" variant="ghost" class="text-red-300 hover:text-red-200" onclick={() => deleteRole(r.name)}>Delete role</Button>{/if}
+								{#if !r.builtin}<Button size="sm" variant="ghost" class="text-danger hover:text-danger/80" onclick={() => deleteRole(r.name)}>Delete role</Button>{/if}
 							</div>
 						{/if}
 					</Card.Content>

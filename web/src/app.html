@@ -7,6 +7,8 @@
 		<!-- In the page itself, so the tab shows the logo and title before the app has loaded. -->
 		<title>Spooler – Elegoo Centauri Carbon</title>
 		<link rel="icon" href="%sveltekit.assets%/icon.svg" type="image/svg+xml" />
+		<!-- Light or dark before the first paint, so the page never flashes the other one. -->
+		<script>try { if (localStorage.getItem("theme") === "light") document.documentElement.classList.remove("dark"); } catch (e) {}</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

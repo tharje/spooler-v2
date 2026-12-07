@@ -118,7 +118,7 @@
 					<details class="group">
 						<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
 							<span class="flex-1 font-medium">{g.title}</span>
-							{#if g.test && tests[g.test]}<span class="text-xs {tests[g.test]?.ok ? 'text-emerald-300' : 'text-red-300'}">{tests[g.test]?.ok ? 'Connected' : 'Failed'}</span>{/if}
+							{#if g.test && tests[g.test]}<span class="text-xs {tests[g.test]?.ok ? 'text-success' : 'text-danger'}">{tests[g.test]?.ok ? 'Connected' : 'Failed'}</span>{/if}
 							<ChevronRight class="text-muted-foreground size-4 transition-transform group-open:rotate-90" />
 						</summary>
 						<div class="space-y-4 border-t px-4 py-4">
@@ -138,14 +138,14 @@
 									{/if}
 									<div class="flex flex-wrap items-center gap-2">
 										<Badge variant="outline" class="text-[10px]">{SOURCE[f.source ?? 'default'] ?? 'default'}</Badge>
-										{#if f.locked}<span class="text-xs text-amber-300">Locked by server configuration</span>{/if}
+										{#if f.locked}<span class="text-xs text-warning">Locked by server configuration</span>{/if}
 									</div>
 								</div>
 							{/each}
 							{#if g.test}
 								<div class="flex flex-wrap items-center gap-3">
 									<Button size="sm" variant="secondary" disabled={testing === g.test} onclick={() => test(g.test!)}>{testing === g.test ? 'Testing…' : 'Test connection'}</Button>
-									{#if tests[g.test]}<span class="text-xs {tests[g.test]?.ok ? 'text-emerald-300' : 'text-red-300'}">{tests[g.test]?.message}</span>{/if}
+									{#if tests[g.test]}<span class="text-xs {tests[g.test]?.ok ? 'text-success' : 'text-danger'}">{tests[g.test]?.message}</span>{/if}
 								</div>
 							{/if}
 							{#if g.prefix === 'spoolman.'}

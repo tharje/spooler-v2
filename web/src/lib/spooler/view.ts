@@ -4,17 +4,17 @@
 import type { Printer, Reason, Spool } from './types';
 
 export const STATE: Record<string, { label: string; tone: string; live: boolean }> = {
-	printing: { label: 'Printing', tone: 'bg-sky-500/15 text-sky-300', live: true },
-	preparing: { label: 'Preparing', tone: 'bg-sky-500/15 text-sky-300', live: true },
-	pausing: { label: 'Pausing', tone: 'bg-amber-500/15 text-amber-300', live: true },
-	paused: { label: 'Paused', tone: 'bg-amber-500/15 text-amber-300', live: false },
-	stopping: { label: 'Stopping', tone: 'bg-amber-500/15 text-amber-300', live: true },
-	complete: { label: 'Complete', tone: 'bg-emerald-500/15 text-emerald-300', live: false },
-	cancelled: { label: 'Cancelled', tone: 'bg-zinc-500/20 text-zinc-300', live: false },
-	error: { label: 'Error', tone: 'bg-red-500/15 text-red-300', live: false },
-	idle: { label: 'Idle', tone: 'bg-zinc-500/20 text-zinc-300', live: false },
-	offline: { label: 'Offline', tone: 'bg-zinc-500/20 text-zinc-400', live: false },
-	unknown: { label: 'Unknown', tone: 'bg-zinc-500/20 text-zinc-400', live: false }
+	printing: { label: 'Printing', tone: 'bg-info/15 text-info', live: true },
+	preparing: { label: 'Preparing', tone: 'bg-info/15 text-info', live: true },
+	pausing: { label: 'Pausing', tone: 'bg-warning/15 text-warning', live: true },
+	paused: { label: 'Paused', tone: 'bg-warning/15 text-warning', live: false },
+	stopping: { label: 'Stopping', tone: 'bg-warning/15 text-warning', live: true },
+	complete: { label: 'Complete', tone: 'bg-success/15 text-success', live: false },
+	cancelled: { label: 'Cancelled', tone: 'bg-muted text-muted-foreground', live: false },
+	error: { label: 'Error', tone: 'bg-danger/15 text-danger', live: false },
+	idle: { label: 'Idle', tone: 'bg-muted text-muted-foreground', live: false },
+	offline: { label: 'Offline', tone: 'bg-muted text-muted-foreground', live: false },
+	unknown: { label: 'Unknown', tone: 'bg-muted text-muted-foreground', live: false }
 };
 
 export const stateOf = (p: Printer) => STATE[p.state] ?? STATE.unknown;

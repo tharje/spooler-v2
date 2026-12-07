@@ -44,7 +44,7 @@
 			<img src={asset('icon.svg')} alt="" class="size-7" />
 			<span class="font-semibold">Spooler</span>
 			<div class="flex-1"></div>
-			{#if !live.connected}<WifiOff class="size-4 text-amber-300" aria-label="Reconnecting" />{/if}
+			{#if !live.connected}<WifiOff class="size-4 text-warning" aria-label="Reconnecting" />{/if}
 		</div>
 
 		<main class="flex flex-1 flex-col p-4 pb-24 md:p-6 md:pb-6">

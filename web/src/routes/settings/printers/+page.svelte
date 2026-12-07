@@ -71,7 +71,7 @@
 <Card.Root class="max-w-2xl gap-0 divide-y py-0">
 	{#each printers as x (x.id)}
 		<div class="flex items-center gap-3 px-4 py-3">
-			<span class="size-2 shrink-0 rounded-full {x.connected ? 'bg-sky-400' : 'bg-zinc-600'}"></span>
+			<span class="size-2 shrink-0 rounded-full {x.connected ? 'bg-info' : 'bg-muted-foreground'}"></span>
 			<div class="min-w-0 flex-1">
 				<div class="text-sm font-medium">{x.name}</div>
 				<div class="text-muted-foreground text-xs">{x.ip} · {x.printer_type.toUpperCase()}</div>
@@ -104,7 +104,7 @@
 				</div>
 			{/if}
 			<Dialog.Footer class="gap-2 sm:justify-between">
-				<Button type="button" variant="ghost" class="text-red-300 hover:text-red-200" onclick={remove}>Remove printer</Button>
+				<Button type="button" variant="ghost" class="text-danger hover:text-danger/80" onclick={remove}>Remove printer</Button>
 				<Button type="submit">Save</Button>
 			</Dialog.Footer>
 		</form>

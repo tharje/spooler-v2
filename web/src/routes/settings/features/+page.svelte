@@ -40,7 +40,7 @@
 <SettingsHeader title="Features" description="Switch Spooler's optional parts on and off." />
 
 {#if loginOff}
-	<p class="mb-4 flex max-w-2xl gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+	<p class="mb-4 flex max-w-2xl gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning">
 		<TriangleAlert class="size-4 shrink-0" />Login is switched off (AUTH_ENABLED=false). Anyone on your network can use Spooler, so features that act on the printers are locked off.
 	</p>
 {/if}
@@ -64,8 +64,8 @@
 								<div class="min-w-0 flex-1">
 									<div class="text-sm font-medium">{f.name}</div>
 									<div class="text-muted-foreground text-xs">{f.description}</div>
-									{#if f.locked}<div class="mt-1 text-xs text-amber-300">{f.lock_reason || 'Locked off by server configuration'}</div>
-									{:else if f.missing}<div class="mt-1 text-xs text-amber-300">Needs settings first (see Services and data)</div>{/if}
+									{#if f.locked}<div class="mt-1 text-xs text-warning">{f.lock_reason || 'Locked off by server configuration'}</div>
+									{:else if f.missing}<div class="mt-1 text-xs text-warning">Needs settings first (see Services and data)</div>{/if}
 								</div>
 								<Switch checked={f.enabled} disabled={f.locked} aria-label={f.name} onCheckedChange={(v) => toggle(f, v)} />
 							</div>

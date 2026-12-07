@@ -81,7 +81,7 @@
 	<Card.Root>
 		<Card.Header>
 			<Card.Title class="text-base">Restore from file</Card.Title>
-			<Card.Description class="flex gap-2 text-amber-300"><TriangleAlert class="mt-0.5 size-4 shrink-0" />This overwrites current printers, history and settings. A safety copy of the current state is taken automatically first. Spooler restarts immediately after.</Card.Description>
+			<Card.Description class="flex gap-2 text-warning"><TriangleAlert class="mt-0.5 size-4 shrink-0" />This overwrites current printers, history and settings. A safety copy of the current state is taken automatically first. Spooler restarts immediately after.</Card.Description>
 		</Card.Header>
 		<Card.Content class="flex flex-row flex-wrap items-center justify-start gap-3">
 			<Input type="file" accept=".zip" class="max-w-xs" aria-label="Backup file" onchange={(e) => (restoreFile = e.currentTarget.files?.[0] ?? null)} />

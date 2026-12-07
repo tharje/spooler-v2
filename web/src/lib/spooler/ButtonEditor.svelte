@@ -218,7 +218,7 @@
 	<div class="flex flex-wrap gap-2">
 		{#if looksLikeHa}<Button variant="secondary" onclick={() => live.send({ action: 'convert_button', button_id: b!.id })}>Convert to Home Assistant</Button>{/if}
 		<Button onclick={save}>Save</Button>
-		{#if b?.id}<Button variant="ghost" class="text-red-300 hover:text-red-200" onclick={remove}>Delete</Button>
+		{#if b?.id}<Button variant="ghost" class="text-danger hover:text-danger/80" onclick={remove}>Delete</Button>
 		{:else}<Button variant="secondary" onclick={() => oncancel?.()}>Cancel</Button>{/if}
 	</div>
 </div>

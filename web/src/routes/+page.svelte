@@ -50,7 +50,7 @@
 				<div class="flex-1"></div>
 				<div class="flex items-center gap-2 md:gap-3">
 					{#if !live.connected}
-						<Badge variant="outline" class="hidden gap-1.5 border-amber-500/40 text-amber-300 md:flex"><WifiOff class="size-3.5" />Reconnecting</Badge>
+						<Badge variant="outline" class="hidden gap-1.5 border-warning/40 text-warning md:flex"><WifiOff class="size-3.5" />Reconnecting</Badge>
 					{/if}
 					{#if canManage}
 						<Button variant="outline" disabled={live.scanning} onclick={() => (live.addPrinter = { scan: true })} aria-label="Discover"><Search /><span class="hidden sm:inline">{live.scanning ? 'Scanning…' : 'Discover'}</span></Button>
@@ -60,7 +60,7 @@
 			</header>
 
 			{#if live.needsLogin}
-				<Card.Root class="mb-6 border-amber-500/40">
+				<Card.Root class="mb-6 border-warning/40">
 					<Card.Content class="flex items-center gap-3">
 						<span class="flex-1">You're not signed in to Spooler.</span>
 						<Button href={loginUrl}>Sign in</Button>

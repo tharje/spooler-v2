@@ -281,7 +281,7 @@
 									<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 px-4 py-3">
 										<ChevronRight class="text-muted-foreground size-4 transition-transform group-open/c:rotate-90" />
 										<span class="flex-1 text-sm font-medium">{c.title}</span>
-										<span class="text-xs {f.missing ? 'text-amber-300' : 'text-muted-foreground'}">{f.missing ? 'Not set up' : f.enabled ? 'On' : 'Off'}</span>
+										<span class="text-xs {f.missing ? 'text-warning' : 'text-muted-foreground'}">{f.missing ? 'Not set up' : f.enabled ? 'On' : 'Off'}</span>
 										<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 										<span onclick={(e) => e.stopPropagation()}><Switch checked={f.enabled} disabled={f.locked} aria-label="{c.title} on" onCheckedChange={(v) => setChannel(c.feature, v)} /></span>
 									</summary>
@@ -304,7 +304,7 @@
 										{/each}
 										<div class="flex items-center gap-3">
 											<Button size="sm" variant="secondary" disabled={testing === c.key} onclick={() => testChannel(c)}>{testing === c.key ? 'Sending…' : 'Send test'}</Button>
-											{#if tests[c.key]}<span class="text-xs {tests[c.key]?.ok ? 'text-emerald-300' : 'text-red-300'}">{tests[c.key]?.message}</span>{/if}
+											{#if tests[c.key]}<span class="text-xs {tests[c.key]?.ok ? 'text-success' : 'text-danger'}">{tests[c.key]?.message}</span>{/if}
 										</div>
 									</div>
 								</details>
@@ -330,7 +330,7 @@
 								<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 px-4 py-3">
 									<ChevronRight class="text-muted-foreground size-4 transition-transform group-open/c:rotate-90" />
 									<span class="flex-1 text-sm font-medium">{MY_INFO[key]?.title ?? key}</span>
-									<span class="text-xs {ch.configured ? 'text-muted-foreground' : 'text-amber-300'}">{!ch.configured ? 'Not set up' : ch.enabled ? 'On' : 'Off'}</span>
+									<span class="text-xs {ch.configured ? 'text-muted-foreground' : 'text-warning'}">{!ch.configured ? 'Not set up' : ch.enabled ? 'On' : 'Off'}</span>
 									<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 									<span onclick={(e) => e.stopPropagation()}><Switch bind:checked={myChans[key].enabled} aria-label="My {MY_INFO[key]?.title ?? key} on" /></span>
 								</summary>
