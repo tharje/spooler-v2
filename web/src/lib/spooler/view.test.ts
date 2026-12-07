@@ -78,7 +78,7 @@ describe('doneAt', () => {
 	it('counts from when Spooler sent the payload, not from now', () => {
 		const p = printer({ state: 'printing', server_time: 1_800_000_000, time_remaining: 3600 });
 		const expected = new Date((1_800_000_000 + 3600) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-		expect(doneAt(p)).toBe(expected);
+		expect(doneAt(p, 1_800_000_000)).toBe(`Done ~${expected}`);
 	});
 
 	it('says nothing when nothing is printing or no estimate is known', () => {
@@ -104,7 +104,8 @@ describe('model and camera', () => {
 describe('filament and speed', () => {
 	it('shows used against planned when the slicer planned it', () => {
 		expect(filament(printer({ filament_g: 10.64, filament_planned_g: 25.6 }))).toBe('10.6 / 25.6 g');
-		expect(filament(printer({ filament_g: 3 }))).toBe('3.0 g');
+		expect(filament(printer({ filament_g: 3 }))).toBe('~3.0 g');
+		expect(filament(printer({ filament_g: 10.64, filament_planned_g: 25.6, filament_mm: 3560 }))).toBe('3.56 m · 10.6 / 25.6 g');
 		expect(filament(printer())).toBeNull();
 	});
 

@@ -45,6 +45,12 @@ class Live {
 	buttonStates = $state<Record<string, string>>({});
 	autoOffStates = $state<Record<string, string>>({});
 	connected = $state(false);
+	// The server's clock minus the browser's (seconds), from server_time in every
+	// printer message: last_seen is server time. And a tick for "x ago" and staleness.
+	clockOffset = $state(0);
+	now = $state(Date.now() / 1000);
+	// Printers with a service reminder that is due (service_log), for the card notice.
+	serviceDue = $state<Set<string>>(new Set());
 	// A light press shows the new state at once. The printer confirms a moment later.
 	lightPending = $state<Record<string, { on: boolean; until: number }>>({});
 	needsLogin = $state(false);
@@ -56,7 +62,8 @@ class Live {
 	start() {
 		this.connect();
 		this.loadUser();
-		this.loadFeatures();
+		this.loadFeatures().then(() => this.loadService());
+		setInterval(() => (this.now = Date.now() / 1000), 5000);
 		document.addEventListener('visibilitychange', () => {
 			if (document.visibilityState !== 'visible') return;
 			if (!this.#ws || this.#ws.readyState >= WebSocket.CLOSING) {
@@ -110,6 +117,7 @@ class Live {
 		switch (msg.type) {
 			case 'printer_update': {
 				const p = msg.printer as Printer;
+				if (typeof p.server_time === 'number') this.clockOffset = p.server_time - Date.now() / 1000;
 				this.printers[p.id] = p;
 				break;
 			}
@@ -227,6 +235,30 @@ class Live {
 
 	applyFeatures(list: Feature[] = []) {
 		this.features = Object.fromEntries(list.map((f) => [f.key, f]));
+	}
+
+	serverNow(): number {
+		return this.now + this.clockOffset;
+	}
+
+	async loadService() {
+		if (!this.enabled('service_log')) return;
+		const r = await fetch('/api/service').catch(() => null);
+		if (!r?.ok) return;
+		const d = await r.json();
+		this.serviceDue = new Set((d.tasks ?? []).filter((t: { due?: boolean }) => t.due).map((t: { printer_id: string }) => t.printer_id));
+	}
+
+	// The picture collection: the person's own verdict on the picture just taken.
+	async markPicture(printerId: string, label: 'ok' | 'failed') {
+		const r = await fetch('/api/dataset/label', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ printer_id: printerId, label })
+		}).catch(() => null);
+		const d = await r?.json().catch(() => ({}));
+		if (!r?.ok) return toast.error(d?.error || 'Something went wrong');
+		toast(label === 'ok' ? 'Saved as OK' : 'Saved as failing');
 	}
 
 	async loadFeatures() {

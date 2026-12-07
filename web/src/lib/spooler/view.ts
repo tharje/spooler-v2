@@ -1,7 +1,7 @@
 // Turns Spooler's payloads into what the printer card shows. Pure functions,
 // so they can be unit-tested without a browser.
 
-import type { Printer, Spool } from './types';
+import type { Printer, Reason, Spool } from './types';
 
 export const STATE: Record<string, { label: string; tone: string; live: boolean }> = {
 	printing: { label: 'Printing', tone: 'bg-sky-500/15 text-sky-300', live: true },
@@ -43,12 +43,74 @@ export function duration(seconds: number | null | undefined): string {
 	return h ? `${h}h ${m}m` : `${m}m`;
 }
 
-/** The clock time when the print should be done, from the printer's own estimate. */
+/** When the print should be done, from the printer's own estimate: "Done ~14:05",
+ *  "Done tomorrow 08:10" or "Done Dec 9, 08:10", like formatFinishAt() in
+ *  public/app-core.js. Nothing while paused: the estimate only moves on resume. */
 export function doneAt(p: Printer, now = Date.now() / 1000): string | null {
-	if (!isActive(p) || !p.time_remaining) return null;
+	if (!isActive(p) || isPaused(p) || !p.time_remaining) return null;
 	// server_time is when Spooler built the payload; count from there.
 	const at = new Date(((p.server_time || now) + p.time_remaining) * 1000);
-	return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+	const ahead = Math.round((day(at) - day(new Date(now * 1000))) / 86_400_000);
+	if (ahead <= 0) return `Done ~${time}`;
+	if (ahead === 1) return `Done tomorrow ${time}`;
+	return `Done ${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+/** The status badge: the phase while preparing/printing/error, and an error's code. */
+export function badgeText(p: Printer): string {
+	if (p.state === 'error' && p.state_reason?.code != null) return `Error (${p.state_reason.code})`;
+	if (p.phase && ['preparing', 'error', 'printing'].includes(p.state)) return p.phase;
+	return stateOf(p).label;
+}
+
+/** The slicer's pauses, as fractions of the progress bar, and the next one with its ETA. */
+export function pauses(p: Printer) {
+	const total = p.total_layer || Number(p.gcode_layers) || 0;
+	const list = (p.gcode_pauses ?? []).filter((x) => Number.isInteger(x.layer) && x.layer > 0);
+	const ticks = total ? list.filter((x) => x.layer < total).map((x) => ({ at: (x.layer / total) * 100, layer: x.layer + 1 })) : [];
+	const next = list.filter((x) => x.layer > p.layer).sort((a, b) => a.layer - b.layer)[0];
+	if (!next) return { ticks, next: null };
+	// The time left, shared out evenly over the layers left.
+	const eta = p.time_remaining > 0 && total > p.layer ? Math.round((p.time_remaining * (next.layer - p.layer)) / (total - p.layer)) : null;
+	// gcode_pauses counts layers from 0; the printer and the slicer from 1.
+	return { ticks, next: { layer: next.layer + 1, eta, z: next.z ?? null } };
+}
+
+/** Data is stale when the printer has gone quiet while still connected: 30 s
+ *  mid-print, 2 min otherwise. serverNow is the server's clock, not the browser's. */
+export function isStale(p: Printer, serverNow: number): boolean {
+	if (!p.connected || p.last_seen == null) return false;
+	return serverNow - p.last_seen > (isPrinting(p) ? 30 : 120);
+}
+
+export function ago(seconds: number): string {
+	const d = Math.max(0, Math.round(seconds));
+	if (d < 60) return `${d}s ago`;
+	const m = Math.round(d / 60);
+	return m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
+}
+
+const REASON_KIND: Record<string, string> = { pause: 'Paused', stop: 'Stopped', error: 'Error' };
+const REASON_CATEGORY: Record<string, string> = {
+	filament_runout: 'Filament runout', nozzle_clog: 'Nozzle clog', thermal: 'Thermal issue', collision: 'Collision detected',
+	power_loss: 'Power loss', door_open: 'Door open', leveling: 'Leveling failed', fan: 'Fan fault', motion: 'Motion fault',
+	sensor: 'Sensor fault', hardware: 'Hardware fault', connection: 'Lost communication with a printer part', system: 'System error',
+	filament_feed: 'Filament feed problem', filament_tangle: 'Filament tangled', user: 'User action', unknown: 'Reason not yet identified'
+};
+const REASON_BY: Record<string, string> = { spooler: 'from Spooler', printer: 'reported by printer', unknown: 'from printer screen, app, or unknown source' };
+
+/** Why the printer paused, stopped or failed, as renderReasonBox() in public/app-core.js
+ *  words it. A pause from Spooler has an obvious cause, so no "not yet identified". */
+export function reasonText(r: Reason) {
+	const by = REASON_BY[r.initiated_by ?? 'unknown'] ?? REASON_BY.unknown;
+	const detail = r.initiated_by === 'spooler' ? r.message || '' : r.message || REASON_CATEGORY[r.category ?? 'unknown'] || REASON_CATEGORY.unknown;
+	return { title: REASON_KIND[r.kind ?? ''] ?? 'Notice', by, detail };
+}
+
+export function faultText(f: Omit<Reason, 'kind' | 'initiated_by'>): string {
+	return f.message || REASON_CATEGORY[f.category ?? 'unknown'] || REASON_CATEGORY.unknown;
 }
 
 export function model(p: Printer): string {
@@ -61,10 +123,12 @@ export function cameraSrc(p: Printer): string | null {
 	return `/api/camera/${encodeURIComponent(p.id)}`;
 }
 
+/** "3.56 m · 10.6 / 25.6 g": metres used, and grams against the slicer's plan. */
 export function filament(p: Printer): string | null {
-	if (!p.filament_g && !p.filament_planned_g) return null;
+	if (!p.filament_g && !p.filament_planned_g && !p.filament_mm) return null;
 	const used = (p.filament_g ?? 0).toFixed(1);
-	return p.filament_planned_g ? `${used} / ${p.filament_planned_g.toFixed(1)} g` : `${used} g`;
+	const grams = p.filament_planned_g ? `${used} / ${p.filament_planned_g.toFixed(1)} g` : `~${used} g`;
+	return p.filament_mm ? `${(p.filament_mm / 1000).toFixed(2)} m · ${grams}` : grams;
 }
 
 export type SlotView = {
@@ -76,6 +140,9 @@ export type SlotView = {
 	name: string;
 	active: boolean;
 	empty: boolean;
+	total?: number;
+	low?: boolean;
+	none?: boolean;
 };
 
 const hex = (c: string | null | undefined) => (c ? (c.startsWith('#') ? c : `#${c}`) : '#52525b');
@@ -129,6 +196,10 @@ export function singleSpool(p: Printer, spools: Spool[]): SlotView | null {
 		color: hex(s.filament.color_hex),
 		name: [s.filament.vendor?.name, s.filament.name].filter(Boolean).join(' '),
 		active: true,
-		empty: false
+		empty: false,
+		total: Math.round(total),
+		// The same tags as the current card: Empty at 0 g, Low under 10 %.
+		none: Math.round(left) === 0,
+		low: Math.round(left) > 0 && total > 0 && (left / total) * 100 < 10
 	};
 }

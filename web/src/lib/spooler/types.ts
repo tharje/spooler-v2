@@ -29,6 +29,18 @@ export type Printer = {
 	printer_type: string;
 	connected: boolean;
 	state: string;
+	// Why a print paused, stopped or failed (printers/base.py), and a fault outside a print.
+	state_reason?: Reason | null;
+	standalone_fault?: Omit<Reason, 'kind' | 'initiated_by'> | null;
+	phase?: string;
+	last_seen?: number | null;
+	firmware_tested?: boolean | null;
+	ip?: string;
+	filament_mm?: number;
+	gcode_layers?: number | null;
+	// Obico failure detection (spaghetti.py) and the picture collection (dataset.py).
+	spaghetti?: { state: 'ok' | 'suspect' | 'alert' | 'unavailable'; at: number; bad?: number; frames?: number } | null;
+	dataset?: { pictures: number } | null;
 	// The printer's raw status. The card reads the light and the speed from it.
 	status: {
 		LightStatus?: { SecondLight?: number };
@@ -64,7 +76,7 @@ export type Printer = {
 	server_time: number;
 	filament_g: number;
 	filament_planned_g: number | null;
-	gcode_pauses: { layer: number; z?: number }[];
+	gcode_pauses: { layer: number; z?: number | string }[];
 	nozzle_temp: number;
 	nozzle_target: number;
 	bed_temp: number;
@@ -128,4 +140,13 @@ export type FileInfo = {
 	layers?: number;
 	filament_g?: number;
 	color_map?: PrinterFile['color_map'];
+};
+
+export type Reason = {
+	kind?: 'pause' | 'stop' | 'error';
+	initiated_by?: 'spooler' | 'printer' | 'unknown';
+	category?: string;
+	message?: string;
+	action?: string;
+	code?: string | number;
 };
