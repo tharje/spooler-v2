@@ -15,7 +15,7 @@
 		{ title: 'Printers & alerts', items: [
 			{ icon: Printer, label: 'Printers', href: resolve('/settings/printers'), done: true },
 			...(live.enabled('webhook_buttons') && live.perms.includes('settings.manage') ? [{ icon: Zap, label: 'Webhook buttons', href: OLD }] : []),
-			{ icon: Bell, label: 'Notifications', href: OLD }
+			{ icon: Bell, label: 'Notifications', href: resolve('/settings/notifications'), done: true }
 		] },
 		{ title: 'System', items: [
 			{ icon: Archive, label: 'Backup', href: OLD },
