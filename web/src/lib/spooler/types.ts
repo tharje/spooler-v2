@@ -29,6 +29,13 @@ export type Printer = {
 	printer_type: string;
 	connected: boolean;
 	state: string;
+	// The printer's raw status. The card reads the light and the speed from it.
+	status: {
+		LightStatus?: { SecondLight?: number };
+		SpeedFactor?: number;
+		PrintInfo?: { PrintSpeedPct?: number };
+	};
+	supports_light?: boolean;
 	firmware_version: string | null;
 	attrs: { MachineName?: string; Name?: string };
 	camera_url: string | null;

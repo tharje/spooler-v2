@@ -19,6 +19,16 @@ export const STATE: Record<string, { label: string; tone: string; live: boolean 
 
 export const stateOf = (p: Printer) => STATE[p.state] ?? STATE.unknown;
 
+export const isPrinting = (p: Printer) => ['printing', 'preparing'].includes(p.state);
+export const isPaused = (p: Printer) => ['paused', 'pausing'].includes(p.state);
+
+/** The print speed in percent, where each printer type reports it. */
+export const speed = (p: Printer) =>
+	Math.round((p.printer_type === 'cc2' ? p.status?.SpeedFactor : p.status?.PrintInfo?.PrintSpeedPct) ?? 100);
+
+/** A CC2 only knows four speed modes (method 1031). Other printers take a percentage. */
+export const CC2_SPEEDS: [number, string][] = [[50, 'Silent'], [100, 'Normal'], [130, 'Sport'], [160, 'Ludicrous']];
+
 export const isActive = (p: Printer) => ['printing', 'preparing', 'pausing', 'paused', 'stopping'].includes(p.state);
 
 /** 4980 -> "1h 23m", 300 -> "5m", 0 -> "0m". */

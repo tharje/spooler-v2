@@ -1,6 +1,7 @@
 // Live state from Spooler: the same WebSocket and API the current frontend
 // (public/app-core.js) uses. One shared instance; components read it.
 
+import { toast } from 'svelte-sonner';
 import type { Printer, QueueJob, Spool } from './types';
 
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
@@ -19,6 +20,8 @@ class Live {
 	queue = $state<QueueJob[]>([]);
 	user = $state<string | null>(null);
 	connected = $state(false);
+	// A light press shows the new state at once. The printer confirms a moment later.
+	lightPending = $state<Record<string, { on: boolean; until: number }>>({});
 	needsLogin = $state(false);
 
 	#ws: WebSocket | null = null;
@@ -86,11 +89,36 @@ class Live {
 			case 'printer_removed':
 				delete this.printers[msg.printer_id as string];
 				break;
+			case 'info':
+				toast(msg.message as string);
+				break;
+			case 'error':
+				toast.error(msg.message as string);
+				break;
 			case 'tray_map':
 			case 'ledger_update':
 				this.loadSpools();
 				break;
 		}
+	}
+
+	// Printer actions: the same messages as the current frontend (ws_handler.py
+	// checks the permissions, and answers with an "info" or "error").
+	action(printerId: string, action: 'pause' | 'resume' | 'stop' | 'light_on' | 'light_off') {
+		if (action === 'light_on' || action === 'light_off') {
+			this.lightPending[printerId] = { on: action === 'light_on', until: Date.now() + 3000 };
+		}
+		this.send({ action, printer_id: printerId });
+	}
+
+	setSpeed(printerId: string, speed: number) {
+		this.send({ action: 'set_speed', printer_id: printerId, speed });
+	}
+
+	lightOn(p: Printer): boolean {
+		const pending = this.lightPending[p.id];
+		if (pending && Date.now() < pending.until) return pending.on;
+		return !!p.status?.LightStatus?.SecondLight;
 	}
 
 	async loadSpools() {

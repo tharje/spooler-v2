@@ -1,11 +1,11 @@
 <script lang="ts">
 	import * as Card from '$lib/components/ui/card/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
 	import { Progress } from '$lib/components/ui/progress/index.js';
 	import { Separator } from '$lib/components/ui/separator/index.js';
 	import Reel from './Reel.svelte';
-	import { Pause, Square, Lightbulb, SlidersHorizontal, FolderOpen, Clock, Layers, Timer, VideoOff } from '@lucide/svelte';
+	import Controls from './Controls.svelte';
+	import { Clock, Layers, Timer, VideoOff } from '@lucide/svelte';
 	import type { Printer, Spool } from './types';
 	import { cameraSrc, doneAt, duration, filament, isActive, model, singleSpool, slots, stateOf } from './view';
 
@@ -38,7 +38,6 @@
 			<Card.Description class="truncate text-xs">{model(p)}</Card.Description>
 		</div>
 		<Badge variant="secondary" class={st.tone}>{st.label}</Badge>
-		<Button variant="ghost" size="icon" class="size-8" disabled={!p.connected}><FolderOpen class="size-4" /></Button>
 	</Card.Header>
 
 	<div class="relative aspect-video overflow-hidden bg-black">
@@ -120,12 +119,5 @@
 
 	<Separator />
 
-	<!-- Controls are shown but not wired yet: the next step on this branch. -->
-	<Card.Footer class="gap-2 py-3">
-		<Button variant="secondary" size="sm" disabled><Pause />Pause</Button>
-		<Button variant="destructive" size="sm" disabled><Square />Stop</Button>
-		<div class="flex-1"></div>
-		<Button variant="outline" size="icon" class="size-8" disabled><Lightbulb class="size-4 text-amber-300" /></Button>
-		<Button variant="outline" size="icon" class="size-8" disabled><SlidersHorizontal class="size-4" /></Button>
-	</Card.Footer>
+	<div class="px-6 py-3"><Controls {p} /></div>
 </Card.Root>
