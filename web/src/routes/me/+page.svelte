@@ -221,7 +221,7 @@
 			<Card.Header><Card.Title>Account</Card.Title></Card.Header>
 			<Card.Content class="divide-y text-sm">
 				<div class="flex items-center gap-3 py-2"><div class="flex-1 font-medium">Password</div><Button size="sm" variant="secondary" href={resolve('/settings/password')}>Change</Button></div>
-				<div class="flex items-center gap-3 py-2"><div class="flex-1"><div class="font-medium">Appearance</div><div class="text-muted-foreground text-xs">{theme.light ? 'Light mode' : 'Dark mode'}</div></div><Button size="sm" variant="secondary" onclick={() => theme.set(!theme.light)}>{theme.light ? 'Use dark' : 'Use light'}</Button></div>
+				<div class="flex items-center gap-3 py-2"><div class="flex-1"><div class="font-medium">Appearance</div><div class="text-muted-foreground text-xs">{theme.mode === 'system' ? `Follows the system (${theme.light ? 'light' : 'dark'} now)` : theme.light ? 'Light' : 'Dark'}</div></div><Button size="sm" variant="secondary" href={resolve('/settings')}>Change</Button></div>
 				{#if me.sessions > 1}
 					<div class="flex items-center gap-3 py-2"><div class="flex-1"><div class="font-medium">Signed in</div><div class="text-muted-foreground text-xs">on {me.sessions} devices or browsers</div></div><Button size="sm" variant="secondary" onclick={signOutOthers}>Sign out the others</Button></div>
 				{:else if me.user}

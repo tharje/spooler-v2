@@ -5,8 +5,8 @@
 	import { Sun, ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft } from '@lucide/svelte';
 	import { resolve } from '$app/paths';
 	import { live } from '$lib/spooler/live.svelte';
-	import { theme } from '$lib/spooler/theme.svelte';
-	import { Switch } from '$lib/components/ui/switch/index.js';
+	import { theme, type ThemeMode } from '$lib/spooler/theme.svelte';
+	import * as Tabs from '$lib/components/ui/tabs/index.js';
 
 	const OLD = '/#settings';
 	const groups = $derived([
@@ -51,10 +51,16 @@
 	<section class="space-y-2">
 		<h2 class="text-muted-foreground px-1 text-xs font-medium uppercase tracking-wider">Appearance</h2>
 		<Card.Root class="gap-0 py-0">
-			<label class="flex items-center gap-3 px-4 py-3 text-sm">
-				<Sun class="text-muted-foreground size-4" /><span class="flex-1">Light mode</span>
-				<Switch checked={theme.light} onCheckedChange={(v) => theme.set(v)} aria-label="Light mode" />
-			</label>
+			<div class="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+				<Sun class="text-muted-foreground size-4" /><span class="flex-1">Theme</span>
+				<Tabs.Root value={theme.mode} onValueChange={(v) => theme.set(v as ThemeMode)}>
+					<Tabs.List aria-label="Theme">
+						<Tabs.Trigger value="system">System</Tabs.Trigger>
+						<Tabs.Trigger value="light">Light</Tabs.Trigger>
+						<Tabs.Trigger value="dark">Dark</Tabs.Trigger>
+					</Tabs.List>
+				</Tabs.Root>
+			</div>
 		</Card.Root>
 	</section>
 </div>
