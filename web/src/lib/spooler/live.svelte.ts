@@ -3,7 +3,7 @@
 
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
-import type { Feature, Printer, QueueJob, Spool, SpoolerButton } from './types';
+import type { Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
 
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
 
@@ -23,6 +23,12 @@ class Live {
 	perms = $state<string[]>([]);
 	// The advanced-control dialog: the printer it is open for.
 	controlFor = $state<string | null>(null);
+	// The file browser: the printer it is open for, and what the printer answered.
+	filesFor = $state<string | null>(null);
+	files = $state<{ list: PrinterFile[]; error: string | null; loading: boolean }>({ list: [], error: null, loading: false });
+	// The print dialog: a file on the printer the browser is open for.
+	printFile = $state<PrinterFile | null>(null);
+	fileInfo = $state<FileInfo | null>(null);
 	features = $state<Record<string, Feature>>({});
 	buttons = $state<SpoolerButton[]>([]);
 	// printer id -> slot (as a string) -> spool id, as tray_map.json keeps it.
@@ -151,6 +157,13 @@ class Live {
 			case 'features_changed':
 				this.applyFeatures(msg.features as Feature[]);
 				break;
+			case 'file_list':
+				if (msg.printer_id === this.filesFor)
+					this.files = { list: (msg.files as PrinterFile[]) ?? [], error: (msg.error as string) ?? null, loading: false };
+				break;
+			case 'file_info':
+				this.fileInfo = msg as unknown as FileInfo;
+				break;
 			case 'tray_map':
 				this.trayMap = (msg.tray_map as Record<string, Record<string, number>>) ?? {};
 				this.loadSpools();
@@ -201,6 +214,17 @@ class Live {
 	async loadFeatures() {
 		const r = await fetch('/api/features').catch(() => null);
 		if (r?.ok) this.applyFeatures(await r.json());
+	}
+
+	openFiles(printerId: string) {
+		this.filesFor = printerId;
+		this.listFiles();
+	}
+
+	listFiles() {
+		if (!this.filesFor) return;
+		this.files = { list: [], error: null, loading: true };
+		this.send({ action: 'list_files', printer_id: this.filesFor });
 	}
 
 	// The same check as controlAvailable() in public/app-control.js.

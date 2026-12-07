@@ -35,7 +35,17 @@ export type Printer = {
 		SpeedFactor?: number;
 		PrintInfo?: { PrintSpeedPct?: number };
 		FanSpeed?: Record<string, number>;
+		// The raw Canvas report: the print dialog needs canvas_id per tray for slot_map.
+		canvas_info?: {
+			canvas_list?: {
+				canvas_id?: number;
+				connected?: number;
+				tray_list?: { tray_id: number; status?: number; filament_type?: string; filament_color?: string; brand?: string; filament_name?: string }[];
+			}[];
+		};
 	};
+	supports_upload?: boolean;
+	upload_unsupported_reason?: string | null;
 	// Advanced control (control.py): what this printer can do, and its limits.
 	capabilities?: string[];
 	limits?: Record<string, { max?: number; assumed?: boolean; idle_only?: boolean }>;
@@ -96,3 +106,26 @@ export type SpoolerButton = {
 };
 
 export type Feature = { key: string; enabled: boolean };
+
+// A file on a printer (file_list), with what the printer or the file says about it.
+export type PrinterFile = {
+	name?: string;
+	path: string;
+	size?: number;
+	is_dir?: boolean;
+	print_time?: number;
+	layers?: number;
+	filament_g?: number;
+	filament_mm?: number;
+	color_map?: { t: number; color?: string; name?: string }[];
+};
+
+export type FileInfo = {
+	printer_id: string;
+	filename: string;
+	thumbnail_b64?: string;
+	print_time?: number;
+	layers?: number;
+	filament_g?: number;
+	color_map?: PrinterFile['color_map'];
+};

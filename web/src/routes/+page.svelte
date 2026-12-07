@@ -6,6 +6,8 @@
 	import PrinterCard from '$lib/spooler/PrinterCard.svelte';
 	import SpoolPicker from '$lib/spooler/SpoolPicker.svelte';
 	import ControlDialog from '$lib/spooler/ControlDialog.svelte';
+	import FileBrowser from '$lib/spooler/FileBrowser.svelte';
+	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { isActive } from '$lib/spooler/view';
 	import { Zap, LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, Search, Plus, CircleUser, Printer, Inbox, Wifi, WifiOff } from '@lucide/svelte';
@@ -115,3 +117,5 @@
 
 <SpoolPicker />
 <ControlDialog />
+<FileBrowser />
+<PrintOptions />

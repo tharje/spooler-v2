@@ -10,6 +10,7 @@
 @custom-variant data-disabled (&[data-disabled]);
 @custom-variant data-active (&[data-state="active"]);
 @custom-variant data-checked (&[data-state="checked"]);
+@custom-variant data-unchecked (&[data-state="unchecked"]);
 
 :root {
 	--radius: 0.75rem;

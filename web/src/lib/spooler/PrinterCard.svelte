@@ -5,7 +5,8 @@
 	import { Separator } from '$lib/components/ui/separator/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
-	import { Clock, Layers, Timer, VideoOff } from '@lucide/svelte';
+	import { Clock, Layers, Timer, VideoOff, FolderOpen } from '@lucide/svelte';
+	import { Button } from '$lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
 	import { cameraSrc, doneAt, duration, filament, isActive, model, singleSpool, slots, stateOf } from './view';
@@ -41,6 +42,7 @@
 			<Card.Description class="truncate text-xs">{model(p)}</Card.Description>
 		</div>
 		<Badge variant="secondary" class={st.tone}>{st.label}</Badge>
+		<Button variant="ghost" size="icon" class="size-8" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
 	</Card.Header>
 
 	<div class="relative aspect-video overflow-hidden bg-black">
