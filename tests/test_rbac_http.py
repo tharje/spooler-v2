@@ -201,6 +201,55 @@ def test_a_role_given_queue_manage_can_move_jobs(people, monkeypatch):
     assert status == 200
 
 
+def test_the_owner_may_write_their_jobs_note_but_not_someone_elses(people, monkeypatch):
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    written = []
+    owner = {"job1": "kid"}
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _fake_job(owner["job1"]))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: written.append(ch) or _fake_job("kid"))
+
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "start after the flow test"})
+    assert status == 200 and written == [{"note": "start after the flow test"}]
+    owner["job1"] = "boss"
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "mine now"})
+    assert status == 403 and len(written) == 1
+    status, _ = _call("PATCH", "/api/queue/job1", people["boss"], {"note": "fine"})
+    assert status == 200
+
+
+def test_the_owner_may_set_their_jobs_project_and_note_together(people, monkeypatch):
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    written = []
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _fake_job("kid"))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: written.append(ch) or _fake_job("kid"))
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"project": "Lego", "note": "blue"})
+    assert status == 200 and written == [{"project": "Lego", "note": "blue"}]
+
+
+@pytest.mark.parametrize("change", [{"move_to": 0}, {"printer_id": "p1"}])
+def test_placing_a_job_or_tying_it_to_a_printer_needs_queue_manage(people, monkeypatch, change):
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _fake_job("kid"))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: _fake_job("kid"))
+    status, data = _call("PATCH", "/api/queue/job1", people["kid"], change)
+    assert status == 403 and data["need"] == "queue.manage"
+    status, _ = _call("PATCH", "/api/queue/job1", people["boss"], change)
+    assert status == 200
+
+
+def test_a_note_does_not_sneak_a_move_past_the_permission_check(people, monkeypatch):
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _fake_job("kid"))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: (_ for _ in ()).throw(AssertionError("updated")))
+
+    status, data = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "x", "move": "up"})
+    assert status == 403 and data["need"] == "queue.manage"
+
+
 # ── printer visibility ───────────────────────────────────────────────────────
 
 class _FakePrinter:
@@ -249,3 +298,38 @@ def test_per_user_printer_override_in_api(two_printers):
     _call("PATCH", "/api/users/worker", boss, {"printers": ["p2"]})
     status, data = _call("GET", "/api/printers", _session("worker"))
     assert status == 200 and {p["id"] for p in data} == {"p2"}
+
+
+# ── the queue's preview pictures ─────────────────────────────────────────────
+
+def _raw_call(method, path, cookie=None):
+    h = object.__new__(http_handler.SPHandler)
+    h.command, h.path, h.request_version, h.requestline = method, path, "HTTP/1.1", f"{method} {path} HTTP/1.1"
+    hdrs = {"Content-Length": "0"}
+    if cookie:
+        hdrs["Cookie"] = f"{auth.SESSION_COOKIE}={cookie}"
+    h.headers = type("H", (dict,), {"get": lambda self, k, d=None: dict.get(self, k, d)})(hdrs)
+    h.client_address = ("10.0.0.9", 1234)
+    h.rfile, h.wfile = io.BytesIO(b""), io.BytesIO()
+    h.server = type("S", (), {})()
+    getattr(h, f"do_{method}")()
+    head, _, body = h.wfile.getvalue().partition(b"\r\n\r\n")
+    return int(head.split(b" ")[1]), head.decode("latin-1"), body
+
+
+def test_queue_picture_needs_a_login_and_serves_the_png(people, tmp_path):
+    import features
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    job_id = "a" * 32
+    job_queue.QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 20
+    (job_queue.QUEUE_DIR / f"{job_id}.thumb.png").write_bytes(png)
+
+    assert _raw_call("GET", f"/api/queue/{job_id}/thumbnail")[0] == 401
+    status, head, body = _raw_call("GET", f"/api/queue/{job_id}/thumbnail", people["gran"])
+    assert status == 200 and body == png and "Content-Type: image/png" in head
+    assert _raw_call("GET", f"/api/queue/{'b' * 32}/thumbnail", people["gran"])[0] == 404
+    assert _raw_call("GET", "/api/queue/..%2F..%2Fetc/thumbnail", people["gran"])[0] == 404
+    features.set_enabled("job_queue", False)
+    assert _raw_call("GET", f"/api/queue/{job_id}/thumbnail", people["gran"])[0] == 403

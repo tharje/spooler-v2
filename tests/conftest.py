@@ -8,6 +8,7 @@ gets its persistence files redirected into a fresh tmp_path automatically.
 import pytest
 
 import backup
+import buttons
 import channels
 import config
 import features
@@ -17,6 +18,7 @@ import control
 import persistence
 import push
 import service
+import spoolman
 import state
 
 
@@ -44,6 +46,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(push, "NOTIF_PREFS_FILE", tmp_path / "notification_prefs.json")
     monkeypatch.setattr(push, "PUSH_SUBS_FILE", tmp_path / "push_subscriptions.json")
     monkeypatch.setattr(push, "_push_subs", [])
+    monkeypatch.setattr(buttons, "BUTTONS_FILE", tmp_path / "buttons.json")
     monkeypatch.setattr(features, "FEATURES_FILE", tmp_path / "features.json")
     # _FORCE_DISABLED and _on_change_callbacks are plain module-level globals,
     # not file-backed -- without resetting them, a callback registered (or a
@@ -58,8 +61,33 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(gcode, "GCODE_META_FILE", tmp_path / "gcode_meta.json")
     monkeypatch.setattr(job_queue, "QUEUE_DIR", tmp_path / "queue")
     monkeypatch.setattr(job_queue, "QUEUE_FILE", tmp_path / "queue" / "queue.json")
+    # Shared in-memory runtime state: tray links/spools and the Spoolman
+    # snapshot would otherwise leak between tests (and the index cache too).
+    # Printers are reset in place: a fake printer left in state.printers by an
+    # earlier test made later tests (diagnostics) see an object that is not a
+    # real PrinterConnection.
+    state.printers.clear()
+    state.browser_clients.clear()
+    monkeypatch.setattr(state, "tray_map", {})
+    monkeypatch.setattr(state, "tray_spools", {})
+    monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
+    monkeypatch.setattr(spoolman, "_spool_snapshot", {})
+    monkeypatch.setattr(spoolman, "_spool_snapshot_at", 0.0)
+    monkeypatch.setattr(spoolman, "_spool_snapshot_stale", False)
     # Event bus: reset subscriptions, then wire the real channels the way
     # server startup does, so every test exercises the wired system.
     monkeypatch.setattr(state, "_subscriptions", {})
     channels.wire()
     yield tmp_path
+
+
+@pytest.fixture(autouse=True)
+def logs_to_stdout():
+    """Give every test the console logging a real run has: the suite captures
+    stdout, so the existing assertions on log lines keep working. The handler
+    resolves sys.stdout per record, so capsys sees the lines."""
+    import logs
+
+    logs.setup()
+    yield
+    logs.reset()

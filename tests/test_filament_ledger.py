@@ -624,3 +624,23 @@ async def test_a_tiny_deduction_with_no_density_is_skipped_not_queued(make_print
     p.status = {"PrintInfo": {"Status": 9, "TotalExtrusion": 4000, "Filename": "a.gcode"}}
     await p._check_print_transition()
     assert ledger.all_entries() == []
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_a_print_does_not_file_the_tail_as_no_spool(make_printer):
+    """A CC2 stops reporting an active slot (-1) when the print finishes. That
+    is not a spool change: the filament feeding the extruder is the same, so
+    the last millimetres must stay with that spool. Treating it as a switch to
+    None filed a small "discarded · no spool is linked" residue on every print
+    (0.3 g and 0.4 g observed on two real prints)."""
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 3000, tray=0); await p._check_print_transition()
+    status(p, 13, 3000, tray=-1); p._on_tray_change(None)      # completion clears the slot
+    status(p, 9, 3300, tray=-1); await p._check_print_transition()
+
+    [e] = ledger.all_entries()
+    assert e["spool_id"] == 1 and e["status"] == "pending"
+    assert e["mm"] == 3300
+    assert persistence.load_history()[0]["filament_mm"] == 3300

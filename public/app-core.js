@@ -50,7 +50,9 @@ let printers = {}; // id → printer data
 let history  = []; // print history log
 let spools   = []; // spool inventory from Spoolman
 let trayMap  = {}; // printer_id → { tray_id_str → spoolman_spool_id }
-let _prevActiveTray = {}; // printer_id → last seen active_tray_id
+let buttons  = []; // webhook buttons from buttons.json (see buttons.py)
+let buttonStates = {}; // power button id → "on"/"off", as last reported or assumed
+let autoOffStates = {}; // power button id → "armed"/"cooling"/"switching_off", or absent
 let features = {}; // key → {name, description, enabled, locked, missing, risky, requires}
 
 function featureEnabled(key) {
@@ -66,6 +68,62 @@ function spoolRemaining(s)  { return Math.round(s.remaining_weight ?? 0); }
 function spoolTotal(s)      { return Math.round(s.initial_weight ?? 1000); }
 function spoolPct(s)        { const t = spoolTotal(s); return t > 0 ? Math.round(spoolRemaining(s) / t * 100) : 0; }
 function spoolAssignedTo(s) { return s.location || null; }
+
+// The spool linked to one Canvas slot, normalized for rendering. Prefers the
+// server's canonical join (printer.tray_spools, which also knows about
+// missing/archived/stale links) and falls back to the client-side trayMap +
+// spool list for an older payload. null when nothing usable is linked.
+function linkedSpoolView(printer, trayId) {
+  const row = (printer.tray_spools || []).find(t => t.tray_id === trayId);
+  if (row) {
+    if (row.spool_id == null || row.name == null) return null;   // unlinked/missing/unreachable
+    return { name: row.name, material: row.material, color: row.color_hex || "#888888",
+             remaining: row.remaining_g, pct: row.remaining_pct };
+  }
+  const linkedId = (trayMap[printer.id] || {})[String(trayId)];
+  const sp = linkedId != null ? spools.find(s => s.id === linkedId) : null;
+  if (!sp) return null;
+  return { name: spoolName(sp), material: sp.filament?.material || null,
+           color: spoolColorHex(sp), remaining: spoolRemaining(sp), pct: spoolPct(sp) };
+}
+
+// A spool seen from its side (the flat face): outer flange, the wound
+// filament as a thick ring, and the hub hole. The winding ring is drawn as an
+// arc that fills clockwise from the top in 10 % steps, so the reel shows how
+// much is left at a glance. Colour is the tray's own Canvas colour, which is
+// what makes a mismatch with the small Spoolman-colour dot visible.
+function spoolGauge(color, pct, num) {
+  const c = color || "#888888";
+  const known = Number.isFinite(pct);
+  const level = known ? Math.max(0, Math.min(100, Math.round(pct / 10) * 10)) : 0;
+  const cx = 13, cy = 11, r = 6.2;
+  const label = num == null ? "" : String(num);
+  let wind = "";
+  if (!known) {
+    // Unknown (no spool linked / no data): show the filament colour faintly.
+    wind = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${escAttr(c)}"
+                    stroke-width="4.8" opacity=".28"/>`;
+  } else if (level >= 100) {
+    wind = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${escAttr(c)}" stroke-width="4.8"/>`;
+  } else if (level > 0) {
+    const a0 = -Math.PI / 2, a1 = a0 + 2 * Math.PI * level / 100;
+    const x0 = (cx + r * Math.cos(a0)).toFixed(2), y0 = (cy + r * Math.sin(a0)).toFixed(2);
+    const x1 = (cx + r * Math.cos(a1)).toFixed(2), y1 = (cy + r * Math.sin(a1)).toFixed(2);
+    const arc = `M ${x0} ${y0} A ${r} ${r} 0 ${level > 50 ? 1 : 0} 1 ${x1} ${y1}`;
+    wind = `<path d="${arc}" fill="none" stroke="${escAttr(c)}" stroke-width="4.8"/>`;
+  }
+  return `<svg class="canvas-tray-gauge" viewBox="0 0 26 22" role="img"
+               aria-label="Tray ${label}${known ? ", " + Math.round(pct) + "% remaining" : ", no spool linked"}">
+    <circle cx="${cx}" cy="${cy}" r="9.6" fill="var(--text-muted)" opacity=".14"/>
+    <circle cx="${cx}" cy="${cy}" r="9.6" fill="none" stroke="var(--text-muted)" stroke-width="0.85" opacity=".45"/>
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--text-muted)" stroke-width="4.8" opacity=".16"/>
+    ${wind}
+    <circle cx="${cx}" cy="${cy}" r="3.6" fill="var(--surface)" stroke="var(--text-muted)" stroke-width=".8" opacity=".85"/>
+    <text x="${cx}" y="${cy}" dy=".35em" text-anchor="middle"
+          class="canvas-tray-gauge-num" fill="var(--text-muted)"
+          font-size="${label.length > 1 ? 4.6 : 5.4}" font-weight="700">${escHtml(label)}</text>
+  </svg>`;
+}
 // Find a printer by its Spoolman location string (name or legacy ID/IP).
 function printerByLocation(loc) {
   if (!loc) return null;
@@ -78,6 +136,7 @@ function printerLocation(printerId) {
 
 let currentPickerPrinterId = null;
 let currentPickerTrayId    = null; // non-null → picker is in tray-link mode
+let currentPickerMaterial  = null; // the material picked in the spool picker's first step
 let _currentFilePrinterId  = null;
 let _currentFileList       = []; // cached file objects for the open file browser
 let _materialDensityMap = {}; // material name → density g/cm³
@@ -149,6 +208,7 @@ function connect() {
     // whatever happened while disconnected (printer events we never saw)
     // must not linger as stale data once the connection is back.
     send({ action: "list_printers" });
+    if (featureEnabled("webhook_buttons")) send({ action: "list_buttons" });
     loadHistory();
     loadLedger();
     if (featureEnabled("service_log")) loadService();
@@ -194,6 +254,7 @@ document.addEventListener("visibilitychange", () => {
     connect();
   } else if (ws.readyState === WebSocket.OPEN) {
     send({ action: "list_printers" });
+    if (featureEnabled("webhook_buttons")) send({ action: "list_buttons" });
     loadHistory();
     fetchSpools();
   }
@@ -206,9 +267,9 @@ function handleMessage(msg) {
       _noteServerTime(msg.printer.server_time);
       printers[msg.printer.id] = msg.printer;
       renderPrinter(msg.printer);
+      if (typeof updateQueueProgress === "function") updateQueueProgress(msg.printer);
       if (msg.printer.id === _currentFilePrinterId) updateUploadUi();
       syncEmptyState();
-      _checkActiveTrayChange(msg.printer);
       break;
     case "printer_removed":
       delete printers[msg.printer_id];
@@ -277,25 +338,109 @@ function handleMessage(msg) {
         }, 12000);
       }
       break;
+    case "buttons":
+      buttons = msg.buttons || [];
+      buttonStates = {};
+      autoOffStates = {};
+      buttons.forEach(b => {
+        if (b.state) buttonStates[b.id] = b.state;
+        if (b.auto_off_state) autoOffStates[b.id] = b.auto_off_state;
+      });
+      renderSidebarButtons();
+      Object.values(printers).forEach(p => renderPrinter(p));
+      // The settings list reads the same array; refresh it in place so a save
+      // or delete shows without a page reload (app-settings loads after this
+      // script, so the handler is resolved at message time).
+      if (typeof _renderSettingsButtons === "function") _renderSettingsButtons();
+      break;
+    case "buttons_changed":
+      // The server sent no payload on purpose (permission-aware redaction):
+      // ask for this client's view of the list.
+      if (featureEnabled("webhook_buttons")) send({ action: "list_buttons" });
+      break;
+    case "buttons_saved":
+      if (!msg.button) break;             // unknown id: the server sends an error instead
+      buttons = buttons.filter(b => b.id !== msg.button.id).concat([msg.button]);
+      // A save can change the target, so the old state no longer applies.
+      delete buttonStates[msg.button.id];
+      if (msg.button.state) buttonStates[msg.button.id] = msg.button.state;
+      delete autoOffStates[msg.button.id];
+      if (msg.button.auto_off_state) autoOffStates[msg.button.id] = msg.button.auto_off_state;
+      renderSidebarButtons();
+      Object.values(printers).forEach(p => renderPrinter(p));
+      if (typeof _onButtonSaved === "function") _onButtonSaved(msg.button);
+      else if (typeof _renderSettingsButtons === "function") _renderSettingsButtons();
+      break;
+    case "button_result":
+      if (msg.state) {
+        buttonStates[msg.button_id] = msg.state;
+        Object.values(printers).forEach(p => renderPrinter(p));
+      }
+      if (msg.ok) toast(`${msg.label}: sent (HTTP ${msg.status})`);
+      else toast(`${msg.label}: ${msg.error || "failed"}`, true);
+      break;
+    case "button_state":
+      // Another browser pressed the same power button: keep every client on
+      // the same state.
+      if (msg.button_id && msg.state) {
+        buttonStates[msg.button_id] = msg.state;
+        Object.values(printers).forEach(p => renderPrinter(p));
+      }
+      // The auto-off channel sends this with no state: it only announces that
+      // a switch-off is pending (armed / cooling / switching_off) or dropped.
+      if (msg.button_id && "auto_off_state" in msg) {
+        if (msg.auto_off_state) autoOffStates[msg.button_id] = msg.auto_off_state;
+        else delete autoOffStates[msg.button_id];
+        Object.values(printers).forEach(p => renderPrinter(p));
+      }
+      break;
+    case "power_vendor":
+      if (typeof _onPowerVendor === "function") _onPowerVendor(msg);
+      break;
+    case "power_targets":
+      if (typeof _onPowerTargets === "function") _onPowerTargets(msg);
+      break;
+    case "power_test":
+      if (typeof _onPowerTest === "function") _onPowerTest(msg);
+      break;
     case "features_changed":
       _applyFeatures(msg.features || []);
       break;
   }
 }
 
-function _checkActiveTrayChange(printer) {
-  const ci = printer.status?.canvas_info;
-  if (!ci) return;
-  const trayId = ci.active_tray_id ?? -1;
-  const prev   = _prevActiveTray[printer.id] ?? -2;
-  _prevActiveTray[printer.id] = trayId;
-  if (trayId < 0 || trayId === prev) return;
-  // Active tray changed — auto-assign the linked spool if one is set
-  const linked = (trayMap[printer.id] || {})[String(trayId)];
-  if (linked != null) {
-    console.log(`[Tray] Active tray ${trayId} → auto-assigning spool ${linked}`);
-    assignSpool(printer.id, linked);
+// ─── Webhook buttons ──────────────────────────────────────────────────────────
+function buttonAppliesTo(b, printerId) {
+  return b.placement != null && b.placement === printerId;
+}
+
+function runButton(id, printerId) {
+  const b = buttons.find(x => x.id === id);
+  if (!b) return;
+  // While a switch-off is pending the button pulsates, and a press means
+  // "cancel that" — not "toggle the plug now", which would cut the power
+  // immediately instead of after the cooldown.
+  if (autoOffStates[id]) {
+    if (!confirm(`Cancel the automatic switch-off for "${b.label}"?`)) return;
+    send({ action: "cancel_auto_off", button_id: id });
+    return;
   }
+  if (b.confirm && !confirm(`Run "${b.label}"?`)) return;
+  send({ action: "run_button", button_id: id, printer_id: printerId || null });
+}
+
+function renderSidebarButtons() {
+  const box = document.getElementById("sidebar-buttons");
+  if (!box) return;
+  if (!featureEnabled("webhook_buttons")) { box.innerHTML = ""; return; }
+  const unscoped = buttons.filter(b => b.placement == null);
+  box.innerHTML = unscoped.map(b =>
+    `<button class="sidenav-item" onclick="runButton('${escAttr(b.id)}')">
+       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+         <polygon points="13,2 3,14 12,14 11,22 21,10 12,10"/>
+       </svg>
+       <span>${escHtml(b.label)}</span>
+     </button>`).join("");
 }
 
 // ─── Status helpers ────────────────────────────────────────────────────────────
@@ -510,6 +655,10 @@ function getProgress(printer) {
   // understate it, as the first layers take longest (issue #56). CC1 ticks are seconds.
   if (pi.TotalTicks === 100)
     return Math.max(0, Math.min(100, Math.round(pi.CurrentTicks ?? 0)));
+  // CC1 sends its own percentage as Progress (its ticks are seconds): the one on
+  // its screen. 0 is skipped, as a finished CC1 print reads 0 again.
+  if (typeof pi.Progress === "number" && pi.Progress > 0)
+    return Math.max(0, Math.min(100, Math.round(pi.Progress)));
   if ((pi.TotalLayer ?? 0) > 0)
     return Math.min(100, Math.round((pi.CurrentLayer / pi.TotalLayer) * 100));
   if ((pi.TotalTicks ?? 0) > 0)

@@ -62,3 +62,102 @@ def test_meta_for_file_handles_a_file_smaller_than_the_head_window(tmp_path):
     path = tmp_path / "small.gcode"
     path.write_bytes(b"; printer_model = cc1\n")
     assert gcode.meta_for_file(path, "small.gcode")["printer_model"] == "cc1"
+
+
+# ── more figures and the preview picture ─────────────────────────────────────
+
+import base64
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 30
+JPG = b"\xff\xd8\xff" + b"\x02" * 30
+
+
+def _block(tag, w, h, data):
+    b64 = base64.b64encode(data).decode()
+    body = "\n".join(f"; {b64[i:i + 78]}" for i in range(0, len(b64), 78))
+    return f"; {tag} begin {w}x{h} {len(b64)}\n{body}\n; {tag} end\n".encode()
+
+
+def test_orca_header_and_config_figures():
+    head = b"; HEADER_BLOCK_START\n; total layer number: 200\n; max_z_height: 40.00\n; HEADER_BLOCK_END\n"
+    tail = b"; layer_height = 0.2\n; nozzle_diameter = 0.4,0.4\n"
+    meta = gcode.parse_gcode_meta(head, tail)
+    assert meta["layers"] == 200 and meta["max_z"] == 40.0
+    assert meta["layer_height"] == 0.2 and meta["nozzle_diameter"] == 0.4
+
+
+def test_cura_figures():
+    meta = gcode.parse_gcode_meta(b";FLAVOR:Marlin\n;TIME:3352\n;Filament used: 9.02m\n;LAYER_COUNT:200\n", b"")
+    assert meta["time_s"] == 3352 and meta["filament_used_m"] == 9.02 and meta["layers"] == 200
+
+
+def test_the_largest_png_or_jpeg_picture_is_taken():
+    head = (_block("thumbnail", 48, 48, PNG) + _block("thumbnail_JPG", 300, 300, JPG)
+            + _block("thumbnail_QOI", 600, 600, b"qoif....") + b"G28\n")
+    assert gcode.extract_thumbnail(head) == ("image/jpeg", JPG)
+    assert gcode.extract_thumbnail(_block("thumbnail", 144, 144, PNG)) == ("image/png", PNG)
+    assert gcode.extract_thumbnail(_block("png", 96, 96, PNG)) == ("image/png", PNG)   # older Elegoo
+
+
+def test_no_picture():
+    assert gcode.extract_thumbnail(b"; HEADER_BLOCK_START\nG28\n") is None
+    assert gcode.extract_thumbnail(_block("thumbnail", 10, 10, b"not a picture")) is None
+    assert gcode.extract_thumbnail(b"; thumbnail begin 10x10 8\n; !!!!\n; thumbnail end\n") is None
+
+
+def test_an_older_cached_parse_is_read_again(tmp_path):
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"; total layer number: 12\n")
+    key = f"a.gcode:{gcode.file_sha256(path)}"
+    gcode._save_cache({key: {"printer_model": "old"}})                    # no version: an older parser's
+    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": []}
+    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": []}
+    assert "_v" not in gcode.cached_meta("a.gcode")
+
+
+def test_grams_per_filament_and_the_total():
+    meta = gcode.parse_gcode_meta(b"", b"; filament used [g] = 40.10, 22.30, 0.00\n; total filament used [g] = 62.40\n")
+    assert meta["filament_used_g_tools"] == [40.1, 22.3, 0.0] and meta["filament_used_g"] == 62.4
+    only = gcode.parse_gcode_meta(b"", b"; filament used [g] = 12.3\n")       # PrusaSlicer without a total line
+    assert only["filament_used_g"] == 12.3 and only["filament_used_g_tools"] == [12.3]
+    assert "filament_used_g_tools" not in gcode.parse_gcode_meta(b"", b"; filament used [g] = n/a\n")
+
+
+PAUSES_SAMPLE = b""";LAYER:0
+;Z:0.2
+G1 X0 Y0
+;LAYER:1
+;Z:0.4
+;LAYER:2
+;Z:0.6
+;PAUSE_PRINT
+M600
+;LAYER:3
+;Z:0.8
+M0
+M400 U1
+; machine_pause_gcode = M600
+"""
+
+
+def test_scan_pauses_finds_slicer_pauses_with_their_layer(tmp_path):
+    path = tmp_path / "p.gcode"
+    path.write_bytes(PAUSES_SAMPLE)
+    pauses = gcode.scan_pauses(path)
+    assert [p["layer"] for p in pauses] == [2, 3, 3]
+    assert pauses[0]["z"] == "0.6" and pauses[0]["line"] == 9
+    # "; machine_pause_gcode = M600" is a config comment, not a pause
+
+
+def test_scan_pauses_ignores_a_file_without_pauses(tmp_path):
+    path = tmp_path / "q.gcode"
+    path.write_bytes(b";LAYER:0\n;Z:0.2\nG1 X1\n")
+    assert gcode.scan_pauses(path) == []
+
+
+def test_meta_for_file_carries_the_pauses(tmp_path):
+    path = tmp_path / "p.gcode"
+    path.write_bytes(PAUSES_SAMPLE)
+    meta = gcode.meta_for_file(path, "p.gcode")
+    assert [p["layer"] for p in meta["pauses"]] == [2, 3, 3]
+    assert gcode.cached_meta("p.gcode")["pauses"][0]["layer"] == 2

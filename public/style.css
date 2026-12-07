@@ -369,7 +369,23 @@ main {
   border-radius: 99px;
   height: 6px;
   overflow: hidden;
+  position: relative;
 }
+/* The slicer's pauses: a tick on the bar, and the next one's ETA below it. */
+.progress-pause {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: var(--yellow);
+  border-radius: 1px;
+}
+.progress-pause-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .progress-bar-fill {
   height: 100%;
   border-radius: 99px;
@@ -430,21 +446,19 @@ main {
   border-color: var(--accent);
   background: rgba(255,107,43,.08);
 }
-.canvas-tray-num {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--text-muted);
-  line-height: 1;
-}
-.canvas-tray-active .canvas-tray-num {
-  color: var(--accent);
-}
-.canvas-tray-dot {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid rgba(255,255,255,.15);
+.canvas-tray-gauge {
+  width: 72px;
+  max-width: 100%;
+  height: auto;
+  display: block;
   flex-shrink: 0;
+}
+.canvas-tray-gauge-num {
+  font-family: inherit;
+  user-select: none;
+}
+.canvas-tray-active .canvas-tray-gauge-num {
+  fill: var(--accent);
 }
 .canvas-tray-label {
   font-size: 10px;
@@ -456,31 +470,67 @@ main {
   color: var(--accent);
 }
 .canvas-tray-spool {
-  display: flex;
-  align-items: center;
-  gap: 3px;
+  display: block;
+  width: 100%;
   font-size: 9px;
+  line-height: 1.15;
   color: var(--text-muted);
-  max-width: 60px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   cursor: pointer;
+  text-align: center;
 }
 .canvas-tray-spool-dot {
+  display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  flex-shrink: 0;
+  margin-right: 4px;
+  vertical-align: middle;
+  position: relative;
+  top: -0.5px;
+}
+.canvas-tray-spool-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .canvas-tray-spool-empty {
   color: var(--text-dim-strong);
   font-style: italic;
 }
+.canvas-offline .canvas-tray-offline { opacity: .75; }
+.canvas-offline .canvas-tray-count { font-style: italic; }
+/* A slot with no Spoolman link: keep the slot frame, mute its reel and label. */
+.canvas-tray-unlinked .canvas-tray-gauge,
+.canvas-tray-unlinked .canvas-tray-label { opacity: .45; }
 .canvas-tray:hover {
   border-color: var(--accent);
   cursor: pointer;
 }
+/* A printer without a Canvas: its one spool as a slot, reel left, text right. */
+.canvas-tray-single {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 12px;
+  cursor: pointer;
+}
+.canvas-tray-single .canvas-tray-gauge { width: 56px; }
+.canvas-tray-single-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.canvas-tray-single .canvas-tray-spool,
+.canvas-tray-single .canvas-tray-spool-name,
+.canvas-tray-single .canvas-tray-label { text-align: left; }
+.canvas-tray-single .canvas-tray-spool { font-size: 12px; color: var(--text); }
+.canvas-tray-single .canvas-tray-spool-empty { color: var(--text-muted); }
+.canvas-tray-single .canvas-tray-label { font-size: 11px; }
+.canvas-tray-single.spool-empty { border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.06); }
+.canvas-tray-single.spool-low   { border-color: rgba(234,179,8,.5);  background: rgba(234,179,8,.06); }
 
 /* Temperatures */
 .card-temps {
@@ -523,6 +573,52 @@ main {
   flex-wrap: wrap;
 }
 .controls-spacer { flex: 1; }
+/* The dedicated power button: icon-only, sized like the other small controls. */
+.card-power-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+}
+.card-power-btn svg { width: 15px; height: 15px; }
+/* The switch state the webhook reported (or the optimistic assumption):
+   green when on, muted when off, unchanged when the target did not say. */
+.card-power-btn.power-on  { color: var(--green); border-color: var(--green); }
+.card-power-btn.power-off { color: var(--text-dim-strong); }
+/* A switch-off is pending: amber outline plus a small clock, so the card says
+   it before it happens. The pulse is decoration and is dropped for anyone who
+   asked for reduced motion. */
+.card-power-btn.auto-off-pending {
+  position: relative;
+  border-color: var(--amber, #d9a441);
+  color: var(--amber, #d9a441);
+  animation: auto-off-pulse 2.4s ease-in-out infinite;
+}
+.card-power-btn .auto-off-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  font-size: 9px;
+  line-height: 1;
+}
+@keyframes auto-off-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 164, 65, 0); }
+  50%      { box-shadow: 0 0 0 3px rgba(217, 164, 65, 0.25); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-power-btn.auto-off-pending { animation: none; }
+}
+
+/* Settings-defined webhook buttons: their own row under the print controls,
+   so they never wrap into (and push around) the control row itself. */
+.card-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 18px 12px;
+}
 .card-speed {
   width: 100%;
   display: flex;
@@ -808,15 +904,6 @@ main {
 .history-table .col-date { color: var(--text-muted); white-space: nowrap; }
 
 /* ─── Spool section in printer card ──────────────────────────────────────── */
-.card-spool {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
-  min-height: 48px;
-}
-
 .spool-dot {
   width: 12px;
   height: 12px;
@@ -853,11 +940,6 @@ main {
   transition: width .4s ease;
 }
 
-.spool-none { font-size: 13px; color: var(--text-muted); flex: 1; }
-.spool-assign-btn { margin-left: auto; flex-shrink: 0; }
-
-.card-spool.spool-empty { background: rgba(239,68,68,.06); }
-.card-spool.spool-low   { background: rgba(234,179,8,.06); }
 
 .spool-tag {
   display: inline-block;
@@ -1088,6 +1170,12 @@ main {
 .spool-pick-info { flex: 1; min-width: 0; }
 .spool-pick-name { font-size: 14px; font-weight: 500; }
 .spool-pick-meta { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.spool-pick-material .spool-pick-name { font-weight: 600; }
+.spool-mat-count { color: var(--text-muted); font-weight: 400; }
+.spool-mat-dots { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
+.spool-mat-dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(127,127,127,.5); }
+.spool-mat-next { font-size: 20px; color: var(--text-muted); padding: 0 4px; }
+.spool-pick-back .spool-pick-name { font-size: 13px; }
 
 .spool-check {
   color: var(--accent);
@@ -1616,6 +1704,18 @@ main {
 .notif-chip input:checked + span { border-color: var(--accent); color: var(--accent); background: rgba(255,107,43,.12); font-weight: 600; }
 .notif-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* Settings -> Webhook buttons: each button is an expandable notification-style
+   row; its body is a stacked form. */
+#settings-button-list { padding-top: 18px; }
+.webhook-editor { display: flex; flex-direction: column; gap: 12px; }
+.webhook-editor textarea {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); padding: 8px 10px; font-size: 14px; font-family: inherit;
+  width: 100%; box-sizing: border-box; outline: none; resize: vertical;
+}
+.webhook-editor textarea:focus { border-color: var(--accent); }
+.webhook-editor .modal-actions { margin-top: 2px; }
+
 /* ─── Statistics (T14) ───────────────────────────────────────────────────── */
 .stats-panel { width: min(640px, 100vw); }
 .stats-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
@@ -1698,7 +1798,8 @@ main {
 .print-thumb-empty { display: flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: 12px; }
 .print-row-main { flex: 1; min-width: 0; }
 .print-row-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; font-weight: 600; }
-.print-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.print-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: min(12em, 100%); }
+.print-row-title { flex-wrap: wrap; row-gap: 4px; }
 .print-row-meta { font-size: 11px; color: var(--text-muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ref-badge { flex: none; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent); }
 
@@ -1797,6 +1898,8 @@ main {
 .queue-form > summary { cursor: pointer; font-weight: 600; font-size: 14px; list-style: none; }
 .queue-form > summary::-webkit-details-marker { display: none; }
 .queue-dropzone { border: 1px dashed var(--border); border-radius: var(--radius); padding: 12px; margin: 10px 0; font-size: 13px; color: var(--text-muted); text-align: center; }
+.queue-dropzone.dragover { border-color: var(--accent); background: rgba(255,107,43,.08); color: var(--text); }
+#panel-queue.queue-file-over .queue-form { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .queue-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
 .queue-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
 .queue-form-grid input,
@@ -1812,8 +1915,65 @@ main {
 .queue-job-main { flex: 1 1 200px; min-width: 0; }
 .queue-job-name { font-weight: 600; font-size: 14px; word-break: break-word; }
 .queue-job-reqs { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+.queue-job-info { font-size: 12px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.queue-job-thumb { position: relative; width: 56px; height: 56px; flex: none; border-radius: 8px;
+  background: var(--surface); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.queue-job-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.queue-job-thumb-empty { border: 1px dashed var(--border); }
+.queue-job-colours { position: absolute; right: 3px; bottom: 3px; display: flex; gap: 2px; }
+.queue-job-colour { width: 9px; height: 9px; border-radius: 50%; border: 1px solid rgba(0,0,0,.35); }
+.queue-job-tools { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-top: 4px; }
+.queue-job-tool { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.queue-job-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--text-muted); flex: none; }
 .queue-job-added { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .queue-job-error { color: var(--red); font-size: 12px; margin-top: 2px; }
+.queue-job-ready { font-size: 12px; margin-top: 2px; font-weight: 700; color: var(--accent); }
+.queue-progress { display: flex; align-items: center; gap: 8px; margin-top: 6px; max-width: 420px; }
+/* the same bar as on the printer card */
+.queue-progress-bar { flex: 1; height: 6px; border-radius: 99px; background: rgba(255,107,43,.16); overflow: hidden; }
+.queue-progress-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), #ff9a5c); transition: width .5s ease; }
+.queue-progress-text { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); min-width: 3.5em; }
+.queue-job-eta { font-size: 12px; margin-top: 2px; color: var(--text-muted); }
+.queue-times { display: grid; gap: 4px; margin: 14px 0 4px; padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--surface); font-size: 13px; font-variant-numeric: tabular-nums; }
+.queue-times-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.queue-times-name { font-weight: 700; min-width: 4em; }
+.queue-times-end { margin-left: auto; color: var(--accent); font-weight: 600; }
+.queue-job-warn { color: var(--yellow, #eab308); font-size: 12px; font-weight: 600; margin-top: 4px; }
+.queue-job-note { font-size: 13px; margin-top: 6px; padding: 4px 8px; border-left: 3px solid var(--accent);
+  background: var(--surface); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; white-space: pre-wrap; word-break: break-word; }
+.queue-note-edit { margin-top: 6px; }
+.queue-note-input,
+.queue-form-grid textarea {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); font: inherit; font-size: 14px; padding: 8px 10px; width: 100%; outline: none; resize: vertical;
+}
+.queue-note-input:focus,
+.queue-form-grid textarea:focus { border-color: var(--accent); }
+.queue-note-buttons { display: flex; gap: 6px; margin-top: 6px; }
+.queue-form-wide { grid-column: 1 / -1; }
+.queue-project { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; font-weight: 600;
+  padding: 2px 10px 2px 8px; margin-bottom: 4px; border-radius: 999px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--proj, var(--text-muted)) 55%, transparent);
+  background: color-mix(in srgb, var(--proj, var(--text-muted)) 16%, transparent); color: var(--text); }
+.queue-project::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--proj, var(--text-muted)); }
+.queue-project-all::before { display: none; }
+.queue-project.is-on { outline: 2px solid var(--proj, var(--accent)); outline-offset: 1px; }
+.queue-project-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 4px; }
+.queue-project-filter .queue-project { margin-bottom: 0; font-size: 13px; padding: 4px 12px 4px 10px; }
+.queue-edit-row { display: grid; grid-template-columns: 2fr 1fr; gap: 6px; margin-bottom: 6px; }
+.queue-project-input,
+.queue-reference-input {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); font: inherit; font-size: 14px; padding: 8px 10px; width: 100%; outline: none; }
+.queue-project-input:focus,
+.queue-reference-input:focus { border-color: var(--accent); }
+.queue-job-name .ref-badge { margin-left: 4px; vertical-align: 1px; }
+.print-project { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+  padding: 1px 8px 1px 6px; border-radius: 999px; color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--proj, var(--text-muted)) 55%, transparent);
+  background: color-mix(in srgb, var(--proj, var(--text-muted)) 16%, transparent); }
+.print-project::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--proj, var(--text-muted)); }
 .queue-job-status { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--surface); color: var(--text-muted); flex: none; }
 .queue-status-assigned { background: rgba(255,107,43,.14); color: var(--accent); }
 .queue-status-printing { background: rgba(59,130,246,.14); color: var(--blue); }
@@ -1821,7 +1981,11 @@ main {
 .queue-status-error { background: rgba(239,68,68,.14); color: var(--red); }
 .queue-status-stopped,
 .queue-status-cancelled { color: var(--text-dim-strong); }
-.queue-job-actions { display: flex; gap: 6px; flex: none; }
+.queue-job-actions { display: flex; gap: 6px; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
+.queue-job-shot { padding: 0; border: 1px solid var(--border); cursor: zoom-in; }
+.queue-job-shot img { object-fit: cover; }
+.queue-verdict.is-ok { background: rgba(34,197,94,.18); color: var(--green); border: 1px solid var(--green); }
+.queue-verdict.is-failed { background: rgba(239,68,68,.16); color: var(--red); border: 1px solid var(--red); }
 
 .service-code { padding: 2px 0; }
 .service-code + .service-code { border-top: 1px solid var(--border); }
@@ -2286,6 +2450,9 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
    The board (New → Approved → In queue → Printing → Done, Declined) uses the
    page's full width; the requester's own list stays at the normal width. */
 .side-panel.page.requests-panel .side-panel-body > .req-board { max-width: none; }
+/* The queue uses the whole page: form, totals, filters, list and board alike. */
+#panel-queue.page .side-panel-header > *,
+#panel-queue.page .side-panel-body > * { max-width: none; }
 .req-board { display: grid; grid-template-columns: repeat(6, minmax(180px, 1fr)); gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
 .req-col { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; min-height: 120px; }
 .req-col h4 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
@@ -2308,6 +2475,8 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
 .req-job { margin-top: 6px; font-size: 12px; color: var(--text-dim-strong); word-break: break-word; }
 .req-reply { margin-top: 6px; font-size: 13px; font-style: italic; color: var(--text-dim-strong); white-space: pre-wrap; }
 .req-problem { margin-top: 6px; font-size: 12px; color: var(--red); }
+.req-dates { margin-top: 6px; font-size: 12px; color: var(--text-dim-strong); }
+.req-dates .req-late { color: var(--red); font-weight: 600; }
 .req-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
 .req-actions:empty { display: none; }
 .req-upload { cursor: pointer; }
@@ -2328,3 +2497,92 @@ body[data-page="settings"] #settings-menu > h3 { font-size: 22px; }
   .req-board { grid-template-columns: 1fr; overflow-x: visible; }
   .req-col { min-height: 0; }
 }
+
+/* ── Queue board (kanban) ───────────────────────────────────────────────── */
+.queue-view-switch { display: inline-flex; gap: 2px; padding: 3px; margin: 14px 0 6px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border); }
+.queue-view-btn { font: inherit; font-size: 13px; font-weight: 600; padding: 5px 14px; border-radius: 999px;
+  border: 0; background: none; color: var(--text-muted); cursor: pointer; }
+.queue-view-btn.is-on { background: var(--surface2); color: var(--text); }
+.queue-board { display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 10px; align-items: start;
+  margin-top: 8px; overflow-x: auto; padding-bottom: 6px; }
+.board-col { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 8px; min-height: 120px; transition: border-color .15s, background .15s; }
+.board-col-h { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 700;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); padding: 4px 6px 8px; }
+.board-count { font-variant-numeric: tabular-nums; background: var(--surface2); border-radius: 999px; padding: 1px 8px; }
+.board-hint { font-size: 12px; color: var(--text-muted); padding: 0 6px 8px; }
+.board-cards { display: grid; gap: 8px; }
+.board-col { min-width: 0; }
+.board-cards > .queue-job, .board-lane > .queue-job { background: var(--surface2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 8px; display: grid; grid-template-columns: 44px minmax(0, 1fr);
+  gap: 6px 10px; align-items: start; }
+.board-cards > .queue-job + .queue-job { border-top: 1px solid var(--border); }
+.queue-board .queue-job-thumb { width: 44px; height: 44px; }
+.queue-board .queue-job-name { font-size: 13px; }
+.queue-board .queue-job-added, .queue-board .queue-job-reqs { display: none; }
+.queue-board .queue-job-status { grid-column: 1 / -1; justify-self: start; }
+.queue-board .queue-job-actions { grid-column: 1 / -1; }
+.queue-board .queue-job-actions .btn { padding: 3px 8px; font-size: 12px; }
+.queue-board .queue-job-note { font-size: 12px; }
+.queue-board .queue-req .queue-job-main { grid-column: 1 / -1; }   /* a request has no picture: use the whole card */
+.queue-job[data-drag] { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.queue-job.is-dragging { opacity: .35; }
+.board-ghost { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; opacity: .92;
+  box-shadow: 0 12px 32px rgba(0,0,0,.45); transform-origin: 0 0; cursor: grabbing; }
+.board-lane { border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 8px; display: grid; gap: 8px; }
+.board-lane + .board-lane { margin-top: 8px; }
+.board-lane-h { display: flex; justify-content: space-between; font-weight: 700; font-size: 13px; }
+.board-lane-h span { font-weight: 600; font-size: 12px; color: var(--text-muted); }
+.board-lane.is-off { opacity: .55; }
+.board-empty { font-size: 12px; color: var(--text-muted); text-align: center; padding: 12px 6px; }
+.board-col.is-drop, .board-lane.is-drop { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+@media (max-width: 760px) {
+  .queue-board { grid-template-columns: 1fr; overflow: visible; }
+}
+
+/* Filament and printer filters above the queue */
+.queue-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 14px 0 4px; }
+.queue-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.queue-filters select { background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); font-size: 14px; padding: 7px 10px; min-width: 140px; outline: none; }
+.queue-filters select:focus { border-color: var(--accent); }
+
+/* Priority badge on a waiting job (Normal shows none) */
+.queue-prio { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; margin-right: 6px; border-radius: 999px;
+  vertical-align: 1px; border: 1px solid; }
+.queue-prio-up { color: var(--accent); border-color: var(--accent); }
+.queue-prio-up.is-urgent { color: #fff; background: var(--red); border-color: var(--red); }
+.queue-prio-down { color: var(--text-muted); border-color: var(--border); }
+.queue-prio-edit { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+.queue-job-due { font-size: 12px; margin-top: 2px; color: var(--text-muted); }
+.queue-job-due.is-late { color: var(--red); font-weight: 700; }
+.queue-prio-edit input { background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); font-size: 14px; padding: 6px 8px; }
+.queue-prio-edit select { background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: var(--text); font-size: 14px; padding: 6px 8px; }
+
+/* A coloured line down the left of a waiting job: its priority at a glance.
+   (class number = level + 1: 3 Urgent, 2 High, 1 Normal, 0 Low) */
+.queue-job[class*="queue-prio-line-"] { box-shadow: inset 4px 0 0 var(--prio-line); padding-left: 12px; }
+.service-card > .queue-job[class*="queue-prio-line-"] { margin-left: -4px; padding-left: 14px; border-radius: 4px; }
+.queue-prio-line-3 { --prio-line: var(--red); }
+.queue-prio-line-2 { --prio-line: var(--accent); }
+.queue-prio-line-1 { --prio-line: var(--blue); }
+.queue-prio-line-0 { --prio-line: var(--text-muted); }
+
+/* The inbox: jobs sent from a slicer, waiting to be sorted */
+.queue-new { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; margin-right: 6px; border-radius: 999px;
+  vertical-align: 1px; color: #fff; background: var(--blue); }
+.queue-inbox-h { color: var(--blue); }
+.service-card.queue-inbox { border: 1px dashed var(--blue); }
+.queue-board.has-inbox { grid-template-columns: repeat(5, minmax(190px, 1fr)); }
+.board-col[data-drop="inbox"] { border-style: dashed; border-color: var(--blue); }
+/* Print requests in the Inbox: a tag in place of "New", the request's details below its name */
+.queue-req-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; margin-right: 6px; border-radius: 999px;
+  vertical-align: 1px; color: #fff; background: var(--accent); }
+.queue-req-tag.is-approved { background: var(--green); }
+.queue-req .req-link, .queue-req .req-chips, .queue-req .req-note, .queue-req .req-reply { margin-top: 4px; }
+.queue-req .queue-job-reqs a { color: var(--accent); }
+.req-inbox-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+

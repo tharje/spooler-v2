@@ -18,6 +18,9 @@ naps end early on a wake but never consume it.
 
 import asyncio
 import json
+import logging
+import os
+import socket
 import time
 import urllib.parse
 
@@ -31,6 +34,8 @@ import features
 import state
 from notifiers import webhook_payload
 from snapshot import grab_jpeg
+
+log = logging.getLogger(__name__)
 
 NUMERIC_THROTTLE_S = 5.0    # numerics republish at most this often
 PUBLISH_TIMEOUT_S = 10.0    # every publish is bounded: a silently-dead socket (no
@@ -51,7 +56,12 @@ class NotificationPublishError(Exception):
     translates it into its own NotifierError, so send_test reports it the
     same way it reports every other channel's failure."""
 
-_client_id = "spooler-bridge"
+# One MQTT session per Spooler process: a shared client id makes two instances
+# (a development copy next to a deployed one, say) take over each other's
+# session — the broker allows exactly one session per id — and they kick each
+# other in a loop. The pid is what makes the id per-process; the hostname keeps
+# it readable when several hosts publish to one broker.
+_client_id = f"spooler-bridge-{socket.gethostname()}-{os.getpid()}"
 
 
 # ── discovery registry ───────────────────────────────────────────────────────
@@ -59,6 +69,13 @@ _client_id = "spooler-bridge"
 # topic through a value_template, mirroring what the browser UI reads.
 
 BRIDGE_AVAILABILITY = "spooler/bridge/availability"
+# The topic itself stays shared between instances by design for now: one
+# instance's will marks the bridge "offline" even while another instance is
+# alive, until that instance reconnects. Per-instance availability topics
+# would fix that, but they mean per-instance discovery nodes — a bigger
+# change. What the per-process client id above prevents is the session
+# takeover itself: the broker allows one session per client id, and two
+# instances sharing one id kick each other in a loop.
 
 TYPE_MODELS = {
     "cc1": "Centauri Carbon (CC1)",
@@ -84,6 +101,7 @@ SENSORS = [
     ("eta",              "sensor", "ETA",                None, "timestamp",   None,          True,  None,        None),
     ("filament_mm",      "sensor", "Filament used",      "mm", None,          "total_increasing", False, None,   "mdi:tape-measure"),
     ("filament_g",       "sensor", "Filament used",      "g",  "weight",      "total_increasing", False, None,    "mdi:weight"),
+    ("filament_planned_g", "sensor", "Filament planned", "g",  "weight",      "measurement",      True,  None,    "mdi:weight"),
     ("speed_factor",     "sensor", "Speed factor",       "%",  None,          "measurement", False, None,        "mdi:speedometer"),
     ("firmware_version", "sensor", "Firmware",           None, None,          None,          True,  "diagnostic", "mdi:chip"),
 ] + [
@@ -133,8 +151,25 @@ def _discovery_topic(component: str, pid: str, key: str) -> str:
 
 def _template(key: str, nullable: bool) -> str:
     if nullable:
-        return f"{{{{ value_json.{key} if value_json.{key} is not none else 'unknown' }}}}"
+        # HA's MQTT sensor maps the literal payload None to its own `unknown`
+        # state. A numeric sensor (device_class/state_class) rejects a value
+        # like 'unknown' and stays unavailable, logging one error per state
+        # message, so the template has to render None — Jinja prints Python
+        # None as the string HA is waiting for.
+        return f"{{{{ value_json.{key} if value_json.{key} is not none else none }}}}"
     return f"{{{{ value_json.{key} }}}}"
+
+
+def _json_attributes_template(attrs: dict[str, str]) -> str:
+    """Template for `json_attributes_template` selecting a few state keys.
+
+    HA deprecated the `json_attributes` list in 0.85 in favour of this pair,
+    and current discovery drops unknown keys (REMOVE_EXTRA), so the old list
+    silently exposes the whole state payload instead. The template has to
+    render a JSON object.
+    """
+    pairs = ", ".join(f"'{name}': value_json.{key}" for name, key in attrs.items())
+    return "{{ {" + pairs + "} | tojson }}"
 
 
 def _device(pid: str, d: dict) -> dict:
@@ -192,6 +227,11 @@ def _discovery_messages(pid: str, d: dict):
                                   state_class, nullable, category, icon)
         if key == "state":
             payload["options"] = list(STATE_OPTIONS)
+        if key == "filament_planned_g":
+            # "the file on the bed" as the why-unknown context
+            payload["json_attributes_topic"] = _state_topic(pid)
+            payload["json_attributes_template"] = _json_attributes_template(
+                {"filename": "filename"})
         yield _discovery_topic(component, pid, key), json.dumps(payload)
     for key, name, extra in BINARY_SENSORS:
         payload = _entity_payload(pid, d, "binary_sensor", key, name, binary=True, **extra)
@@ -199,6 +239,10 @@ def _discovery_messages(pid: str, d: dict):
     canvas = d.get("canvas")
     if isinstance(canvas, dict) and canvas.get("trays"):
         yield from _canvas_entities(pid, d, canvas)
+    if d.get("tray_slots") and (
+            (isinstance(canvas, dict) and canvas.get("trays"))
+            or d.get("tray_spools")):
+        yield from _spool_tray_entities(pid, d)
     if d.get("camera_url"):
         yield _discovery_topic("camera", pid, "camera"), json.dumps({
             "name": "Camera",
@@ -228,6 +272,9 @@ def _superset_discovery_topics(pid: str):
     for tid in range(8):
         for suffix in ("status", "material", "brand", "color"):
             yield _discovery_topic("sensor", pid, f"canvas_tray{tid}_{suffix}")
+    for tid in range(8):
+        for suffix in ("name", "remaining_g", "remaining_pct"):
+            yield _discovery_topic("sensor", pid, f"spool_tray{tid}_{suffix}")
 
 
 def _notification_sensor_config() -> dict:
@@ -242,8 +289,10 @@ def _notification_sensor_config() -> dict:
         "unique_id": "spooler-notification",
         "state_topic": NOTIFY_TOPIC,
         "value_template": "{{ value_json.event }}",
+        # The payload is the last notification; every key in it is meant to be
+        # an attribute. (The old json_attributes list is gone from HA's schema
+        # and silently ignored, so the whole payload is attached either way.)
         "json_attributes_topic": NOTIFY_TOPIC,
-        "json_attributes": ["printer", "title", "body", "priority", "has_image", "timestamp", "id"],
         "device_class": "enum",
         "options": sorted(set(notify.MESSAGES) | {"test"}),
         "availability_topic": BRIDGE_AVAILABILITY,
@@ -271,6 +320,37 @@ def _canvas_entities(pid: str, d: dict, canvas: dict):
             payload = _entity_payload(pid, d, "sensor", key,
                                       f"Tray {tid + 1} {suffix}", icon=icons[suffix])
             yield _discovery_topic("sensor", pid, key), json.dumps(payload)
+
+
+# Spool-tray entities are a stable set for printers with a tray unit — announced
+# when the printer has canvas trays or tray links, then never removed while the
+# integration is on, so user automations keep their entities across
+# unlink/relink. The slot count is canonical state (`tray_slots`), never a brand
+# check here. (Superset clear still sweeps 0-7.)
+
+def _spool_tray_entities(pid: str, d: dict):
+    """The stable spool inventory entities: for every Canvas slot, the linked
+    Spoolman spool's name (with the rest as attributes), remaining grams and
+    remaining percent. The name sensor is nullable so an unlinked slot reads
+    "unknown" while its keys stay published (the link can come back)."""
+    for tid in range(d.get("tray_slots") or 0):
+        name_key = f"spool_tray{tid}_name"
+        attrs = {s: f"spool_tray{tid}_{s}" for s in
+                 ("vendor", "material", "color", "spool_id", "archived",
+                  "total_g", "link_status", "stale")}
+        yield _discovery_topic("sensor", pid, name_key), json.dumps(_entity_payload(
+            pid, d, "sensor", name_key, f"Tray {tid + 1} spool", icon="mdi:tag",
+            nullable=True, json_attributes_topic=_state_topic(pid),
+            json_attributes_template=_json_attributes_template(attrs)))
+        weight_key = f"spool_tray{tid}_remaining_g"
+        yield _discovery_topic("sensor", pid, weight_key), json.dumps(_entity_payload(
+            pid, d, "sensor", weight_key, f"Tray {tid + 1} spool remaining",
+            unit="g", device_class="weight", state_class="measurement",
+            nullable=True, icon="mdi:weight"))
+        pct_key = f"spool_tray{tid}_remaining_pct"
+        yield _discovery_topic("sensor", pid, pct_key), json.dumps(_entity_payload(
+            pid, d, "sensor", pct_key, f"Tray {tid + 1} spool level",
+            unit="%", state_class="measurement", nullable=True, icon="mdi:gauge"))
 
 
 # ── state projection ─────────────────────────────────────────────────────────
@@ -319,6 +399,8 @@ def bridge_state(printer: dict) -> dict:
         "eta":              _eta_iso(printer.get("time_remaining")),
         "filament_mm":      printer.get("filament_mm"),
         "filament_g":       printer.get("filament_g"),
+        "filename":         printer.get("filename") or "",
+        "filament_planned_g": printer.get("filament_planned_g"),
         "speed_factor":     printer.get("speed_factor"),
         "firmware_version": printer.get("firmware_version"),
     }
@@ -341,6 +423,27 @@ def bridge_state(printer: dict) -> dict:
             out[f"canvas_tray{tid}_material"] = t.get("material")
             out[f"canvas_tray{tid}_brand"]    = t.get("brand")
             out[f"canvas_tray{tid}_color"]    = t.get("color")
+    # Tray→Spoolman inventory: a stable key set per Canvas slot (the entities
+    # are never removed), null until a tray is linked. Only the canonical
+    # tray_spools data is read — the bridge owns no Spoolman logic.
+    if printer.get("tray_slots"):
+        linked = {}
+        for e in printer.get("tray_spools") or []:
+            if isinstance(e, dict) and isinstance(e.get("tray_id"), int):
+                linked[e["tray_id"]] = e
+        for tid in range(printer.get("tray_slots") or 0):
+            e = linked.get(tid) or {}
+            out[f"spool_tray{tid}_name"]          = e.get("name")
+            out[f"spool_tray{tid}_vendor"]        = e.get("vendor")
+            out[f"spool_tray{tid}_material"]      = e.get("material")
+            out[f"spool_tray{tid}_color"]         = e.get("color_hex")
+            out[f"spool_tray{tid}_spool_id"]      = e.get("spool_id")
+            out[f"spool_tray{tid}_remaining_g"]   = e.get("remaining_g")
+            out[f"spool_tray{tid}_remaining_pct"] = e.get("remaining_pct")
+            out[f"spool_tray{tid}_total_g"]       = e.get("total_g")
+            out[f"spool_tray{tid}_archived"]      = e.get("archived")
+            out[f"spool_tray{tid}_link_status"]   = e.get("link_status") or "unlinked"
+            out[f"spool_tray{tid}_stale"]         = bool(e.get("stale", False))
     return out
 
 
@@ -409,14 +512,14 @@ async def _camera_tick(client, wanted) -> None:
         gate = (bool(d.get("connected")), bool(d.get("camera_url")))
         if _camera_gate_logged.get(pid) != gate:
             _camera_gate_logged[pid] = gate
-            print(f"[Bridge camera] {pid}: feeder gate connected={gate[0]} "
+            log.info(f"[Bridge camera] {pid}: feeder gate connected={gate[0]} "
                   f"camera_url={gate[1]} state={d.get('state')}")
         if not gate[0] or not gate[1]:
             # The stream is over: the retained frame must not outlive it.
             if pid in _camera_frame_out:
                 await client.publish(_camera_topic(pid), b"", retain=True, timeout=PUBLISH_TIMEOUT_S)
                 _camera_frame_out.discard(pid)
-                print(f"[Bridge camera] {pid}: frame cleared (stream over)")
+                log.info(f"[Bridge camera] {pid}: frame cleared (stream over)")
             _camera_last_sent.pop(pid, None)
             _event_frame_last.pop(pid, None)
             _event_frame_pending.discard(pid)
@@ -445,7 +548,7 @@ async def _camera_tick(client, wanted) -> None:
             await client.publish(_camera_topic(pid), jpeg, retain=True, timeout=PUBLISH_TIMEOUT_S)
             _camera_frame_out.add(pid)
         else:
-            print(f"[Bridge camera] {pid}: grab returned nothing")
+            log.info(f"[Bridge camera] {pid}: grab returned nothing")
 
 
 def _printer_dict(pr):
@@ -545,7 +648,7 @@ async def sync_lifecycle() -> None:
     deadline = time.monotonic() + ACK_TIMEOUT_S
     while _ledger_outstanding():
         if time.monotonic() > deadline:
-            print("[Bridge] lifecycle: off-clear still in progress "
+            log.warning("[Bridge] lifecycle: off-clear still in progress "
                   "(broker slow or down?) — the owner keeps retrying in the background")
             return
         await asyncio.sleep(0.02)
@@ -555,7 +658,9 @@ async def _owner():
     """Single serialized actor: the only task that touches the connection or
     the lifecycle state. Runs until cancelled; its own errors are contained."""
     while True:
-        _wake.clear()
+        wake = _wake
+        assert wake is not None      # _ensure_owner sets it before spawning the owner
+        wake.clear()
         # A poke counted before this clear has set the event (or queues its
         # set after it — a spurious wake at worst): the fresh desired-state
         # reads below act on it either way. Lost wakes are impossible.
@@ -564,14 +669,14 @@ async def _owner():
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            print(f"[Bridge] lifecycle error ({type(e).__name__}: {e}) — retrying")
+            log.warning(f"[Bridge] lifecycle error ({type(e).__name__}: {e}) — retrying")
         if _desired_params() is None and (_ledger_outstanding() or _off_clear_failed):
             # parked with retained payloads outstanding (the clear failed —
             # broker down?): keep finishing "off" instead of leaving stale
             # entities forever. A poke ends the nap early.
             await _sleep_or_wake(_CLEAR_RETRY_S)
         else:
-            await _wake.wait()
+            await wake.wait()
 
 
 async def _sleep_or_wake(timeout: float) -> None:
@@ -623,7 +728,7 @@ async def _hold(wanted) -> None:
                 _ledger_broker = wanted
                 delay = 1.0
                 n = sum(1 for p in state.printers.values())
-                print(f"[Bridge] Connected to {hostname}:{port} — {n} printer(s) bridged")
+                log.info(f"[Bridge] Connected to {hostname}:{port} — {n} printer(s) bridged")
                 if _desired_params() != wanted:
                     break
                 await _announce(client)
@@ -633,7 +738,7 @@ async def _hold(wanted) -> None:
         except (aiomqtt.MqttError, TimeoutError) as e:
             if _desired_params() != wanted:
                 break
-            print(f"[Bridge] Broker connection failed ({type(e).__name__}: {e}) — retrying in {delay:.0f} s")
+            log.warning(f"[Bridge] Broker connection failed ({type(e).__name__}: {e}) — retrying in {delay:.0f} s")
             await _sleep_or_wake(delay)
             delay = min(delay * 2, 30)
         finally:
@@ -732,8 +837,25 @@ async def _sync_discovery(pid: str, d: dict) -> bool:
     msgs = [(t, p) for t, p in _discovery_messages(pid, d) if t not in known]
     if not msgs:
         return False
+    log.debug("[Bridge] %s: %d discovery topic(s) newly due", pid, len(msgs))
     await _publish_discovery(pid, msgs)
     return True
+
+
+async def on_tray_map_changed(payload: dict) -> None:
+    """A tray link changed: republish this printer's state and announce any
+    spool entities that just became due. Works while the printer is offline —
+    exactly when the link table tends to be edited."""
+    pid = payload.get("printer_id")
+    pr = state.printers.get(pid)
+    if not pid or pr is None or _client is None:
+        return
+    d = _printer_dict(pr)
+    try:
+        await _sync_discovery(pid, d)
+        await _publish_state(pid, bridge_state(d))
+    except (aiomqtt.MqttError, TimeoutError) as e:
+        log.warning(f"[Bridge] Tray-link update failed ({type(e).__name__}: {e}) — dropping it")
 
 
 async def on_status(payload: dict) -> None:
@@ -751,7 +873,7 @@ async def on_status(payload: dict) -> None:
         try:
             await _publish_state(pid, fresh)
         except (aiomqtt.MqttError, TimeoutError) as e:
-            print(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
+            log.warning(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
         return
     changed = {k for k in fresh if fresh[k] != sent.json.get(k)}
     immediate = any(k in _IMMEDIATE for k in changed)
@@ -773,7 +895,7 @@ async def on_status(payload: dict) -> None:
     except (aiomqtt.MqttError, TimeoutError) as e:
         # a dead socket times out here instead of hanging forever; the owner's
         # own publish timeout cycles the connection, the next event retries
-        print(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
+        log.warning(f"[Bridge] Publish failed ({type(e).__name__}: {e}) — dropping this update")
 
 
 _frame_tasks: set = set()   # strong refs: a GC'd task is a silently dropped frame
@@ -806,18 +928,20 @@ async def _push_frame_now(pid: str, d: dict) -> None:
             await _client.publish(_camera_topic(pid), jpeg, retain=True,
                                   timeout=PUBLISH_TIMEOUT_S)
             _camera_frame_out.add(pid)
-            print(f"[Bridge camera] {pid}: published {len(jpeg)} B (state event)")
+            log.debug(f"[Bridge camera] {pid}: published {len(jpeg)} B (state event)")
         except (aiomqtt.MqttError, TimeoutError) as e:
             # runs as a bus task: a dead socket must not kill it — the owner's
             # own publish timeout cycles the connection, the next event retries
-            print(f"[Bridge camera] {pid}: state-event frame failed ({type(e).__name__}: {e})")
+            log.warning(f"[Bridge camera] {pid}: state-event frame failed ({type(e).__name__}: {e})")
     _camera_last_sent[pid] = time.monotonic()   # the cadence restarts from this frame
 
 
 async def _publish_state(pid: str, fresh: dict) -> None:
     assert _client is not None      # callers checked or hold a live connection
-    await _client.publish(_state_topic(pid), json.dumps(fresh), retain=True,
+    body = json.dumps(fresh)
+    await _client.publish(_state_topic(pid), body, retain=True,
                           timeout=PUBLISH_TIMEOUT_S)
+    log.debug("[Bridge] %s: state published (%d keys, %d B)", pid, len(fresh), len(body))
     sent = _published.setdefault(pid, _Sent())
     sent.json = fresh
     sent.ts = time.monotonic()
@@ -866,7 +990,7 @@ async def _clear_records():
     _off_clear_failed = False
     broker = _ledger_broker or _broker_params()
     if not broker or not broker[1]:
-        print("[Bridge] No broker known to clear discovery on — keeping the records")
+        log.warning("[Bridge] No broker known to clear discovery on — keeping the records")
         return
     try:
         scheme, hostname, port, user, password = broker[:5]   # _ledger_broker carries the flags too
@@ -894,7 +1018,7 @@ async def _clear_records():
                 await client.publish(_state_topic(pid), b"", qos=1, retain=True, timeout=PUBLISH_TIMEOUT_S)
                 await client.publish(_camera_topic(pid), b"", qos=1, retain=True, timeout=PUBLISH_TIMEOUT_S)
     except aiomqtt.MqttError as e:
-        print(f"[Bridge] Broker unreachable, retained discovery not cleared yet "
+        log.warning(f"[Bridge] Broker unreachable, retained discovery not cleared yet "
               f"({type(e).__name__}: {e}) — retrying")
         _off_clear_failed = True
         return

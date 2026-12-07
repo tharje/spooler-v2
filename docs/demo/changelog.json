@@ -1,0 +1,331 @@
+[
+  {
+    "version": "2.4.1",
+    "date": "2026-12-07",
+    "changes": [
+      "Print queue: a note, a project with its own colour and filter, a reference number carried into the print history, a priority and a due date on each job. Each job shows the slicer's preview picture and what the file says, and each printer its total with a finish time. The queue warns when the spool in the printer can't take a job, and asks again when you press Start. The printing job has a progress bar, and a finished one has OK / Failed, Print again and the picture from the end of the print. A g-code file dropped on the page goes into the queue (#93, #97–#102, #105, #108–#110, #129)",
+      "Queue board: a kanban view next to the list, with drag and drop. Drag a job onto a printer to start it there (#103, #104, #130)",
+      "Upload from a slicer (optional, off by default): add Spooler as an OctoPrint host in OrcaSlicer, Elegoo Slicer, PrusaSlicer, Bambu Studio or Cura. Upload puts the file in the queue's Inbox, Upload and print puts it straight in the queue (#110)",
+      "Print requests are handled in the queue's Inbox, and whoever asked can follow their requests by link, also without logging in (#119)",
+      "Telegram commands (optional, off by default): ask the bot for /status or a /picture of a printer. Read-only, and it only answers the configured chat (#92)",
+      "Buttons: admins can make buttons on a printer card or in the menu that send an HTTP request, for example to a Home Assistant webhook. A power button can switch a Home Assistant or Shelly plug directly: press Detect, pick the switch from a list and test it. The button shows the state the switch reports, and can switch the plug off after a print once the nozzle has cooled (#91, #133, #136, #137, thanks foobarth)",
+      "Filament: every linked spool is drawn as a reel showing what is left, on printers with and without a Canvas. The card shows the filament used against the slicer's planned total, and the slicer's pauses on the progress bar with their ETA. Tray amounts update as soon as a deduction lands, every linked spool keeps the printer as its Spoolman location, and Home Assistant gets a sensor per tray (#112, #113, #115, #116, #118, #124–#126, thanks foobarth)",
+      "Spool picker: pick the material first, then the spool (#94)",
+      "Backup: covers everything Spooler keeps (users, features, integrations, the queue), with the queue's files as an option (#111)",
+      "Fixes: the end of a CC2 print is booked on the spool that fed it (#123). A CC1 shows its own percentage (#107), and a moment of \"no print\" while it levels neither ends the print (#106) nor warns of a hot idle nozzle (#95). An offline Canvas printer still shows its linked slots (#96). Every print start and every pause is announced (#89, #128). Two Spooler instances no longer knock each other off the MQTT broker (#88). Thanks foobarth for #88, #89, #123 and #128",
+      "Logging: timestamps and levels, set with SPOOLER_LOG_LEVEL. Request URLs from other libraries, which can hold secrets, stay out of DEBUG, and a large jump in a printer's time-left estimate is logged (#121, #122, #127, thanks foobarth)",
+      "Web demo: try the real interface with made-up data at https://tharje.github.io/spooler-v2/demo/. The README has a new top and screenshots (#131, #132)",
+      "For developers: mypy checks the whole server tree, including the bodies of untyped functions (#117, #134), and the MQTT notification sensor drops a retired Home Assistant key (#120). Thanks foobarth"
+    ]
+  },
+  {
+    "version": "2.4.0",
+    "date": "2026-11-30",
+    "changes": [
+      "Print requests (optional, off by default): family members ask for a print — title, link, colour, material, quantity, model files or pictures — and follow it from New to Done. Whoever runs the printers handles the requests on a board and sends them straight to the print queue. New Family role (#83)",
+      "MQTT integration (optional, off by default): Spooler publishes each printer's status, temperatures, progress, filament and camera snapshots, and its notifications, to your own MQTT broker, with optional Home Assistant discovery. Plain mqtt:// and TLS mqtts://. The camera rests between prints and refreshes at a cadence you set while printing (#79, #84, thanks foobarth)",
+      "Notifications: the cooled-down notices fire once, at the temperature you set, and the nozzle has its own setting next to the bed's. After a print ends, the hot-idle reminder stays quiet for 15 minutes (#79, thanks foobarth)",
+      "Filament: a printer that reports no extrusion (the Centauri Carbon on newer firmware) is booked with the slicer's estimate from the file, scaled to the layers printed if the print stopped early. The history marks it as an estimate (#85)",
+      "Centauri Carbon: big g-code files are sent to the printer in 1 MB pieces. An 8.5 MB file used to fail with \"Connection reset\" (#82)",
+      "Login: an installed app (PWA) stays signed in after it has been closed (#80, thanks zazab)",
+      "Spoolman: an optional address for the Open Spoolman button, for setups where Spoolman is only reachable inside a cluster (#77, thanks foobarth)",
+      "For developers: printers publish events on an internal bus that notifications, webhooks, the queue and the MQTT integration subscribe to, checked by mypy in CI; webhook payloads keep schema v1 (#78). A test pins every settings field type to a working control (#86), the CC2 docs have the captures for filament slot assignment (#76), and a fork's Docker workflow publishes to its own image namespace. All thanks to foobarth"
+    ]
+  },
+  {
+    "version": "2.3.9",
+    "date": "2026-11-26",
+    "changes": [
+      "Centauri Carbon 2: a print is no longer charged the previous print's filament. The CC2 starts each print with a pre-heat, and Spooler began counting during it while still holding the last print's figure, so that figure was added on top (#62). A pre-heat that is cancelled now books 0 g (#73, thanks foobarth)",
+      "Centauri Carbon: a print stopped while it is still preparing (leveling or heating) now ends properly: the queue job no longer stays on Printing, and the light Spooler turned on goes off again (#73)",
+      "Centauri Carbon 2: a finished print always shows as complete, even if a pause or stop code from the printer is still around (#66, thanks foobarth)",
+      "Print queue: the start button is in English, \"Plate clear – start\" (#67)",
+      "Security: Spoolman pages and data reached through Spooler need a login (#69). Backups need the \"Create and restore backups\" permission (#72). Changing a password, or deleting a user, signs that user out everywhere else (#72)",
+      "Printer status: every printer type now also reports its nozzle, bed and chamber temperatures, progress, layers and speed under the same names, for anything that reads Spooler's status (#70, thanks foobarth)",
+      "For developers: ruff checks the code in CI (#65), and CC2_INTEGRATION.md lists every CC2 status field, checked against a live printer (#71), both thanks to foobarth"
+    ]
+  },
+  {
+    "version": "2.3.8",
+    "date": "2026-11-23",
+    "changes": [
+      "Centauri Carbon 2: filament is no longer deducted nearly twice in Spoolman. The CC2 sends no filament figure, so Spooler estimates it from the print time; when the printer raised its time-left estimate mid-print, the estimate fell and was taken for a counter reset. The estimate now never goes down during a print, and only a fall to near zero counts as a reset (#61, #62)",
+      "Python setup without Docker (setup.sh): installs everything in requirements.txt, so CC2 support and browser push work there too. It used to install only websockets and bcrypt (#59, thanks foobarth)",
+      "Tests: the frontend checks now run in GitHub's CI as well (#60, thanks foobarth)"
+    ]
+  },
+  {
+    "version": "2.3.7",
+    "date": "2026-11-19",
+    "changes": [
+      "Print queue: adding a file to the queue works. The upload always answered 404 before.",
+      "Print queue: \"Plate tømt – start\" opens the same start dialog as the file browser: the filament slot for each tool on a CC2 Canvas (pre-picked by colour and material), bed leveling, time-lapse and the build plate.",
+      "Print queue: each job shows who added it and when. The next job is at the top, and jobs can be moved up and down, also the one ready on a printer.",
+      "Print queue: a started job shows Printing until the print is over, then Done, Error or Stopped. It used to say Done as soon as it was sent.",
+      "The card's percentage is the printer's own when it sends one (Centauri Carbon 2, Klipper, PrusaLink), the same as on its screen and in the slicer. It was worked out from layers, which runs well behind early in a print (#56)",
+      "Centauri Carbon 1: starting a print right after uploading it waits for the printer's answer, and tries again while the printer hasn't found the new file yet.",
+      "Centauri Carbon 2: firmware 02.01.01.13 is on the tested list.",
+      "README and web page: the print queue and its start dialog are described."
+    ]
+  },
+  {
+    "version": "2.3.6",
+    "date": "2026-11-16",
+    "changes": [
+      "Spool picker: each spool shows its number (#id) and, when it isn't on a printer, where it is stored, so spools of the same colour are easy to tell apart. A spool whose location is the printer's name is now marked as the printer's spool (#50)",
+      "Centauri Carbon 1: firmware V1.4.49 (OpenCentauri) is on the tested list"
+    ]
+  },
+  {
+    "version": "2.3.5",
+    "date": "2026-11-13",
+    "changes": [
+      "Users and roles: Spooler can now have several logins, each with a role (Admin, Operator, Viewer or one you make) that decides what they may do and which printers they see; someone who can't see a printer can't print to it or control it either. The old single login becomes an admin, so nobody is logged out. Adding, renaming and removing printers is its own permission. Settings → Users and roles.",
+      "Notifications per user: everyone picks their own events, browser push only goes to their own devices and only about printers they can see, and users who are allowed can add their own ntfy, Telegram, Discord or webhook under My channels.",
+      "New: Advanced control (off by default, Settings → Features) for the Centauri Carbon 2: nozzle and bed temperature with presets, fans, moving and homing the axes, auto leveling, PID calibration of the nozzle and the resonance test (input shaper). Only for users with the Advanced control permission; every command is logged with who sent it. Tested on a real CC2.",
+      "Advanced control for the Centauri Carbon 1: temperatures, fans, moving and homing, with the same commands as the printer's own web page. Temperatures are tested on a real CC1; fans and moving are not yet, so the panel says so. The CC1 has no network command for leveling, PID or the resonance test.",
+      "Idle guard: heating left on while a printer isn't printing is switched off after 30 minutes (adjustable in the Advanced control panel, 0 = off). Printing, preheating, leveling and calibration don't count.",
+      "New menu: Stats, Spools, Service, Queue and Settings open as pages next to the side menu instead of panels sliding over the printers, with a Printers item to get back. The back button works and a reload stays on the same page. On a computer, Stats uses the whole width and fits without scrolling.",
+      "New Me page (tap your name at the bottom of the menu): your role and permissions, your prints with records and milestones, your push devices (with Remove), your queue jobs and commands, and your account. Prints started from Spooler now record who started them, so these statistics count from this version on.",
+      "Centauri Carbon 2: bed leveling chosen when starting a sliced file now actually runs (the printer ignored it before).",
+      "Centauri Carbon 2: error 704 (leveling failed) explains the likely cause and what to try, and all 75 error codes the printer's screen knows are listed (was 36).",
+      "Centauri Carbon 2: the card no longer stays on Leveling or Homing after the printer has gone back to idle.",
+      "Every printer action over the live connection now checks the user's permission."
+    ]
+  },
+  {
+    "version": "2.3.4",
+    "date": "2026-10-27",
+    "changes": [
+      "Spools: reels of the same brand, material and colour are now stacked as one row (total grams, number of reels, which printers they sit in); tap a stack to see each reel. Search, a material filter and a Low/empty filter appear when you have more than one spool, and stacks that are empty or low come first.",
+      "Centauri Carbon 2: filament used right after a print starts was sometimes dropped (\"No spool is linked to the slot that was feeding\") because the printer reports no active Canvas slot for a moment. It now goes to the first spool that takes over.",
+      "Centauri Carbon 2: a print that was stopped early could be booked as the estimate for the whole file (131.6 g for a print stopped after two minutes). A stopped print now only counts what was seen while it ran. Worked out from the code and logs, not yet reproduced on a printer.",
+      "Docker: the quick start in the README now works. docker-compose.yml used to build from local source, so downloading just that file failed with \"Dockerfile not found\"; it now uses the published image (#38). docker-compose.dev.yml still builds from source.",
+      "New screenshots and a short demo GIF in the README."
+    ]
+  },
+  {
+    "version": "2.3.3",
+    "date": "2026-10-27",
+    "changes": [
+      "Centauri Carbon 2: the print dialog now lets you choose which Canvas slot each colour in the file uses, with coloured slot buttons pre-filled with the closest match (same material first), a warning if the material does not fit, and an Auto option. The choice is sent to the printer like a slicer does. Offered for every file on the printer; \"upload and start\" and the print queue still start without it. Not yet verified with a real multi-colour print.",
+      "Centauri Carbon 2: the model picture now shows in the print dialog (the thumbnail request sent the file name under the wrong field).",
+      "Centauri Carbon 2: deleting a file from the printer's file list works again. It was ignored and answered with error 1003. Worked out and confirmed on firmware 02.01.01.07 only, so it may not work on other firmware versions; if the printer refuses, Spooler now shows a message with the error code."
+    ]
+  },
+  {
+    "version": "2.3.2",
+    "date": "2026-10-22",
+    "changes": [
+      "Print history now records the layer count reached, for every printer type, not just Centauri Carbon (#26)",
+      "Klipper/Moonraker: layer count is now read from the printer, once the slicer's start g-code sets it (#26)",
+      "Stats: a \"Layers printed\" total, overall and per printer (#26)",
+      "index.html is no longer cached, so an update always shows up without a hard refresh or clearing the app's cache",
+      "Integrations: a settings group no longer closes itself right after pressing \"Test connection\" (#27)",
+      "The end-of-print picture now waits a few seconds after the print is reported done, so it doesn't show the toolhead still parking over the model",
+      "The end-of-print picture turns the light on first if it was off, then back off afterwards, so the picture isn't dark even without automatic light switching on",
+      "Picture collection: a picture of the plate is saved the moment each print starts, before anything is on it, to build towards a future build-plate-readiness check",
+      "New: a print queue (off by default) — queue up g-code files with requirements (printer type/material/quantity/priority), or pick a file already on a printer with a new \"Queue next\" button in its file browser; a free, matching printer is offered the job, but nothing is ever uploaded or started until you confirm the plate is clear, from the new Queue panel"
+    ]
+  },
+  {
+    "version": "2.3.1",
+    "date": "2026-10-21",
+    "changes": [
+      "Picture collection (off until you choose a folder): saves a camera picture at an adjustable interval during prints, with a note on how each print ended and Looks OK / Failing now buttons that save a labelled picture",
+      "New version notice (off by default): a daily check against GitHub shows a small notice in the footer when a newer release exists, with a Skip button; nothing about you or your printers is sent",
+      "Notifications: Telegram can now send to one topic in a group (optional topic number)",
+      "Settings: notification events and the Features switches are grouped into drop-down menus that keep their open state; the Notification channels menu and the other Settings pages share one look",
+      "Settings: Integrations is now called Services and data"
+    ]
+  },
+  {
+    "version": "2.3.0",
+    "date": "2026-10-19",
+    "changes": [
+      "Upload files to the printer from the UI (CC1, CC2, Klipper/Moonraker, Prusa/PrusaLink) — CC2 uses the same chunked upload as ElegooSlicer",
+      "Report bug button in the footer — pick the printer, describe the issue, and open a prefilled GitHub issue with redacted diagnostics (IPs, serials, names and access codes removed)",
+      "CC2: poll the full status instead of machine status only",
+      "Secrets at rest are now protected with locked-down file permissions",
+      "Notifications: send to ntfy, Telegram, Discord or any webhook as well as browser push (set up and switched on or off under Settings → Notifications, each with a Send test button)",
+      "New notification events: print started, paused, error (with the cause and code), filament runout, and printer offline / back online; completion, start, pause, error and runout notices can include a camera picture",
+      "CC2: error codes now shown with a readable cause (about 33 codes from Elegoo's own firmware source: heaters, fans, sensors, Canvas filament feed, cutter and more), including a suggested fix where Elegoo names one; faults are read from the printer's exception list, and command replies like \"printer busy\" are no longer mistaken for faults",
+      "CC2: the status badge now says what the printer is doing while it prepares (Heating nozzle/bed, Homing, Leveling, Loading/Unloading filament, Self-check) instead of just \"Preparing\"",
+      "CC1: self-check, leveling, resonance test, PID calibration, filament unloading and file checks outside a print are now shown (with the same activity labels as CC2) instead of looking idle, and the newer status codes Elegoo uses are recognised",
+      "CC1: if the printer rejects Start/Pause/Stop/Resume (busy, file not found, file check failed, wrong model), Spooler now tells you why instead of staying silent; a CC1 print that stops with an error points you to the printer's screen",
+      "CC1: a clear message when the printer refuses the connection because all 5 of its connection slots are in use",
+      "A camera picture is saved with each finished, cancelled or failed print and shown as a thumbnail in the print history (click for full size); it can be switched off under Settings → Features, and old pictures are removed together with their history entries",
+      "Optional per printer (Settings → Printers → edit, Centauri Carbon only): the light turns on when a print starts and off when it ends, after the end-of-print picture has been taken",
+      "API access (Settings → API access, off by default): other programs can use an API key to read the print history, pictures and statistics and change reference numbers; keys are shown once, stored hashed, and open only this API (see docs/external-api.md)",
+      "New Stats & history page (Stats in the side menu, replaces History): an Overview tab with prints, success rate, print time and filament for 7 days, 30 days, 12 months, all time or a custom period (per printer if you like) with a chart per day/week/month, filament by material, results and why prints stopped, and a Prints tab where you can search and open any print to see its picture, result and cause, times, filament, material, spools, pauses, and give it a reference number; CSV export includes the reference (Settings → Features → Statistics)",
+      "Filament use is now written to a ledger before it is sent to Spoolman and retried until Spoolman takes it (it is never counted twice): Spoolman being down, a restart in the middle of a print, a printer counter that resets, or a spool change no longer loses or doubles filament. Deductions that did not go through are listed under Spools with Try again / Discard, with a badge on the Spools button when something needs you",
+      "A warning (\"Login is off\" in the footer and on the Features page) is shown for as long as login is switched off (AUTH_ENABLED=false); features that act on the printers cannot be used then",
+      "Firmware versions are shown on every printer card (Centauri Carbon, Klipper, Prusa); a small yellow \"untested firmware\" notice appears for versions not in the tested list, and a firmware change is logged and can be notified (Settings → Notifications → Firmware changed)",
+      "Fixed: \"Last updated\" and the dimming of stale data now use the server's clock, so a phone or PC with the wrong time no longer makes fresh data look old; renaming a printer or changing its address no longer counts as hearing from it",
+      "Printer cards show the current layer (e.g. \"Layer 25 / 120\") next to the elapsed and remaining time",
+      "CC2: emergency stop, power-loss recovery, filament loading/unloading, leveling, homing and self-checks outside a print are now shown instead of looking idle",
+      "Web Push contact address is now configurable (VAPID_CONTACT) instead of hardcoded",
+      "Filament catalogue import moved from the Spools panel to Settings → Integrations, now with a brand dropdown so you can import any brand from SpoolmanDB (Elegoo preselected)",
+      "Webhook notifications now carry a schema_version, a unique id per event and a UTC timestamp, so a receiver can spot the same event twice (documented in docs/external-api.md)",
+      "The frontend and the HTTP handler are split into smaller files (no change in behaviour)",
+      "CC2: Spooler now re-registers with the printer when it stops answering (the light button and other commands could be silently ignored after the printer dropped the registration)",
+      "CC2: the light and other commands work again after the printer has dropped Spooler's connection (it registers again instead of being ignored); CC2 file upload is now confirmed on a real printer",
+      "CC2: a finished print is always recorded: history entry with picture, lights off and the \"Print complete\" notification, even when the printer reports a zero print time at the end or is busy for a moment before going idle; browser push subscriptions the push service reports as gone are removed",
+      "Restarting Spooler (or the container) in the middle of a print no longer loses filament use: the figures are saved on shutdown, and a print that ended while Spooler was stopped is deducted with the printer's final figure",
+      "CC1: the leveling phase is now labelled Leveling instead of Heating",
+      "An offline printer shows -- for temperatures and no stale phase (for example a leftover \"Leveling\")",
+      "Notifications: the hot-nozzle-while-idle warning is sent once per cool-down instead of repeatedly; every queued notification is logged",
+      "Spools: the list of filament not deducted no longer shows entries Spoolman already has, and discarded entries can be dismissed with a button",
+      "Linking a canvas slot to a spool now says so when Spooler is not connected, instead of showing success",
+      "Camera proxy: the log now says why a camera picture isn't served",
+      "README: screenshots added",
+      "Centauri Carbon 1: finished prints and layer notices are announced again (its printing status wasn't counted as a print, so no notification was sent)",
+      "Layer notice: sent once per print instead of again at later layers after a pause or a busy status, and not late after a restart; it can now include a camera picture (to check the print is still stuck to the bed)",
+      "A pause notice on the printer card goes away as soon as the printer starts working again, also when it reheats or levels first",
+      "Automatic light: the light is turned off when a print ended while Spooler was not running",
+      "Notification settings: space between the layer number and the photo option",
+      "New: Service logbook (Service in the side menu). Note what you have done to each printer and get a reminder, with a notification, after a set number of print hours",
+      "New: Spaghetti detection (optional, off by default). Watches running prints through the camera with an Obico detector that you run yourself and sends a notification with a picture if a print looks like it is failing. Setup: docs/spaghetti-detection.md",
+      "Centauri Carbon 2: firmware 02.01.01.07 is marked as tested",
+      "Fixed: filament fed or heated by hand with no print running (loading filament, clearing a clog) no longer shows up in the history as a cancelled print",
+      "Settings: the Spoolman section under Integrations now starts closed like the others",
+      "Fixed: the camera could stop working until the printer was power cycled (Centauri Carbon 2). Spooler now keeps one connection to each printer's camera, shared by every browser tab, instead of one per tab and refresh",
+      "Fixed: Discord notifications failed with HTTP 403 because Discord's Cloudflare blocks Python's default user agent. Spooler now identifies itself as Spooler (thanks joshm-cmd)",
+      "Camera (Centauri Carbon 2): Spooler now keeps even fewer connections to the printer's camera. Pictures for Obico, notifications and the end-of-print image are taken from the one shared stream instead of opening and cutting off a new one each time, and the stream is closed when nobody needs it",
+      "Camera: if the printer refuses camera connections, Spooler tries once a minute instead of every few seconds, and the camera box now suggests power cycling the printer",
+      "Centauri Carbon 2: print progress now uses the percentage the printer itself reports while a print is running, so it matches the printer's own screen (before, it was estimated from time and could differ by 10 points); the old estimate is only used if the printer doesn't send it (thanks joshm-cmd)",
+      "Centauri Carbon 2: the camera stopping until the printer is power cycled is a fault inside the printer's own camera service (each connection to the camera keeps 8 MB of memory reserved, and after roughly 370 connections the service crashes), not in Spooler. Spooler keeps its connections to a minimum; a real fix has to come in the printer firmware, and a patch is being worked on"
+    ]
+  },
+  {
+    "version": "2.2.6",
+    "date": "2026-10-05",
+    "changes": [
+      "Backup and restore — download a backup, restore from a backup file, automatic daily and pre-upgrade safety backups with a configurable interval (Settings → Backup)",
+      "Settings → Features — toggle Camera, Backup, Notifications, Spoolman and Web Push on/off; disabled features are also hidden from the relevant Settings pages",
+      "Settings → Advanced → Integrations — configure the Spoolman URL and an optional Slicer link from the UI with no restart needed; optional Spoolman basic-auth for reverse-proxied setups",
+      "Print cards now show an estimated finish time (e.g. 'Done ~14:35', 'Done tomorrow 06:10'), hidden while paused in favor of a note that it'll update once the print resumes",
+      "Connection-loss banner with automatic reconnect and full state refresh when the browser loses its connection to Spooler; printer cards show 'last updated Xs/m/h ago' and dim when data is stale",
+      "Status indicator redesigned to read the printer's normalized state directly so the dot and badge can no longer disagree; shows the printer's error code when known",
+      "Printer cards show why a print paused, stopped, or errored when that information is available (e.g. triggered from Spooler vs. by the printer itself)",
+      "CC2 now shows firmware version and model under the printer name, like CC1 already did",
+      "CC2: more accurate status during homing, auto-leveling and bed-preheating phases; known error codes (e.g. leveling failure) now show a readable message instead of just a number",
+      "CC2: shows 'Camera not connected on printer' when the printer itself reports no camera module, instead of a generic connection failure",
+      "Fixed camera feed not resuming after the app was backgrounded for a while on mobile/PWA — now reconnects automatically when you return to the app",
+      "Fixed CC2 light control after a firmware update started requiring both brightness and power parameters",
+      "Printer card polish — readable 'no spool' text in Canvas slots, full spool name shown on linked trays, accessible light-on/off button with a clearer style, a 'light off' overlay with one-tap toggle over a dark camera feed, cards use the available width better",
+      "Fixed print-history bugs: completion occasionally missed when only detected via polling instead of a push update, a race condition that could corrupt history.json under concurrent writes, and filament-usage tracking incorrectly resetting on every pause/resume cycle",
+      "Expanded automated test suite (174 tests) and CI pipeline gating releases"
+    ]
+  },
+  {
+    "version": "2.2.5",
+    "date": "2026-06-22",
+    "changes": [
+      "Experimental Prusa support (PrusaLink HTTP API) — monitor status and temperatures, browse and start files, pause, resume and stop prints; requires API key from PrusaLink settings",
+      "Experimental Klipper support (Moonraker HTTP API) — same controls as Prusa; polls /printer/objects/query every 2 seconds, filament tracked live from print_stats.filament_used, remaining time estimated from file metadata; API key optional"
+    ]
+  },
+  {
+    "version": "2.2.2",
+    "date": "2026-06-20",
+    "changes": [
+      "Print speed slider for CC1 — adjust speed while printing or paused via SDCP Cmd 403 / PrintSpeedPct (protocol reference: centauri-carbon-dashboard open source project)",
+      "CC1 connection stability — disabled WebSocket-level pings (firmware ignores them causing spurious disconnects), replaced with 20-second CMD_STATUS keepalive",
+      "Push notification auto-renewal — pushsubscriptionchange service worker handler, startup subscription check, and VAPID public key no longer requires auth so renewals work without a session cookie",
+      "CC2 print options modal — print time, layer count and filament weight from MQTT method 1046; bed leveling, timelapse and plate options now shown for CC2 (protocol reference: danielcherubini/elegoo-homeassistant, ELEGOO-3D/elegoo-link)",
+      "Configurable WebSocket ports via WS_PORT/WSS_PORT environment variables (contributed by snazy2000)",
+      "Per-spool filament deduction for multi-material prints — filament tracked per tray and deducted from the correct spool on tray change (contributed by snazy2000)",
+      "Spoolman UI proxy improvements — SPA sub-route refresh support and better asset routing (contributed by snazy2000)",
+      "PROXY_SPOOLMAN env option — set to false to redirect the browser directly to Spoolman instead of proxying through Spooler, for better WebSocket support (contributed by snazy2000)",
+      "Spoolman location set to printer name automatically — spool location in Spoolman is updated to the printer's display name (e.g. 'CC2') on connect and on tray link, no manual setup needed",
+      "Canvas/AMS spools re-synced to Spoolman on every printer connect — location survives Spooler restarts without relinking",
+      "Fixed spool assign button hidden on CC1 without AMS — empty canvas response no longer suppresses the assign UI",
+      "Canvas AMS slots always on one line — all 4 slots share the row width equally on mobile",
+      "File browser redesigned — filename on its own line, Print and Delete buttons always visible without horizontal scrolling",
+      "Themed scrollbar styling — replaces white OS default scrollbar across all panels",
+      "Fixed CC2 filament tracking — fetches expected grams from file metadata at print start; live display tracks time-progress, history deducts the correct amount",
+      "Fixed CC2 progress bar stuck at 100% and missing remaining time — estimated from file's expected print duration since CC2 does not report remaining time via MQTT"
+    ]
+  },
+  {
+    "version": "2.2.1",
+    "date": "2026-06-19",
+    "changes": [
+      "Print speed slider for CC2 — adjust speed factor while printing or paused",
+      "Dynamic camera URL for CC2 — fetched via MQTT on connect instead of hardcoded",
+      "Delete file button in the file browser (CC1 and CC2)",
+      "Spool almost empty push notification — configurable gram threshold in Notification settings",
+      "Light mode toggle in Settings",
+      "CC2 print-complete notification now fires reliably (CC2 goes directly to standby, not 'complete' state)",
+      "Fixed push notification errors after modular backend refactor",
+      "Fixed CC1 print time display (CurrentTicks/TotalTicks normalisation, contributed by snazy2000)",
+      "Fixed fractional seconds showing in time display (contributed by snazy2000)",
+      "Print options modal before starting a print — thumbnail preview, build plate, time-lapse and bed levelling (contributed by snazy2000)",
+      "CC1 file list now shows estimated print time, layer count and filament usage (contributed by snazy2000)",
+      "Fixed camera placeholder not showing when printer is offline (contributed by snazy2000)",
+      "Printers sub-page in Settings — add, edit and remove printers without leaving the settings modal",
+      "Edit and delete buttons removed from printer cards (managed via Settings → Printers)",
+      "Print speed slider for CC1 — adjust speed factor while printing or paused (Cmd 403 / PrintSpeedPct)",
+      "CC2 print options modal — thumbnail preview via MQTT (method 1045), print time, layers and filament from file metadata (method 1046), bed leveling and plate options now shown for CC2"
+    ]
+  },
+  {
+    "version": "2.2.0",
+    "date": "2026-06-17",
+    "changes": [
+      "Modular backend: server split into auth, state, persistence, discovery, spoolman, ws_handler, http_handler and printers modules (contributed by snazy2000)",
+      "AMS/Canvas multi-material hub support — active tray auto-assigns linked spool (contributed by snazy2000)",
+      "WSS WebSocket on port 8766 so PWA and HTTPS users get a proper secure connection",
+      "Web Push notifications: print complete, layer checkpoint, nozzle still hot, nozzle overheat",
+      "Settings modal with Change Password and Notifications subpages",
+      "Discover and Add Printer moved to header; removed + button from sidenav",
+      "Fixed CC2 status stuck on 'printing' after print completes",
+      "Fixed auth-status API returning 500 for unauthenticated requests",
+      "Camera stream excluded from service worker fetch interception (fixes MJPEG on iOS PWA)"
+    ]
+  },
+  {
+    "version": "2.1.1",
+    "date": "2026-06-16",
+    "changes": [
+      "Replaced gear icon on printer cards with pencil/edit icon",
+      "Added Settings gear to sidenav with change-password modal",
+      "Moved Sign out to bottom of sidenav, removed from header",
+      "Fixed CC2 status showing 'printing' after print completes"
+    ]
+  },
+  {
+    "version": "2.1.0",
+    "date": "2026-06-16",
+    "changes": [
+      "Fixed CC2 light button not reflecting state after click",
+      "Fixed CC2 print progress showing over 100% (layer count used as percentage)",
+      "Fixed CC2 filament usage stuck at initial connection value",
+      "Fixed CC1 camera feed dropping during printing",
+      "Added password authentication with first-time setup via web UI",
+      "Added Spoolman integration: filament spool inventory with auto-deduction after each print",
+      "Added ELEGOO filament catalogue import from SpoolmanDB (97 filament types)",
+      "Added EAN barcode scan to auto-fill spool brand, material and colour",
+      "Docker image published to ghcr.io — two-command install, no git clone needed"
+    ]
+  },
+  {
+    "version": "2.0.0",
+    "date": "2026-05-20",
+    "changes": [
+      "Initial release",
+      "CC1 (Centauri Carbon 1) support via SDCP v3.0 over WebSocket",
+      "CC2 (Centauri Carbon 2) support via MQTT",
+      "Live status: idle, printing, warming up, paused, leveling, complete, cancelled, error",
+      "Temperature monitoring: nozzle, bed and chamber with live target values",
+      "Print progress: layer count, percentage, elapsed and remaining time",
+      "Filament tracking: live mm/g per print and cumulative history log",
+      "Camera feed proxied through Spooler (CC2)",
+      "Controls: pause, resume, stop, light toggle",
+      "Auto-discovery via UDP broadcast",
+      "PWA: installable on Android and iOS",
+      "HTTPS with self-signed cert on port 8443"
+    ]
+  }
+]

@@ -1,22 +1,31 @@
 """
-Backup and restore: zip up DATA_DIR's own JSON files, validate and restore
-from a previously-created zip.
+Backup and restore: zip up what Spooler keeps in DATA_DIR, validate and
+restore from a previously-created zip.
 
-Deliberately excludes (per the project's own backup policy): raw/ (debug
-captures, can contain serials/access codes and is purely diagnostic),
-cert.pem/key.pem (TLS material -- regenerated automatically if missing),
-uploads/ and gcode_meta.json (don't exist yet -- T9), snapshots/ (don't
-exist yet -- T13), and anything not explicitly listed below. Only files this
-module already knows about by exact name are ever read from or written into
+Three lists decide what goes in, and tests/test_backup.py checks that every
+file the code writes in DATA_DIR is on one of them:
+
+- BACKUP_FILES: always in a backup (settings, history, users, the queue's
+  job list ...). Small JSON files.
+- OPTIONAL_FILES: only when asked for (include_files): the queue's g-code
+  files and previews, the files sent with print requests, the pictures of
+  finished prints. They can be large.
+- BACKUP_EXCLUDED: written in DATA_DIR on purpose without being backed up,
+  each with the reason.
+
+Only names that match these lists are ever read from or written into
 DATA_DIR -- this is also what makes restore safe against zip-slip: a zip
-member's own path is never used as a filesystem path, only as a lookup key
-into this fixed allowlist.
+member's own path is only used after it has matched an exact name or one of
+the strict patterns below (fixed folder, hex id, plain file name).
 """
 
 import hashlib
 import json
+import logging
 import os
+import re
 import tempfile
+from typing import Any
 import threading
 import time
 import zipfile
@@ -25,6 +34,8 @@ from pathlib import Path
 import config
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write, current_version
+
+log = logging.getLogger(__name__)
 
 BACKUP_DIR = DATA_DIR / "backups"
 
@@ -45,7 +56,66 @@ BACKUP_FILES = [
     "api_tokens.json",
     "spoolman_ledger.json",
     "service_log.json",
+    "users.json",                 # users and roles
+    "features.json",              # which features are on
+    "integrations.json",          # MQTT, Spoolman address, backup interval ... (config.py)
+    "buttons.json",               # webhook buttons
+    "control_log.json",           # advanced-control command log
+    "firmware_seen.json",         # firmware versions seen per printer
+    "gcode_meta.json",            # what the slicer wrote in files sent from Spooler (filament estimates)
+    "queue/queue.json",           # the print queue: jobs, projects, notes, priorities, due dates, references
+    "requests/requests.json",     # print requests
 ]
+
+# Large content, only in a backup made with include_files: (pattern, what it is).
+# Each pattern pins the folder, the id and a plain file name, so a member name
+# from a zip can be turned into a path only once it has matched one.
+OPTIONAL_FILES = [
+    (re.compile(r"queue/[0-9a-f]{32}\.gcode"), "the queue's g-code files"),
+    (re.compile(r"queue/[0-9a-f]{32}\.thumb\.(?:png|jpg)"), "the queue's preview pictures"),
+    (re.compile(r"requests/[0-9a-f]{32}/[\w.\- ()]{1,120}"), "files sent with print requests"),
+    (re.compile(r"snapshots/[0-9a-f]{32}\.jpg"), "pictures of finished prints"),
+]
+
+# Written in DATA_DIR on purpose without being backed up. A name ending in /
+# is a folder; * matches any part of a name.
+BACKUP_EXCLUDED = {
+    "raw/": "debug captures: purely diagnostic, can hold serials and access codes",
+    "cert.pem": "TLS certificate, made again automatically when missing",
+    "key.pem": "TLS key, made again automatically when missing",
+    "backups/": "the backups themselves",
+    "uploads/": "files on their way to a printer or the queue",
+    "active_prints.json": "running total of a print in progress; restored onto another print it would be wrong",
+    "update_check.json": "cache of the newest release seen",
+    ".last_version": "marker for the backup taken before an upgrade",
+    ".last_daily_backup": "marker for the daily backup",
+    "cc2_serial_*.txt": "a CC2's serial number, asked from the printer again when missing",
+}
+
+
+def _optional_match(name: str) -> bool:
+    if not isinstance(name, str) or "\\" in name or "/." in name or name.startswith(("/", ".")):
+        return False
+    return any(p.fullmatch(name) for p, _ in OPTIONAL_FILES)
+
+
+def _optional_present() -> list:
+    """The optional files there are now, as names relative to DATA_DIR."""
+    found = []
+    for folder in ("queue", "requests", "snapshots"):
+        base = DATA_DIR / folder
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_file():
+                name = path.relative_to(DATA_DIR).as_posix()
+                if _optional_match(name):
+                    found.append(name)
+    return found
+
+
+def _known(name) -> bool:
+    return name in BACKUP_FILES or _optional_match(name)
 
 # Fields inside specific files to redact when a backup is created without
 # secrets. Printer access codes are the only credential-shaped data in the
@@ -81,18 +151,18 @@ def _redact(filename: str, raw: bytes) -> bytes:
     return json.dumps(data, indent=2).encode()
 
 
-def create_backup_zip(dest_path: Path, include_secrets: bool = False) -> dict:
+def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_files: bool = False) -> dict:
     """Write a backup zip to dest_path. Returns the manifest dict written.
 
     Streamed to disk via a temp file and zipfile's own chunked I/O rather
-    than building the archive in memory -- today's files are tiny, but this
-    stays correct if large optional content (e.g. future print snapshots)
-    is ever added to BACKUP_FILES.
+    than building the archive in memory, as include_files can add large
+    files (g-code, pictures). Those are written from disk as they are.
     """
-    manifest = {
+    manifest: dict[str, Any] = {
         "spooler_version": current_version(),
         "created_at":      time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "includes_secrets": include_secrets,
+        "includes_files": include_files,
         "files": [],
     }
     tmp_fd, tmp_name = tempfile.mkstemp(dir=dest_path.parent, prefix=".backup.", suffix=".zip.tmp")
@@ -108,6 +178,15 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False) -> dict:
                     raw = _redact(name, raw)
                 zf.writestr(name, raw)
                 manifest["files"].append({"name": name, "sha256": _sha256(raw)})
+            if include_files:
+                for name in _optional_present():
+                    path = DATA_DIR / name
+                    h = hashlib.sha256()
+                    with open(path, "rb") as src, zf.open(name, "w", force_zip64=True) as dst:
+                        for chunk in iter(lambda: src.read(1 << 20), b""):
+                            h.update(chunk)
+                            dst.write(chunk)
+                    manifest["files"].append({"name": name, "sha256": h.hexdigest()})
             zf.writestr(MANIFEST_NAME, json.dumps(manifest, indent=2))
         os.replace(tmp_name, dest_path)
     except Exception:
@@ -170,7 +249,7 @@ def validate_backup_zip(zip_path: Path) -> dict:
         declared_names = set()
         for entry in declared:
             name = entry.get("name") if isinstance(entry, dict) else None
-            if name not in BACKUP_FILES:
+            if not _known(name):
                 raise RestoreError(f"Unrecognised file in backup: {name!r}")
             declared_names.add(name)
 
@@ -182,8 +261,11 @@ def validate_backup_zip(zip_path: Path) -> dict:
             name = entry["name"]
             if name not in names:
                 raise RestoreError(f"Backup is missing declared file: {name}")
-            raw = zf.read(name)
-            if _sha256(raw) != entry.get("sha256"):
+            h = hashlib.sha256()
+            with zf.open(name) as member:
+                for chunk in iter(lambda: member.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != entry.get("sha256"):
                 raise RestoreError(f"Checksum mismatch for {name} -- backup may be corrupt.")
 
     return manifest
@@ -202,17 +284,25 @@ def restore_from_zip(zip_path: Path) -> dict:
         try:
             create_backup_zip(pre_restore, include_secrets=True)
         except Exception as e:
-            print(f"[Backup] Could not snapshot current state before restore: {e}")
+            log.warning(f"[Backup] Could not snapshot current state before restore: {e}")
 
         with zipfile.ZipFile(zip_path, "r") as zf:
             for entry in manifest["files"]:
                 name = entry["name"]
-                raw = zf.read(name)
-                # Every file here is this instance's own credentials/identity
-                # (auth hash, printer access codes, VAPID private key, ...) --
-                # restore must not leave any of them world-readable, same as
-                # when they're first written outside of a restore.
-                _atomic_write(DATA_DIR / name, raw.decode("utf-8"), mode=0o600)
+                dest = DATA_DIR / name            # name matched BACKUP_FILES or a strict pattern
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if name in BACKUP_FILES:
+                    # Every file here is this instance's own credentials/identity
+                    # (auth hash, printer access codes, VAPID private key, ...) --
+                    # restore must not leave any of them world-readable, same as
+                    # when they're first written outside of a restore.
+                    _atomic_write(dest, zf.read(name).decode("utf-8"), mode=0o600)
+                else:
+                    tmp = dest.with_name(dest.name + ".restoring")
+                    with zf.open(name) as src, open(tmp, "wb") as out:
+                        for chunk in iter(lambda: src.read(1 << 20), b""):
+                            out.write(chunk)
+                    os.replace(tmp, dest)
 
     return manifest
 
@@ -253,7 +343,7 @@ def make_automatic_backup(prefix: str) -> Path | None:
             create_backup_zip(dest, include_secrets=True)
             return dest
     except Exception as e:
-        print(f"[Backup] Automatic backup failed: {e}")
+        log.warning(f"[Backup] Automatic backup failed: {e}")
         return None
 
 
@@ -294,7 +384,7 @@ def check_startup_backup() -> None:
     except FileNotFoundError:
         last = None
     if last is not None and last != current:
-        print(f"[Backup] Version changed ({last} -> {current}) — backing up before any migration runs.")
+        log.info(f"[Backup] Version changed ({last} -> {current}) — backing up before any migration runs.")
         if make_automatic_backup("pre-upgrade"):
             cleanup_old_backups(AUTO_BACKUP_KEEP)
     try:

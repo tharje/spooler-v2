@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Spooler" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="stylesheet" href="style.css?v=117" />
+  <link rel="stylesheet" href="style.css?v=158" />
 </head>
 <body>
   <header>
@@ -100,6 +100,7 @@
       </svg>
       <span>Settings</span>
     </button>
+    <div id="sidebar-buttons"></div>
     <div class="sidenav-spacer"></div>
     <button id="signed-in-as" class="sidenav-item sidenav-user" title="Me: your profile, devices and prints" style="display:none">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -214,7 +215,7 @@
             <button type="button" data-range="custom">Custom</button>
           </div>
           <select id="stats-printer" aria-label="Printer"><option value="">All printers</option></select>
-          <input type="search" id="stats-search" placeholder="Search file or reference" aria-label="Search prints" hidden />
+          <input type="search" id="stats-search" placeholder="Search file, reference, project" aria-label="Search prints" hidden />
         </div>
         <div class="stats-custom" id="stats-custom" hidden>
           <label>From <input type="date" id="stats-from" /></label>
@@ -539,6 +540,13 @@
               <span>Printers</span>
               <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
             </button>
+            <button class="settings-menu-item" id="btn-settings-goto-buttons" style="display:none">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="13,2 3,14 12,14 11,22 21,10 12,10"/>
+              </svg>
+              <span>Webhook buttons</span>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
             <button class="settings-menu-item" id="btn-settings-goto-notifications">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
@@ -594,6 +602,20 @@
               </label>
             </div>
           </div>
+        </div>
+      </div>
+      <!-- Webhook buttons sub-page -->
+      <div id="settings-buttons" style="display:none">
+        <div class="settings-subpage-header">
+          <button id="btn-settings-back-buttons" class="settings-back-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <h3>Webhook buttons</h3>
+        </div>
+        <p class="me-note">Buttons send an HTTP request when pressed — for example a Home Assistant webhook that toggles the smart plug powering a printer. Every press is logged. Up to 10 global buttons and 3 per printer.</p>
+        <div id="settings-button-list"></div>
+        <div class="modal-actions">
+          <button id="btn-settings-add-button" class="btn btn-primary">Add button</button>
         </div>
       </div>
       <!-- Printers sub-page -->
@@ -841,10 +863,16 @@
 
         <div class="backup-section">
           <h4>Download backup</h4>
-          <p class="backup-desc">Printers, history, spool-tray links and notification settings.</p>
+          <p class="backup-desc">Printers, history, spool links, users, settings, notifications, the print queue's
+            jobs and print requests.</p>
           <label class="backup-checkbox-row">
             <input type="checkbox" id="backup-include-secrets" />
             <span>Include secrets (printer access codes) — off by default; without them, codes must be re-entered after restoring</span>
+          </label>
+          <label class="backup-checkbox-row">
+            <input type="checkbox" id="backup-include-files" />
+            <span>Include files — the queue's g-code files and previews, files sent with print requests and pictures of
+              finished prints. Can make the backup large. Automatic backups leave them out.</span>
           </label>
           <button id="btn-backup-download" class="btn btn-primary">Download backup</button>
         </div>
@@ -932,6 +960,8 @@
           <select id="api-key-scope">
             <option value="read">Read only</option>
             <option value="write">Read + change reference numbers</option>
+            <option value="upload">Upload to the queue (for a slicer)</option>
+            <option value="requests">Ask for prints (a request page or a web shop)</option>
           </select>
           <button id="btn-api-create" class="btn btn-primary btn-sm">Create</button>
         </div>
@@ -1004,21 +1034,21 @@
 
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script src="/config.js"></script>
-  <script src="app-core.js?v=94"></script>
-  <script src="app-render.js?v=92"></script>
-  <script src="app-settings.js?v=99"></script>
-  <script src="app-files.js?v=91"></script>
-  <script src="app-integrations.js?v=103"></script>
-  <script src="app-stats.js?v=90"></script>
-  <script src="app-spools.js?v=86"></script>
+  <script src="app-core.js?v=110"></script>
+  <script src="app-render.js?v=109"></script>
+  <script src="app-settings.js?v=121"></script>
+  <script src="app-files.js?v=94"></script>
+  <script src="app-integrations.js?v=108"></script>
+  <script src="app-stats.js?v=92"></script>
+  <script src="app-spools.js?v=87"></script>
   <script src="app-control.js?v=20"></script>
-  <script src="app-service.js?v=93"></script>
-  <script src="app-queue.js?v=8"></script>
-  <script src="app-requests.js?v=1"></script>
+  <script src="app-service.js?v=94"></script>
+  <script src="app-queue.js?v=36"></script>
+  <script src="app-requests.js?v=3"></script>
   <script src="app-users.js?v=1"></script>
   <script src="app-me.js?v=2"></script>
   <script src="app-nav.js?v=3"></script>
-  <script src="app-boot.js?v=90"></script>
+  <script src="app-boot.js?v=92"></script>
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});

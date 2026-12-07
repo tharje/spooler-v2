@@ -749,3 +749,30 @@ async def test_cc2_outage_lines_log_once_while_the_printer_is_off(monkeypatch, c
     out = capsys.readouterr().out
     assert out.count("Connecting via MQTT") == 1, out
     assert out.count("MQTT failed") == 1, out
+
+
+def test_a_large_time_left_revision_is_logged_with_its_layer(printer, caplog):
+    """A printer revising its estimate by minutes looks like a UI bug; log it
+    where it happens instead of guessing later."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    printer._cc2_state["print_status"] = {"state": "printing", "remaining_time_sec": 60,
+                                          "current_layer": 301, "print_duration": 9000}
+    printer._apply_cc2_status()
+    assert "jumped" not in caplog.text
+
+    printer._cc2_state["print_status"] = {"state": "printing", "remaining_time_sec": 1320,
+                                          "current_layer": 306, "print_duration": 9500}
+    printer._apply_cc2_status()
+    assert "time-left estimate jumped 60 s -> 1320 s" in caplog.text
+    assert "at layer 306" in caplog.text
+
+
+def test_small_time_left_changes_stay_quiet(printer, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO)
+    for remaining in (900, 870, 800, 760):
+        printer._note_remaining_estimate(remaining)
+    assert "jumped" not in caplog.text

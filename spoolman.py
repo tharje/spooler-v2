@@ -6,17 +6,22 @@ import asyncio
 import base64
 import http.client
 import json
+import logging
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 import config
+import features
 import state as _state
 from persistence import FILAMENT_DENSITY
 import notify
 from push import load_notif_settings
 from state import broadcast_to_browsers
+
+log = logging.getLogger(__name__)
 
 
 def _printer_location(printer_id: str) -> str:
@@ -106,9 +111,9 @@ def get_spoolman_db() -> list:
         with urllib.request.urlopen(SPOOLMAN_DB_URL, timeout=10) as resp:
             _spoolman_db = json.loads(resp.read())
             _spoolman_db_fetched = time.time()
-            print(f"[SpoolmanDB] Loaded {len(_spoolman_db)} filaments")
+            log.info(f"[SpoolmanDB] Loaded {len(_spoolman_db)} filaments")
     except Exception as e:
-        print(f"[SpoolmanDB] Fetch failed: {e}")
+        log.warning(f"[SpoolmanDB] Fetch failed: {e}")
         if _spoolman_db is None:
             _spoolman_db = []
     return _spoolman_db
@@ -118,31 +123,223 @@ _spool_index_cache: tuple = (0.0, {})
 SPOOL_INDEX_TTL = 60.0
 
 
-def get_spool_index() -> dict:
-    """{spool id: {name, material, vendor, color_hex}} for every spool in
-    Spoolman (archived ones too), cached for a minute. {} when Spoolman can't
-    be reached. Blocking: call from a request thread or executor."""
+def fetch_spool_index() -> dict:
+    """Fetch the spool index from Spoolman (blocking, raises on failure).
+
+    {spool id: {name, material, vendor, color_hex, remaining_g, total_g,
+    location, archived}} for every spool (archived ones too). total_g is the
+    spool's initial weight -- the denominator of the remaining percentage,
+    the same value the browser and the spool_low logic use."""
+    url = f"{get_spoolman_url()}/api/v1/spool?allow_archived=true"
+    started = time.monotonic()
+    with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
+        data = json.loads(resp.read())
+    log.debug("[Spoolman] fetched %d spool(s) in %.0f ms",
+              len(data), (time.monotonic() - started) * 1000)
+    index = {}
+    for sp in data:
+        f = sp.get("filament") or {}
+        index[sp.get("id")] = {
+            "name": " ".join(x for x in ((f.get("vendor") or {}).get("name"), f.get("material"), f.get("name")) if x) or None,
+            "material": f.get("material") or None,
+            "vendor": (f.get("vendor") or {}).get("name") or None,
+            "color_hex": f.get("color_hex") or None,
+            "remaining_g": sp.get("remaining_weight"),
+            "total_g": sp.get("initial_weight"),
+            "location": sp.get("location") or None,
+            "archived": bool(sp.get("archived")),
+        }
+    return index
+
+
+def get_spool_index(force: bool = False) -> dict:
+    """The cached spool index, fetched when stale (60 s) or when forced.
+    {} when Spoolman can't be reached and nothing was ever fetched (asked
+    again after a minute, not on every call); the last good index otherwise.
+    Blocking: call from a request thread or executor."""
     global _spool_index_cache
     at, cached = _spool_index_cache
-    if cached and time.time() - at < SPOOL_INDEX_TTL:
+    if not force and cached and time.time() - at < SPOOL_INDEX_TTL:
         return cached
     try:
-        url = f"{get_spoolman_url()}/api/v1/spool?allow_archived=true"
-        with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
-            data = json.loads(resp.read())
-        index = {}
-        for sp in data:
-            f = sp.get("filament") or {}
-            index[sp.get("id")] = {
-                "name": " ".join(x for x in ((f.get("vendor") or {}).get("name"), f.get("material"), f.get("name")) if x) or None,
-                "material": f.get("material") or None,
-                "vendor": (f.get("vendor") or {}).get("name") or None,
-                "color_hex": f.get("color_hex") or None,
-            }
+        index = fetch_spool_index()
         _spool_index_cache = (time.time(), index)
         return index
     except Exception:
+        _spool_index_cache = (time.time(), cached)
         return cached or {}
+
+
+# ── tray inventory snapshot ─────────────────────────────────────────────────
+# One shared, non-blocking view for every consumer (browser state, external
+# API, MQTT/HA). A background refresher fills it; readers never block on
+# Spoolman. Rebuilt after every fetch and whenever a tray link changes.
+
+_spool_snapshot: dict = {}
+_spool_snapshot_at: float = 0.0
+_spool_snapshot_stale: bool = False
+
+
+def _remaining_pct(remaining, total) -> int | None:
+    try:
+        r, t = float(remaining), float(total)
+    except (TypeError, ValueError):
+        return None
+    if t <= 0:
+        return None
+    return max(0, min(100, round(r / t * 100)))
+
+
+def _color(value):
+    if not value:
+        return None
+    return value if str(value).startswith("#") else f"#{value}"
+
+
+def rebuild_tray_spools() -> None:
+    """Join _state.tray_map with the snapshot into state.tray_spools.
+
+    Pure memory work (no fetch), so it is cheap on every link change. One
+    entry per link, sorted by tray id; link_status says why data is missing:
+    unlinked entries never appear (the MQTT projection adds those nulls).
+    """
+    enabled = features.is_enabled("spoolman")
+    index = _spool_snapshot if enabled else {}
+    stale = _spool_snapshot_stale if enabled else False
+    fetched = _spool_snapshot_at > 0
+    # Snapshot the link table before iterating: the refresher thread calls this
+    # while the event loop edits state.tray_map, and iterating a dict another
+    # thread mutates raises RuntimeError. A copied view is a consistent read.
+    links_by_printer = {
+        pid: dict(links)
+        for pid, links in list((_state.tray_map or {}).items())
+        if isinstance(links, dict)
+    }
+    out: dict = {}
+    for pid, links in links_by_printer.items():
+        trays = []
+        for key, spool_id in links.items():
+            try:
+                tray_id = int(key)
+            except (TypeError, ValueError):
+                continue
+            if tray_id < 0:
+                continue
+            sp = index.get(spool_id) if isinstance(spool_id, int) else None
+            entry = {
+                "tray_id":       tray_id,
+                "spool_id":      spool_id,
+                "name":          None,
+                "vendor":        None,
+                "material":      None,
+                "color_hex":     None,
+                "remaining_g":   None,
+                "total_g":       None,
+                "remaining_pct": None,
+                "archived":      None,
+                "link_status":   "unlinked",
+                "stale":         stale,
+            }
+            if not enabled:
+                entry["link_status"] = "disabled"
+            elif sp is None:
+                # A stale/never-fetched snapshot cannot prove the spool is gone.
+                entry["link_status"] = "unreachable" if (stale or not fetched) else "missing"
+            else:
+                entry.update({
+                    "name":          sp.get("name"),
+                    "vendor":        sp.get("vendor"),
+                    "material":      sp.get("material"),
+                    "color_hex":     _color(sp.get("color_hex")),
+                    "remaining_g":   sp.get("remaining_g"),
+                    "total_g":       sp.get("total_g"),
+                    "remaining_pct": _remaining_pct(sp.get("remaining_g"), sp.get("total_g")),
+                    "archived":      bool(sp.get("archived")),
+                    "link_status":   "archived" if sp.get("archived") else "ok",
+                })
+            trays.append(entry)
+        trays.sort(key=lambda t: t["tray_id"])
+        out[pid] = trays
+    _state.tray_spools = out
+    log.debug("[Spoolman] tray join: %d printer(s), %d link(s), %d stale",
+              len(out), sum(len(t) for t in out.values()), int(stale))
+
+
+def refresh_spool_snapshot() -> None:
+    """Fetch the index and rebuild the joined tray inventory. Blocking; the
+    background refresher runs this, and tests call it directly. A failed fetch
+    keeps the last-known snapshot and marks it stale instead of blanking it."""
+    global _spool_snapshot, _spool_snapshot_at, _spool_snapshot_stale, _spool_index_cache
+    if not features.is_enabled("spoolman"):
+        _spool_snapshot = {}
+        _spool_snapshot_at = 0.0
+        _spool_snapshot_stale = False
+        rebuild_tray_spools()
+        return
+    try:
+        index = fetch_spool_index()
+    except Exception:
+        _spool_snapshot_stale = True
+        rebuild_tray_spools()
+        return
+    _spool_snapshot = index
+    _spool_snapshot_at = time.time()
+    _spool_snapshot_stale = False
+    # One fetch feeds both views: keep get_spool_index()'s cache in step so a
+    # request in the next minute reuses this data instead of fetching again.
+    _spool_index_cache = (_spool_snapshot_at, index)
+    rebuild_tray_spools()
+
+
+def refresh_after_deduction() -> None:
+    """A deduction just changed a spool in Spoolman: refresh the shared
+    snapshot now instead of waiting for the next minute, so the card's tray
+    grams and gauge show the booked amount. Blocking (the ledger sender calls
+    this from its thread)."""
+    refresh_spool_snapshot()
+
+
+SPOOL_REFRESH_INTERVAL = 60.0
+
+_refresher_thread: threading.Thread | None = None
+_refresher_stop = threading.Event()
+
+
+def start_refresher(interval: float = SPOOL_REFRESH_INTERVAL) -> None:
+    """Start the one background refresher (idempotent). It runs immediately so
+    the inventory exists before the first status event, then every interval.
+    Started from server startup; tests disable it by never calling this (and
+    drive refresh_spool_snapshot() directly)."""
+    global _refresher_thread, _refresher_stop
+    if _refresher_thread is not None and _refresher_thread.is_alive():
+        return
+    _refresher_stop = threading.Event()
+
+    def loop() -> None:
+        stop = _refresher_stop
+        while not stop.is_set():
+            try:
+                refresh_spool_snapshot()
+            except Exception as e:
+                log.warning(f"[Spoolman] inventory refresh failed ({type(e).__name__}: {e})")
+            if stop.wait(interval):
+                return
+
+    _refresher_thread = threading.Thread(target=loop, name="spoolman-refresh", daemon=True)
+    _refresher_thread.start()
+
+
+def stop_refresher() -> None:
+    global _refresher_thread
+    _refresher_stop.set()
+    t = _refresher_thread
+    if t is not None:
+        t.join(timeout=2)
+    _refresher_thread = None
+
+
+def refresher_running() -> bool:
+    return _refresher_thread is not None and _refresher_thread.is_alive()
 
 
 _last_spool_info: dict = {}   # printer_id -> what the last density lookup saw
@@ -156,20 +353,51 @@ def last_spool_info(printer_id: str) -> dict:
     return dict(_last_spool_info.get(printer_id) or {})
 
 
-def get_spool_density(printer_id: str) -> float:
-    """Return the filament density (g/cm³) for the spool assigned to this printer.
+def _tray_filament_target(printer_id: str) -> tuple[bool, int | None]:
+    """(is a tray printer, the active tray's linked spool id).
 
-    Falls back to the PLA default if Spoolman is unreachable or no spool is assigned.
-    Designed to run in a thread pool executor.
+    A printer is a tray printer when it reports Canvas trays or has tray links.
+    On one, the filament feeding the extruder is the active tray's linked
+    spool — not "whichever spool Spoolman returns first for the printer's
+    location", which is ambiguous once every linked spool shares that
+    location."""
+    p = _state.printers.get(printer_id)
+    ci = (getattr(p, "status", None) or {}).get("canvas_info") or {}
+    links = _state.tray_map.get(printer_id) or {}
+    is_tray = bool(ci.get("canvas_list")) or bool(links)
+    active = ci.get("active_tray_id", -1)
+    spool_id = links.get(str(active)) if isinstance(active, int) and active >= 0 else None
+    return is_tray, spool_id
+
+
+def get_spool_density(printer_id: str) -> float:
+    """Return the filament density (g/cm³) for the filament feeding the printer.
+
+    On a tray printer that is the active tray's linked spool; on a single-spool
+    printer it is the spool whose location is the printer's name. Falls back to
+    the PLA default when no spool is linked/assigned, when Spoolman is
+    unreachable, or when the spool has no density. Designed to run in a thread
+    pool executor.
     """
     loc = _printer_location(printer_id)
     _last_spool_info[printer_id] = {"status": "unreachable"}
     try:
         base = get_spoolman_url()
-        url = f"{base}/api/v1/spool?location={urllib.parse.quote(loc)}"
+        is_tray, spool_id = _tray_filament_target(printer_id)
+        if is_tray and spool_id is None:
+            # Nothing is linked to the active tray. The location is shared by
+            # every linked spool, so picking one would be a guess.
+            _last_spool_info[printer_id] = {"status": "none"}
+            return FILAMENT_DENSITY
+        if spool_id is not None:
+            url = f"{base}/api/v1/spool/{int(spool_id)}"
+        else:
+            url = f"{base}/api/v1/spool?location={urllib.parse.quote(loc)}"
         with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
             data = json.loads(resp.read())
-        if not data:
+        if not isinstance(data, list):
+            data = [data]
+        if not data or not data[0]:
             _last_spool_info[printer_id] = {"status": "none"}
         else:
             filament = data[0].get("filament", {}) or {}
@@ -210,41 +438,35 @@ def spoolman_set_location(spool_id: int, printer_id: str) -> None:
             method="PATCH", body=json.dumps({"location": loc}).encode(),
         )
         urllib.request.urlopen(req, timeout=3).close()
-        print(f"[Spoolman] Spool {spool_id} location → {loc}")
+        log.info(f"[Spoolman] Spool {spool_id} location → {loc}")
     except Exception as e:
-        print(f"[Spoolman] Set location skipped ({e})")
+        log.warning(f"[Spoolman] Set location skipped ({e})")
 
 
-def spoolman_assign(printer_id: str, spool_id: int | None) -> None:
-    """Assign a spool to a printer in Spoolman (blocking — run in executor).
+def spoolman_release(spool_id: int, printer_id: str) -> None:
+    """Clear a spool's Spoolman location when it still names this printer.
 
-    Clears the location on any spool currently assigned to this printer, then
-    sets location=printer_name on the new spool (if given).
+    Called when a tray stops linking a spool (unlinked, or relinked to a
+    different one) and no other tray on this printer links it. The location is
+    cleared only if it still names this printer, so a spool moved elsewhere in
+    Spoolman meanwhile is left alone. Blocking — run in an executor.
     """
     loc = _printer_location(printer_id)
     try:
         base = get_spoolman_url()
-        # Find currently assigned spool and clear it
-        url = f"{base}/api/v1/spool?location={urllib.parse.quote(loc)}"
-        with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
-            current = json.loads(resp.read())
-        for s in current:
-            if spool_id is None or s["id"] != spool_id:
-                req = _spoolman_request(
-                    f"{base}/api/v1/spool/{s['id']}",
-                    method="PATCH", body=json.dumps({"location": ""}).encode(),
-                )
-                urllib.request.urlopen(req, timeout=3).close()
-        # Assign the new spool
-        if spool_id is not None:
-            req = _spoolman_request(
-                f"{base}/api/v1/spool/{spool_id}",
-                method="PATCH", body=json.dumps({"location": loc}).encode(),
-            )
-            urllib.request.urlopen(req, timeout=3).close()
-            print(f"[Spoolman] Spool {spool_id} → {loc}")
+        with urllib.request.urlopen(
+                _spoolman_request(f"{base}/api/v1/spool/{int(spool_id)}"), timeout=3) as resp:
+            spool = json.loads(resp.read())
+        if (spool.get("location") or "") != loc:
+            return
+        req = _spoolman_request(
+            f"{base}/api/v1/spool/{int(spool_id)}",
+            method="PATCH", body=json.dumps({"location": ""}).encode(),
+        )
+        urllib.request.urlopen(req, timeout=3).close()
+        log.info(f"[Spoolman] Spool {spool_id} location cleared (no longer in {loc})")
     except Exception as e:
-        print(f"[Spoolman] Assign skipped ({e})")
+        log.warning(f"[Spoolman] Release skipped ({e})")
 
 
 def _notify_spool_level(

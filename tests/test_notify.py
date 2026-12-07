@@ -45,12 +45,24 @@ def test_master_switch_off_blocks_everything():
 
 
 def test_spam_guard_blocks_repeat_but_not_completion_or_error():
-    _settings(paused={"enabled": True}, finished={"enabled": True}, error={"enabled": True})
-    paused = Notification("print_paused", "p1", "t")
-    assert notify.should_send(paused) and not notify.should_send(paused)
-    assert notify.should_send(Notification("print_paused", "p2", "t"))      # other printer is fine
+    """The guard is for condition-based events that re-fire while the condition
+    persists (a hot nozzle stays hot); one-shot moments always go through."""
+    _settings(nozzle_idle={"enabled": True}, finished={"enabled": True}, error={"enabled": True})
+    hot = Notification("nozzle_hot_idle", "p1", "t")
+    assert notify.should_send(hot) and not notify.should_send(hot)
+    assert notify.should_send(Notification("nozzle_hot_idle", "p2", "t"))   # other printer is fine
     for ev in ("print_complete", "print_complete", "print_error", "print_error"):
         assert notify.should_send(Notification(ev, "p1", "t"))
+
+
+def test_print_started_after_a_cancel_is_not_suppressed():
+    """The guard is for condition-based events that re-fire while the
+    condition persists. A print start is one-shot: a cancel and a quick
+    restart are two distinct prints, so the second "Print started" must be
+    delivered (the soak saw it silently dropped by the 10-minute guard)."""
+    _settings(started={"enabled": True})
+    assert notify.should_send(Notification("print_started", "p1", "t"))
+    assert notify.should_send(Notification("print_started", "p1", "t"))
 
 
 def test_test_event_ignores_settings():
@@ -493,8 +505,10 @@ def _record_events(p):
         state.subscribe(ev, lambda payload, ev=ev, p=p: p.emitted.append(ev))
 
 
-def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers():
+def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers(monkeypatch):
     """Real CC2: ten of these arrived. A busy/preparing status between two idle ones must not re-arm it."""
+    import printers.base as base_mod
+    monkeypatch.setattr(base_mod, "HOT_IDLE_SETTLE_S", 0)     # the settle time has its own tests
     push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 40}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
     p.emitted = []
@@ -509,6 +523,59 @@ def test_hot_nozzle_idle_warns_once_even_if_the_status_flickers():
     at(0, 30)                                   # cooled: armed again
     at(0, 120)
     assert p.emitted.count("nozzle_hot_idle") == 2
+
+
+def test_hot_nozzle_idle_waits_until_the_printer_has_been_idle_a_while(monkeypatch):
+    """A CC1 starting a print with auto-leveling reports "no print" for a moment
+    between leveling and homing, with the nozzle already hot. That must not warn;
+    a nozzle that stays hot on an idle printer still does, a minute later."""
+    import printers.base as base_mod
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    t = [1000.0]
+    monkeypatch.setattr(base_mod.time, "time", lambda: t[0])
+
+    def at(status, nozzle, seconds=5):
+        t[0] += seconds
+        p.status = {"PrintInfo": {"Status": status}, "TempOfNozzle": nozzle}
+        p._check_notifications()
+    at(15, 140)          # auto-leveling
+    at(19, 140)          # leveling done
+    at(0, 140)           # the moment of "no print"
+    at(1, 150)           # homing: the print goes on
+    at(16, 200)          # preheating
+    assert p.emitted.count("nozzle_hot_idle") == 0
+    at(0, 200, seconds=5)
+    at(0, 200, seconds=30)
+    assert p.emitted.count("nozzle_hot_idle") == 0           # idle, but not for a minute yet
+    at(0, 200, seconds=30)
+    assert p.emitted.count("nozzle_hot_idle") == 1
+
+
+def test_hot_nozzle_idle_needs_the_cc1_machine_to_be_idle_too(monkeypatch):
+    """CC1 also reports a machine mode (CurrentStatus). While it says printing,
+    leveling, homing or busy, an idle print status is not an idle printer."""
+    import printers.base as base_mod
+    push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 50}})
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.emitted = []
+    _record_events(p)
+    t = [1000.0]
+    monkeypatch.setattr(base_mod.time, "time", lambda: t[0])
+
+    def at(mode, nozzle=200):
+        t[0] += 120
+        p.status = {"PrintInfo": {"Status": 0}, "TempOfNozzle": nozzle, "CurrentStatus": mode}
+        p._check_notifications()
+    for mode in ([1], [5], [9], [7], [2, 1]):
+        at(mode)
+        at(mode)
+    assert p.emitted.count("nozzle_hot_idle") == 0
+    at([0])
+    at([0])
+    assert p.emitted.count("nozzle_hot_idle") == 1
 
 
 # ── cooled-down events: the mirror of the hot-idle warning ───────────────────
@@ -559,9 +626,11 @@ def test_nozzle_cooled_tracks_through_a_print_that_starts_while_hot():
     assert p.emitted.count("nozzle_cooled") == 1
 
 
-def test_nozzle_cooled_threshold_is_independent_of_the_hot_warning():
+def test_nozzle_cooled_threshold_is_independent_of_the_hot_warning(monkeypatch):
     """Own block, own temperature: the hot warning may re-arm while the cooled
     event is still waiting for its own, lower threshold."""
+    import printers.base as base_mod
+    monkeypatch.setattr(base_mod, "HOT_IDLE_SETTLE_S", 0)
     push.save_notif_settings({"nozzle_idle": {"enabled": True, "threshold": 40},
                               "nozzle_cooled": {"enabled": True, "threshold": 25}})
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
@@ -1075,3 +1144,12 @@ def test_a_users_own_channel_gets_their_settings_lookup():
     finally:
         notifiers.CHANNELS.pop("good", None)
     assert got == ["anna-topic"], "the user's own settings lookup rides to the sender"
+
+
+def test_a_second_pause_in_the_same_print_is_not_suppressed():
+    """A file can carry two pauses (insert two parts). Each pause segment
+    publishes its own event — a resume clears the reason — but the 10-minute
+    guard used to drop the second one as if it were a condition re-firing."""
+    _settings(paused={"enabled": True})
+    assert notify.should_send(Notification("print_paused", "p1", "t"))
+    assert notify.should_send(Notification("print_paused", "p1", "t"))

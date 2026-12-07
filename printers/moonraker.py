@@ -9,6 +9,7 @@ Default Moonraker port: 7125.
 
 import asyncio
 import json
+import logging
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,6 +18,8 @@ import state
 from printers.base import PrinterConnection
 from uploads import UploadError, forward_timeout, post_multipart_file
 from printers.protocol import CMD_PAUSE, CMD_RESUME, CMD_STOP
+
+log = logging.getLogger(__name__)
 
 POLL_INTERVAL = 2.0
 
@@ -57,8 +60,10 @@ def categorize_moonraker_message(message: str) -> str:
 
 
 class MoonrakerConnection(PrinterConnection):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, printer_type="moonraker", **kwargs)
+    def __init__(self, printer_id: str, ip: str, name: str,
+                 mainboard_id: str = "", access_code: str = "") -> None:
+        super().__init__(printer_id, ip, name, mainboard_id,
+                         printer_type="moonraker", access_code=access_code)
         self._base = f"http://{self.ip}:7125"
         self._expected_filament_mm = 0.0
         self._expected_print_time_s = 0
@@ -92,7 +97,7 @@ class MoonrakerConnection(PrinterConnection):
     # ── Connection loop ───────────────────────────────────────────────────────
 
     async def connect(self) -> None:
-        print(f"[Printer {self.name}] Connecting to Moonraker at {self._base} …")
+        log.info(f"[Printer {self.name}] Connecting to Moonraker at {self._base} …")
         fail_streak = 0
         while True:
             try:
@@ -101,7 +106,7 @@ class MoonrakerConnection(PrinterConnection):
                 fail_streak = 0
                 if not self.connected:
                     self.connected = True
-                    print(f"[Printer {self.name}] Connected!")
+                    log.info(f"[Printer {self.name}] Connected!")
                     self._track_connection_for_notifications()
                     await self._fetch_version()
                     await self._broadcast_state()
@@ -111,7 +116,7 @@ class MoonrakerConnection(PrinterConnection):
             except Exception as e:
                 fail_streak += 1
                 if self.connected or fail_streak == 1:
-                    print(f"[Printer {self.name}] Error: {e}")
+                    log.warning(f"[Printer {self.name}] Error: {e}")
                 if self.connected:
                     self.connected = False
                     await self._broadcast_state()
@@ -131,7 +136,7 @@ class MoonrakerConnection(PrinterConnection):
                 self.attrs = {**(self.attrs or {}), "FirmwareVersion": str(version)}
                 self._note_firmware()
         except Exception as e:
-            print(f"[Printer {self.name}] Could not read the Klipper version: {type(e).__name__}")
+            log.warning(f"[Printer {self.name}] Could not read the Klipper version: {type(e).__name__}")
 
     # ── Status mapping ────────────────────────────────────────────────────────
 
@@ -223,7 +228,7 @@ class MoonrakerConnection(PrinterConnection):
             if pt:
                 self._expected_print_time_s = int(pt)
             if self._expected_filament_mm or self._expected_print_time_s:
-                print(f"[Printer {self.name}] File metadata: "
+                log.info(f"[Printer {self.name}] File metadata: "
                       f"{self._expected_filament_mm:.0f}mm / {self._expected_print_time_s}s")
         except Exception:
             pass
@@ -240,7 +245,7 @@ class MoonrakerConnection(PrinterConnection):
                 await self._req("POST", "/printer/print/cancel")
             return True
         except Exception as e:
-            print(f"[Printer {self.name}] Command failed: {e}")
+            log.warning(f"[Printer {self.name}] Command failed: {e}")
             return False
 
     # ── File operations ────────────────────────────────────────────────────────
@@ -311,7 +316,7 @@ class MoonrakerConnection(PrinterConnection):
             await self._req("POST", path)
             return True
         except Exception as e:
-            print(f"[Printer {self.name}] Start print failed: {e}")
+            log.warning(f"[Printer {self.name}] Start print failed: {e}")
             return False
 
     async def delete_file_moonraker(self, filename: str) -> bool:
@@ -320,5 +325,5 @@ class MoonrakerConnection(PrinterConnection):
             await self._req("DELETE", f"/server/files/gcodes/{urllib.parse.quote(name)}")
             return True
         except Exception as e:
-            print(f"[Printer {self.name}] Delete failed: {e}")
+            log.warning(f"[Printer {self.name}] Delete failed: {e}")
             return False

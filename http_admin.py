@@ -5,11 +5,14 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 """
 
 import http_common
+import logging
+from http_common import HandlerBase
 import asyncio
 import config
 import diagnostics
 import job_queue
 import json
+import re
 import notifiers
 import notify
 import service
@@ -41,11 +44,13 @@ from push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_
 from snapshot import grab_jpeg
 from spoolman import get_spoolman_db, get_spoolman_url, test_spoolman_connection
 
+log = logging.getLogger(__name__)
+
 _uploads_lock = threading.Lock()
 _uploads_active: set = set()  # printer ids with an upload in flight
 
 
-class AdminMixin:
+class AdminMixin(HandlerBase):
     @requires_feature("notify_webpush")
     def _handle_push_subscribe(self):
         try:
@@ -259,7 +264,7 @@ class AdminMixin:
                 created += 1
             except Exception:
                 skipped += 1
-        print(f"[Import] {brand}: {created} created, {skipped} skipped")
+        log.info(f"[Import] {brand}: {created} created, {skipped} skipped")
         self._json({"brand": brand, "created": created, "skipped": skipped, "total": len(entries)})
 
     @requires_feature("report_problem")
@@ -314,13 +319,14 @@ class AdminMixin:
                 self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
                 return
             uploads.on_file_uploaded(printer_id, local_path, name)
-            if http_common.ws_loop() is None:
+            loop = http_common.ws_loop()
+            if loop is None:
                 self._json({"error": "Server not ready"}, 503)
                 return
             if start_after:
                 printer._pending_owner = current_user(self)   # attribute the print in history
             fut = asyncio.run_coroutine_threadsafe(
-                printer.upload_file(local_path, name, start_after), http_common.ws_loop())
+                printer.upload_file(local_path, name, start_after), loop)
             ok = fut.result(timeout=uploads.forward_timeout(local_path.stat().st_size) + 30)
             if ok:
                 self._json({"ok": True, "filename": name, "started": start_after})
@@ -330,7 +336,7 @@ class AdminMixin:
         except uploads.UploadError as e:
             self._json({"error": str(e)}, 400 if str(e).startswith(("Invalid", "Unsupported")) else 502)
         except Exception as e:
-            print(f"[Upload] {printer_id} failed: {e}")
+            log.warning(f"[Upload] {printer_id} failed: {e}")
             self._json({"error": f"Upload failed: {e}"}, 500)
         finally:
             if local_path is not None:
@@ -340,11 +346,39 @@ class AdminMixin:
 
     @requires_feature("job_queue")
     def _handle_queue_list(self):
-        self._json({"jobs": job_queue.list_jobs()})
+        jobs = job_queue.list_jobs()
+        try:
+            warnings = job_queue.filament_warnings(jobs)
+        except Exception as e:      # a check that can't be made is no reason to hide the queue
+            log.warning(f"[Queue] filament check failed: {e}")
+            warnings = {}
+        for job in jobs:
+            if job["id"] in warnings:
+                job["filament_warning"] = warnings[job["id"]]
+        self._json({"jobs": jobs})
+
+    @requires_feature("job_queue")
+    def _handle_queue_thumbnail(self):
+        """GET /api/queue/<job id>/thumbnail -- the slicer's preview picture of a
+        queued file, for anyone who may see the queue."""
+        job_id = urllib.parse.unquote(self.path.split("?")[0][len("/api/queue/"):-len("/thumbnail")])
+        found = job_queue.thumbnail(job_id) if re.fullmatch(r"[0-9a-f]{32}", job_id) else None
+        if found is None:
+            self._json({"error": "No picture"}, 404)
+            return
+        path, mime = found
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.end_headers()
+        self.wfile.write(data)
 
     @requires_feature("job_queue")
     def _handle_queue_upload(self):
-        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=
+        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=&note=&project=&reference=&due=
         with the raw file as the request body -- same streaming pattern as
         _handle_upload, but the file goes into the queue instead of straight
         to a printer."""
@@ -361,7 +395,7 @@ class AdminMixin:
                 self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
                 return
             requirements = {k: params.get(k, [""])[0] for k in
-                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority")}
+                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority", "note", "project", "reference", "due")}
             pid = (requirements.get("printer_id") or "").strip()
             if pid and not self._can_see_printer(pid):
                 self._json({"error": "Printer not found"}, 404)
@@ -373,7 +407,7 @@ class AdminMixin:
         except (uploads.UploadError, job_queue.QueueError) as e:
             self._json({"error": str(e)}, 400)
         except Exception as e:
-            print(f"[Queue] upload failed: {e}")
+            log.warning(f"[Queue] upload failed: {e}")
             self._json({"error": f"Could not add to the queue: {e}"}, 500)
         finally:
             if local_path is not None:
@@ -382,7 +416,7 @@ class AdminMixin:
     @requires_feature("job_queue")
     def _handle_queue_from_printer(self):
         """POST /api/queue/from-printer {printer_id, filename, quantity?, priority?,
-        material?, colour?} -- queue a file that's already on that printer."""
+        material?, colour?, note?, project?, reference?} -- queue a file that's already on that printer."""
         try:
             body = json.loads(self._read_body() or b"{}")
             printer_id = (body.get("printer_id") or "").strip()
@@ -403,11 +437,12 @@ class AdminMixin:
 
     @requires_feature("job_queue")
     def _handle_queue_update(self):
-        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?}"""
+        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?, reference?, result: "ok"|"failed"|null?}"""
         job_id = urllib.parse.unquote(self.path[len("/api/queue/"):])
         try:
             changes = json.loads(self._read_body() or b"{}")
-            if not self._may_touch_job(job_id, cancelling=changes.get("status") == "cancelled"):
+            if not self._may_touch_job(job_id, cancelling=changes.get("status") == "cancelled",
+                                       note=bool(changes) and set(changes) <= set(job_queue.LABEL_FIELDS)):
                 return
             job = job_queue.update_job(job_id, changes)
             self._json({"ok": True, "job": job})
@@ -415,6 +450,26 @@ class AdminMixin:
             self._json({"error": str(e)}, 404 if "not found" in str(e).lower() else 400)
         except Exception as e:
             self._json({"error": f"Could not update the job: {e}"}, 500)
+
+    @requires_feature("job_queue")
+    def _handle_queue_again(self):
+        """POST /api/queue/<job id>/again -- queue a finished job's file once more,
+        as the person asking."""
+        job_id = urllib.parse.unquote(self.path[len("/api/queue/"):-len("/again")])
+        try:
+            old = job_queue.get_job(job_id)
+            if old is None:
+                self._json({"error": "Job not found"}, 404)
+                return
+            if old.get("printer_id") and not self._can_see_printer(old["printer_id"]):
+                self._json({"error": "Printer not found"}, 404)
+                return
+            job = job_queue.print_again(job_id, owner=current_user(self))
+            self._json({"ok": True, "job": job})
+        except job_queue.QueueError as e:
+            self._json({"error": str(e)}, 400)
+        except Exception as e:
+            self._json({"error": f"Could not queue it again: {e}"}, 500)
 
     @requires_feature("job_queue")
     def _handle_queue_delete(self):
@@ -427,10 +482,11 @@ class AdminMixin:
         except job_queue.QueueError as e:
             self._json({"error": str(e)}, 404)
 
-    def _may_touch_job(self, job_id: str, cancelling: bool) -> bool:
+    def _may_touch_job(self, job_id: str, cancelling: bool, note: bool = False) -> bool:
         """Authorise cancelling/removing a queued job by its owner. Reordering or
         re-prioritising (not cancelling) needs the general queue.manage permission;
-        cancelling needs job.cancel_own (for your own) or job.cancel_any. Sends the
+        cancelling needs job.cancel_own (for your own) or job.cancel_any. Writing
+        the job's note, project, reference or result (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
         error response and returns False when not allowed. No-ops (returns True)
         when login is off or the request carries no identity (single-admin/tests)."""
         from auth import AUTH_ENABLED
@@ -441,10 +497,9 @@ class AdminMixin:
         if job is None:
             self._json({"error": "Job not found"}, 404)
             return False
-        if cancelling:
-            if users.can_cancel_job(user, job.get("owner")):
-                return True
-        elif users.has_permission(user, "queue.manage"):
+        if (cancelling or note) and users.can_cancel_job(user, job.get("owner")):
+            return True
+        if not cancelling and users.has_permission(user, "queue.manage"):
             return True
         self._json({"error": "forbidden",
                     "need": "job.cancel_any" if cancelling else "queue.manage"}, 403)
@@ -467,15 +522,19 @@ class AdminMixin:
             return
         print_opts = job_queue.clean_print_opts(body.get("print_opts") if isinstance(body, dict) else None)
         job_id = body.get("job_id") if isinstance(body, dict) and isinstance(body.get("job_id"), str) else None
+        loop = http_common.ws_loop()
+        if loop is None:
+            self._json({"error": "Server not ready"}, 503)
+            return
         try:
             fut = asyncio.run_coroutine_threadsafe(
-                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id), http_common.ws_loop())
+                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id), loop)
             job = fut.result(timeout=120)
             self._json({"ok": True, "job": job})
         except job_queue.QueueError as e:
             self._json({"error": str(e)}, 400)
         except Exception as e:
-            print(f"[Queue] confirm failed for {printer_id}: {e}")
+            log.warning(f"[Queue] confirm failed for {printer_id}: {e}")
             self._json({"error": f"Could not start the print: {e}"}, 500)
 
     @requires_feature("backup")
@@ -483,27 +542,31 @@ class AdminMixin:
         qs = urllib.parse.urlparse(self.path).query
         params = urllib.parse.parse_qs(qs)
         include_secrets = params.get("include_secrets", ["0"])[0].lower() in ("1", "true", "yes")
+        include_files = params.get("include_files", ["0"])[0].lower() in ("1", "true", "yes")
         tmp_fd, tmp_name = tempfile.mkstemp(suffix=".zip")
         os.close(tmp_fd)
         try:
-            manifest = create_backup_zip(Path(tmp_name), include_secrets=include_secrets)
-            data = Path(tmp_name).read_bytes()
-        except Exception as e:
-            self._json({"error": f"Backup failed: {e}"}, 500)
-            return
+            try:
+                manifest = create_backup_zip(Path(tmp_name), include_secrets=include_secrets,
+                                             include_files=include_files)
+            except Exception as e:
+                self._json({"error": f"Backup failed: {e}"}, 500)
+                return
+            date = time.strftime("%Y-%m-%d")
+            filename = f"spooler-backup-{manifest['spooler_version']}-{date}.zip"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(os.path.getsize(tmp_name)))
+            self.end_headers()
+            with open(tmp_name, "rb") as f:       # streamed: with the g-code files it can be large
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    self.wfile.write(chunk)
         finally:
             try:
                 os.unlink(tmp_name)
             except OSError:
                 pass
-        date = time.strftime("%Y-%m-%d")
-        filename = f"spooler-backup-{manifest['spooler_version']}-{date}.zip"
-        self.send_response(200)
-        self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
 
     @requires_feature("backup")
     def _handle_backup_file_download(self):
@@ -576,13 +639,18 @@ class AdminMixin:
             self._json({"error": "Bad request"}, 400)
             return
         try:
+            # The service layer validates and raises ServiceError for missing
+            # fields; an absent JSON value is the same as an empty one.
+            printer_id = str(body.get("printer_id") or "")
             if what == "hours":
-                item = {"hours": service.set_print_hours(body.get("printer_id"), body.get("hours"))}
+                item = {"hours": service.set_print_hours(printer_id, body.get("hours"))}
             elif what == "tasks":
-                item = service.add_task(body.get("printer_id"), body.get("name"), body.get("interval"),
-                                    body.get("kind") or "other", body.get("unit") or "hours")
+                item = service.add_task(printer_id, str(body.get("name") or ""), body.get("interval"),
+                                        str(body.get("kind") or "other"),
+                                        str(body.get("unit") or "hours"))
             else:
-                item = service.add_log(body.get("printer_id"), body.get("kind"), body.get("note"),
+                item = service.add_log(printer_id, str(body.get("kind") or ""),
+                                       str(body.get("note") or ""),
                                        body.get("date"), body.get("task_id"))
         except service.ServiceError as e:
             self._json({"error": str(e)}, 400)
@@ -617,10 +685,11 @@ class AdminMixin:
         # Broadcasting runs on the asyncio loop, this handler runs on its own
         # HTTP request thread -- http_common.ws_loop() is the same loop reference the combo
         # WebSocket adopter below already uses to bridge threads safely.
-        if http_common.ws_loop() is not None:
+        loop = http_common.ws_loop()
+        if loop is not None:
             asyncio.run_coroutine_threadsafe(
                 state.broadcast_to_browsers({"type": "features_changed", "features": features}),
-                http_common.ws_loop(),
+                loop,
             )
 
     def _handle_patch_integrations(self):
@@ -664,13 +733,13 @@ class AdminMixin:
         if not is_enabled(feature):
             self._json({"error": "feature_disabled", "feature": feature}, 403)
             return
+        ok, message = True, "Test message sent."
         try:
             notify.send_test(channel)
-            result = {"ok": True, "message": "Test message sent."}
         except notifiers.NotifierError as e:
-            result = {"ok": False, "message": str(e)}
-        config.record_test_result(channel, result["ok"], result["message"])
-        self._json(result)
+            ok, message = False, str(e)
+        config.record_test_result(channel, ok, message)
+        self._json({"ok": ok, "message": message})
 
     @requires_feature("update_check")
     def _handle_update_skip(self):

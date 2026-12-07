@@ -5,8 +5,13 @@ Mixin for http_handler.SPHandler; split out of http_handler.py unchanged.
 """
 
 import http_common
+import logging
+from http_common import HandlerBase
 import api_tokens
 import asyncio
+import job_queue
+import slicer_upload
+import uploads
 import json
 import ledger
 import re
@@ -20,11 +25,13 @@ from features import is_enabled, requires_feature
 from persistence import load_history, snapshot_path, update_history_entry
 from spoolman import get_spool_index
 
+log = logging.getLogger(__name__)
+
 
 EXTERNAL_MAX_BODY = 16 * 1024  # the external API only ever takes a few bytes of JSON
 
 
-class ExternalRoutesMixin:
+class ExternalRoutesMixin(HandlerBase):
     def _stats_params(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         one = lambda k: (q.get(k) or [""])[0].strip() or None
@@ -32,9 +39,10 @@ class ExternalRoutesMixin:
 
     def _ledger_changed(self) -> None:
         ledger.kick()
-        if http_common.ws_loop() is not None:
+        loop = http_common.ws_loop()
+        if loop is not None:
             asyncio.run_coroutine_threadsafe(
-                state.broadcast_to_browsers({"type": "ledger_update", **ledger.summary()}), http_common.ws_loop())
+                state.broadcast_to_browsers({"type": "ledger_update", **ledger.summary()}), loop)
 
     @requires_feature("spoolman")
     def _handle_ledger_list(self):
@@ -88,10 +96,11 @@ class ExternalRoutesMixin:
             return 400, {"error": str(e)}
         if not entry_id or not update_history_entry(entry_id, fields):
             return 404, {"error": "No such print"}
-        if http_common.ws_loop() is not None:
+        loop = http_common.ws_loop()
+        if loop is not None:
             asyncio.run_coroutine_threadsafe(
                 state.broadcast_to_browsers({"type": "history_update", "id": entry_id, "fields": fields}),
-                http_common.ws_loop(),
+                loop,
             )
         return 200, {"ok": True, **fields}
 
@@ -114,10 +123,108 @@ class ExternalRoutesMixin:
         include = (query.get("include") or [""])[0].split(",")
         return stats.public_entry(entry, spool_index=index, include_raw="raw" in include)
 
+    def _octoprint_auth(self) -> dict | None:
+        """The upload key a slicer sent (X-Api-Key, or Authorization: Bearer),
+        or None after answering 401/403/429."""
+        client = self.client_address[0]
+        if api_tokens.is_blocked(client):
+            self._json({"error": "Too many failed attempts, try again later"}, 429)
+            return None
+        header = self.headers.get("Authorization", "")
+        key = (self.headers.get("X-Api-Key") or "").strip() or (header[7:].strip() if header[:7].lower() == "bearer " else "")
+        owner = api_tokens.verify(key)
+        if owner is None:
+            api_tokens.record_failure(client)
+            self._json({"error": "Missing or invalid API key: make one with the scope 'upload' under Settings -> API access"}, 401)
+            return None
+        if owner["scope"] != "upload":
+            self._json({"error": "This key can't upload: make one with the scope 'upload'"}, 403)
+            return None
+        return owner
+
+    def _handle_octoprint(self, method: str) -> None:
+        """The two OctoPrint calls a slicer makes (slicer_upload.py)."""
+        path = urllib.parse.urlparse(self.path).path.rstrip("/")[len(slicer_upload.PREFIX):]
+        if not is_enabled("slicer_upload") or not is_enabled("job_queue"):
+            self._json({"error": "feature_disabled", "feature": "slicer_upload"}, 403)
+            return
+        owner = self._octoprint_auth()
+        if owner is None:
+            return
+        if method == "GET" and path in ("/api/version", "/api/server"):
+            self._json(slicer_upload.VERSION)
+        elif method == "POST" and path == "/api/files/local":
+            self._octoprint_upload(owner)
+        else:
+            self._json({"error": "Not found"}, 404)
+
+    def _octoprint_upload(self, owner: dict) -> None:
+        body = part = None
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            try:
+                # read the whole body first, even one we'll refuse: answering while the
+                # slicer is still sending makes it report a broken connection, not our reason
+                body = uploads.save_stream(self.rfile, length, "slicer-body")
+            except uploads.UploadError as e:
+                self.close_connection = True
+                self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
+                return
+            boundary = slicer_upload.boundary_of(self.headers.get("Content-Type", ""))
+            fields, found = slicer_upload.split_multipart(body, boundary, uploads.UPLOAD_DIR)
+            if found is None:
+                self._json({"error": "No file in the upload"}, 400)
+                return
+            filename, part = found
+            project, name = slicer_upload.project_and_name(filename, fields.get("path", ""))
+            name = uploads.sanitize_filename(name)
+            to_queue = slicer_upload.is_true(fields.get("print"))
+            job = job_queue.add_job(part, name, {
+                "printer_type": "auto", "project": project, "inbox": not to_queue,
+                "owner": f"{owner['name']} (slicer)",       # shows as "Added by OrcaSlicer (slicer)"
+            })
+            part = None                     # add_job moved it into the queue folder
+            log.info(f"[Queue] {name} sent from a slicer ({owner['name']})"
+                  f"{' into the queue' if to_queue else ' into the inbox'}")
+            self._json({"done": True, "files": {"local": {"name": name, "origin": "local",
+                                                          "refs": {"resource": f"/api/queue/{job['id']}"}}}}, 201)
+        except (slicer_upload.MultipartError, uploads.UploadError, job_queue.QueueError, ValueError) as e:
+            self._json({"error": str(e)}, 400)
+        except Exception as e:
+            log.warning(f"[Queue] upload from a slicer failed: {type(e).__name__}: {e}")
+            self._json({"error": f"Could not add to the queue: {e}"}, 500)
+        finally:
+            for leftover in (body, part):
+                if leftover is not None:
+                    leftover.unlink(missing_ok=True)
+
+    def _external_body(self) -> dict | None:
+        """The JSON object sent to the external API, or None after an error was sent."""
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            self._json({"error": "Bad Content-Length"}, 400)
+            return None
+        if length > EXTERNAL_MAX_BODY:
+            self._json({"error": "Request body too large"}, 413)
+            return None
+        try:
+            body = json.loads(self.rfile.read(length) if length else b"{}")
+        except Exception:
+            body = None
+        if not isinstance(body, dict):
+            self._json({"error": "Bad request"}, 400)
+            return None
+        return body
+
     def _handle_external(self, method: str) -> None:
         self._cors = True
         base = "/api/external/v1"
-        if not is_enabled("external_api"):
+        wanted = urllib.parse.unquote(urllib.parse.urlparse(self.path).path).rstrip("/")
+        # Print requests from outside go with the print_requests feature, not API access
+        # (as a slicer's upload goes with slicer_upload): a "requests" key is all they need.
+        asking = wanted == f"{base}/requests" or wanted.startswith(f"{base}/requests/")
+        if not asking and not is_enabled("external_api"):
             self._json({"error": "feature_disabled", "feature": "external_api"}, 403)
             return
         client = self.client_address[0]
@@ -141,10 +248,24 @@ class ExternalRoutesMixin:
 
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path).rstrip("/")
+        # Print requests (http_requests.py): a "requests" key is made to sit in a
+        # public page or a web shop, so it reaches nothing else.
+        if path == f"{base}/requests" or path.startswith(f"{base}/requests/"):
+            self._external_requests(method, owner["scope"], path[len(f"{base}/requests"):], self._external_body)
+            return
+        if owner["scope"] == "requests":
+            self._json({"error": "This key can only ask for prints"}, 403)
+            return
+        if owner["scope"] == "upload":
+            self._json({"error": "This key can only send files to the queue"}, 403)
+            return
         q = urllib.parse.parse_qs(parsed.query)
         one = lambda k: (q.get(k) or [""])[0].strip() or None
         m = re.fullmatch(re.escape(base) + r"/history/([0-9a-f]{32})(/picture)?", path)
 
+        if method not in ("GET", "PATCH"):              # POST is only for asking for prints, above
+            self._json({"error": "Not found"}, 404)
+            return
         if method == "PATCH":
             if not m or m.group(2):
                 self._json({"error": "Not found"}, 404)
@@ -152,27 +273,18 @@ class ExternalRoutesMixin:
             if owner["scope"] != "write":
                 self._json({"error": "This key is read-only"}, 403)
                 return
-            try:
-                length = int(self.headers.get("Content-Length", 0) or 0)
-            except ValueError:
-                self._json({"error": "Bad Content-Length"}, 400)
+            changes = self._external_body()
+            if changes is None:
                 return
-            if length > EXTERNAL_MAX_BODY:
-                self._json({"error": "Request body too large"}, 413)
-                return
-            try:
-                body = json.loads(self.rfile.read(length) if length else b"{}")
-            except Exception:
-                self._json({"error": "Bad request"}, 400)
-                return
-            code, payload = self._apply_reference(m.group(1), body)
+            code, payload = self._apply_reference(m.group(1), changes)
             self._json(payload, code)
             return
 
         if path == base:
             self._json({"name": "Spooler external API", "version": 1, "scope": owner["scope"],
                         "endpoints": ["GET /history", "GET /history/{id}", "GET /history/{id}/picture",
-                                      "PATCH /history/{id}", "GET /stats", "GET /printers"]})
+                                      "PATCH /history/{id}", "GET /stats", "GET /printers",
+                                      "POST /requests", "POST /requests/{token}/files", "GET /requests/{token}"]})
         elif path == f"{base}/history":
             try:
                 limit = min(500, max(1, int(one("limit") or 50)))
@@ -199,8 +311,28 @@ class ExternalRoutesMixin:
             self._json({"total": len(rows), "limit": limit, "offset": offset,
                         "items": [self._external_entry(e, q) for e in page]})
         elif path == f"{base}/printers":
-            self._json({"items": [{"id": p.id, "name": p.name, "type": p.printer_type, "connected": p.connected,
-                                   "state": p.to_dict().get("state")} for p in state.printers.values()]})
+            items = []
+            for p in state.printers.values():
+                d = p.to_dict()
+                items.append({
+                    "id": p.id, "name": p.name, "type": p.printer_type,
+                    "connected": p.connected, "state": d.get("state"),
+                    "trays": [{
+                        "tray_id": t.get("tray_id"),
+                        "spool_id": t.get("spool_id"),
+                        "name": t.get("name"),
+                        "material": t.get("material"),
+                        "vendor": t.get("vendor"),
+                        "color_hex": t.get("color_hex"),
+                        "remaining_g": t.get("remaining_g"),
+                        "total_g": t.get("total_g"),
+                        "remaining_pct": t.get("remaining_pct"),
+                        "archived": t.get("archived"),
+                        "stale": t.get("stale"),
+                        "status": t.get("link_status", "unlinked"),
+                    } for t in (d.get("tray_spools") or [])],
+                })
+            self._json({"items": items})
         elif path == f"{base}/stats":
             self._json(stats.compute_stats(load_history(), one("from"), one("to"), one("printer")))
         elif m:

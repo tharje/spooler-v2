@@ -1,7 +1,11 @@
 <!-- When you change this README (features, install, supported printers, disclaimer), also review docs/index.html, the project's web page, and update it to match. -->
 # Spooler v2
 
-Local web GUI for **Elegoo Centauri Carbon** FDM 3D printers (CC1 and CC2). Monitor and control multiple printers from a single browser tab — or install as a PWA on your phone. Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** printers is also included.
+**One browser tab for all your Elegoo Centauri Carbon printers (CC1 and CC2).** Watch every printer live with its camera, queue up the next prints, let family and friends ask for a print, and keep track of every gram of filament with Spoolman. Spooler runs on your own server, needs no cloud account, and installs as an app on your phone.
+
+**[Try the demo](https://tharje.github.io/spooler-v2/demo/)** in your browser: the real Spooler with made-up printers and data, nothing to install.
+
+Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** printers is also included.
 
 ![Status: printing, paused, idle, complete](https://img.shields.io/badge/CC1%20%26%20CC2-supported-brightgreen)
 ![Prusa](https://img.shields.io/badge/Prusa%20(PrusaLink)-experimental-orange)
@@ -9,17 +13,30 @@ Local web GUI for **Elegoo Centauri Carbon** FDM 3D printers (CC1 and CC2). Moni
 
 > **Disclaimer.** Spooler is an independent project and is not affiliated with, endorsed by, or supported by ELEGOO, Prusa Research, or the Klipper/Moonraker projects. ELEGOO, Centauri Carbon, Prusa, PrusaLink, Klipper and Moonraker are trademarks or names of their respective owners and are used here only to say which printers Spooler works with.
 
-![Short demo: dashboard, advanced control, spools grouped by type, statistics, service logbook and the Me page](docs/images/demo.gif)
+![Dashboard with a CC1 and a CC2 printing: live camera, progress with the slicer's pause, temperatures, filament used and the CC2's Canvas slots linked to Spoolman spools](docs/images/dashboard.png)
 
-![Dashboard with a CC1 and a CC2 (leveling): live camera, temperatures, Canvas slots, print controls and light](docs/images/dashboard.png)
+## What you get
 
-| Filament spools (Spoolman) | Stats and history |
+- **Every printer on one screen** – live camera, progress, layer, time left, temperatures and the filament used so far, with pause, resume, stop, speed and light
+- **A print queue** – line up g-code files for a printer or a printer type, see when each will be done, and start the next one when the plate is clear. A list or a kanban board
+- **Print requests** – family and friends ask for a print with a link or a model file, from inside Spooler or from a public request page, and follow it until it is printed
+- **Straight from the slicer** – OrcaSlicer, Elegoo Slicer, PrusaSlicer, Bambu Studio and Cura can send files directly into the queue
+- **Filament that adds up** – Canvas slots and single spools linked to [Spoolman](https://github.com/Donkie/Spoolman), with the grams each print used deducted from the right spool, and a warning when the loaded filament doesn't match the job
+- **History and statistics** – every print with the picture taken when it ended, success rate, print time and filament per day, printer and material, CSV export
+- **Notifications** – browser push, ntfy, Telegram, Discord or a webhook, optionally with a camera picture
+- **Service logbook** – what you did to each printer, and a reminder when the next service is due
+- **Several users** – roles that decide what each person may do and which printers they see, and a Me page with their own prints and milestones
+- **Fits your setup** – MQTT with Home Assistant discovery, an external API, webhook buttons, spaghetti detection with your own Obico detector, backup and restore
+
+| Print queue (board) | Print requests |
 |---|---|
-| ![Spools stacked by brand, material and colour, with search and filters](docs/images/spools.png) | ![Stats: prints, success rate, print time and filament per day](docs/images/stats.png) |
-| **Me page** | **Advanced control** |
-| ![Me page: role, own prints with records and milestones](docs/images/me.png) | ![Advanced control panel: live temperatures, tabs for heat, fans, move, calibration and log](docs/images/advanced-control.png) |
-| **Service logbook** | **Settings** |
-| ![Service logbook: parts per printer counting down to their next service](docs/images/service.png) | ![Settings: account and access, printers and alerts, system, appearance](docs/images/settings.png) |
+| ![Queue board: Inbox with print requests, Waiting jobs with projects and priorities, one lane per printing printer, prints to check and finished prints with their end picture](docs/images/queue-board.png) | ![Print requests: each request with who asked, its link, colour and how many, and where it is from New to Done](docs/images/requests.png) |
+| **The public request page** | **Filament spools (Spoolman)** |
+| ![The request page for people without a login: what they would like, a link to the model, colour, how many and when they need it](docs/images/ask.png) | ![Spools stacked by brand, material and colour, with search, filters and where each spool is](docs/images/spools.png) |
+| **Stats and history** | **Me page** |
+| ![Stats: prints, success rate, print time and filament per day, by material and printer, results and why prints stopped](docs/images/stats.png) | ![Me page: role, own prints with records and milestones](docs/images/me.png) |
+| **Advanced control (CC2)** | **Service logbook** |
+| ![Advanced control panel: live temperatures, tabs for heat, fans, move, calibration and log](docs/images/advanced-control.png) | ![Service logbook: parts per printer counting down to their next service](docs/images/service.png) |
 
 > **Branches**
 > - `main` — latest stable release. This is what the Docker image (`ghcr.io/tharje/spooler-v2:latest`) is built from.
@@ -42,37 +59,50 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 
 ## Features
 
-- **Live status** – idle, preparing, printing, paused, complete, cancelled, error – with what the printer is doing while it prepares (heating nozzle/bed, homing, leveling, loading filament …) and the cause and error code when a print pauses or fails
-- **Camera feed** – MJPEG stream from each printer, proxied through Spooler behind auth
-- **Temperature monitoring** – nozzle, bed and chamber with live target values
-- **Print progress** – layer count (`Layer 25 / 120`), percentage, elapsed and remaining time
-- **Print speed control** – adjust speed while printing or paused (CC1 and CC2)
-- **Print options** – preview thumbnail, build plate, time-lapse and bed levelling before starting a print
-- **File browser and upload** – list, upload, start and delete files stored on the printer
-- **Print queue** – queue G-code files for a printer type or one printer, with the next job at the top and ▲▼ to change the order; a job waits for a free printer and starts only when you tap **Plate clear – start**, which opens the start dialog to pick the filament slot for each tool and bed levelling, time-lapse and build plate; the job then shows **Printing** until the print is over, and **Done**, **Error** or **Stopped** after
-- **Print requests** (off by default) – family or friends with the **Family** role ask for a print with a link (Printables, Thingiverse …), model files or pictures, colour and how many; you get a notification and handle requests on a board (New, Approved, In queue, Printing, Done, Declined), approve or decline with a short reply, and add the g-code to the queue from the card. The card then follows the queue job by itself, and the person who asked sees where their request is and can choose to be told when it moves along
-- **Canvas / AMS multi-material** – shows filament slots; link each slot to a Spoolman spool for per-tray deduction
-- **Filament tracking** – live mm/g per print; deducts from the correct spool on tray changes. A printer that reports no extrusion (the CC1 on newer firmware) is booked with the slicer's estimate from the file, scaled to the layers printed if it stopped early, and the history marks it as an estimate
-- **Stats & history** – statistics per period and printer, every past print with the picture taken when it ended, its details and a reference number you can put on it; CSV export
-- **Notifications** – browser push, ntfy, Telegram, Discord or any webhook, for print started/complete/cancelled/paused/error, filament runout, printer offline/online, hot nozzle, nozzle or bed cooled down, layer checkpoint and low spool, optionally with a camera picture. Each user picks their own events and gets push only on their own devices
-- **Service logbook** – note what you have done to each printer (lubrication, nozzle, belt …) and get a reminder after a set number of print hours or days. Click a printer to see its parts counting down, its past print errors with codes, and (for supported printers) a full reference list of known error codes with what each one means; the total print hours of a printer can be edited.
-- **Spaghetti detection** (optional) – watches running prints through the camera with an [Obico](https://github.com/TheSpaghettiDetective/obico-server) detector that you run yourself, and notifies you with a picture if a print looks like it is failing ([docs/spaghetti-detection.md](docs/spaghetti-detection.md))
-- **New version notice** (optional, off by default) – once a day Spooler asks GitHub whether a newer release exists and shows a small notice in the footer, with a Skip button. Nothing about you or your printers is sent, and nothing updates itself. Turn it on under Settings → Features.
-- **Picture collection** (optional, off by default) – saves camera pictures during prints to a folder you choose, with Looks OK / Failing now buttons to label them, for building your own failure-detection data. Nothing is sent anywhere.
-- **Automatic light** – per printer (Centauri Carbon): light on when a print starts, off when it ends
-- **External API** – let other programs (for example a CRM) read the print history and pictures and set reference numbers, using API keys ([docs/external-api.md](docs/external-api.md))
-- **Controls** – pause, resume, stop, light toggle
-- **Advanced control** (optional, off by default, Centauri Carbon 2) – set nozzle and bed temperature and fan speeds, move and home the axes, run auto leveling, PID calibration and the resonance test, with an idle guard that switches forgotten heating off and a log of who did what
-- **Auto-discovery** – finds printers on the local network automatically
-- **Persistence** – printers, history and spool data saved between restarts
-- **Authentication** – password-protected login; first-time setup via the web UI, no terminal needed
-- **Users and roles** – several logins, each with a role (Admin, Operator, Viewer or one you make) that decides what they may do and which printers they see, and a **Me** page per user with their own prints, milestones and devices
-- **Spoolman integration** – filament spool inventory with auto-deduction after each print
-- **MQTT integration** (optional, off by default) – publishes your printers to your own MQTT broker for home automation: status, temperatures, progress, filament and camera snapshots, with optional Home Assistant auto-discovery, and notifications as an MQTT topic. Plain `mqtt://` (port 1883) and TLS `mqtts://` (port 8883) are both supported; for mqtts the broker's certificate is verified with the system CAs or a CA bundle file you configure. The camera takes a picture on every status change and refreshes at a configurable cadence while a print runs; between prints it rests
-- **Filament catalogue import** – import a brand's filament types (Elegoo and others) from SpoolmanDB
+### Printers
+
+- **Live status** – idle, preparing, printing, paused, complete, cancelled, error – with what the printer is doing while it prepares (heating, homing, leveling, loading filament …) and the cause and error code when a print pauses or fails
+- **Camera feed** – MJPEG stream from each printer, proxied through Spooler behind the login
+- **Progress** – layer, percentage, elapsed and remaining time, and the pauses the slicer put in the file marked on the progress bar with when each comes up
+- **Temperatures** – nozzle, bed and chamber with their targets
+- **Controls** – pause, resume, stop, print speed (CC1 and CC2) and the light, with an optional [automatic light](#automatic-light)
+- **Starting prints** – preview picture, build plate, time-lapse and bed levelling before a print starts; on a Canvas printer, pick the slot for each colour
+- **Files** – list, [upload](#file-upload), start and delete files on the printer
+- **Canvas / AMS multi-material** – the filament slots, each linkable to a Spoolman spool
+- **Auto-discovery** – finds printers on the local network
+- **[Advanced control](#advanced-control)** (optional, CC2) – temperatures, fans, moving and homing, auto leveling, PID and resonance test, with an idle guard for forgotten heating
+
+### Queue and requests
+
+- **[Print queue](#print-queue)** – jobs with the slicer's preview, print time and filament; priorities and due dates, projects, notes and reference numbers; when each job should be done; a list or a kanban board; nothing starts until you say the plate is clear
+- **[Upload from slicer](#upload-from-slicer)** (optional) – send files from the slicer straight into the queue's Inbox
+- **[Print requests](#print-requests)** (optional) – a request page for family, friends or a web shop; requests land in the queue's Inbox
+
+### Filament
+
+- **[Filament tracking](#filament-tracking)** – live grams per print, deducted from the right spool, also per Canvas slot. A printer that reports no extrusion (the CC1 on newer firmware) is booked with the slicer's estimate
+- **[Spoolman](#spoolman)** – the spool inventory, with low spool warnings and a retry queue when Spoolman can't be reached
+- **Filament catalogue import** – a brand's filament types (Elegoo and others) from SpoolmanDB
+
+### Keeping track
+
+- **[Stats & history](#stats--history)** – statistics per period and printer, every print with its end picture and a reference number, CSV export
+- **[Notifications](#notifications)** – browser push, ntfy, Telegram, Discord or a webhook for started, complete, paused, failed, filament runout, offline, hot nozzle, low spool and more, each user with their own choice; Telegram can also answer `/status`
+- **Service logbook** – what you did to each printer (lubrication, nozzle, belt …) and a reminder after a set number of print hours or days; each printer's past errors and a reference list of error codes
+- **[Spaghetti detection](docs/spaghetti-detection.md)** (optional) – watches running prints through the camera with an [Obico](https://github.com/TheSpaghettiDetective/obico-server) detector you run yourself
+- **[Picture collection](#picture-collection)** (optional) – saves camera pictures during prints, with labels, for your own failure-detection data
+
+### Users, access and integrations
+
+- **[Authentication](#authentication)** – password login, set up in the browser on first visit
+- **[Users and roles](#users-and-roles)** – Admin, Operator, Viewer, Family or your own roles, and a Me page per user
+- **[PWA](#install-as-pwa)** – installs as an app on Android and iOS; **HTTPS** with a self-signed certificate on port 8443, works with Tailscale serve
+- **MQTT integration** (optional) – status, temperatures, progress, filament and camera pictures to your own MQTT broker, with Home Assistant discovery; `mqtt://` and `mqtts://`
+- **[External API](#external-api)** – API keys for your own programs (print history, pictures, reference numbers, slicer upload, print requests)
+- **Webhook buttons** – your own buttons that call a webhook, with an optional bearer token for authenticated APIs (for example Home Assistant's REST API). A power button can also be a **Home Assistant** or **Shelly** switch: enter its address, press **Detect**, and pick the plug.
+- **[Backup & restore](#backup--restore)** – one zip with everything, automatic daily backups
+- **[New version notice](#new-version-notice)** (optional) – a small notice when a newer release is out; nothing about you is sent
 - **Feature switches** – turn camera, notifications, backups, Spoolman, upload, statistics and more on or off under Settings → Features
-- **PWA** – installable as a home screen app on Android and iOS
-- **HTTPS** – self-signed cert on port 8443; works with Tailscale serve out of the box
 
 > Some of this is new and still in testing on real hardware — notably the notification channels, Centauri Carbon 2 file upload, the status details for the Centauri Carbon 1, and the print pictures. If something misbehaves, use **Report bug** in the footer.
 
@@ -195,15 +225,16 @@ Printer configs are saved and reconnect automatically on restart.
 
 - Live filament usage (mm and grams) shown on each printer card while printing
 - All completed, cancelled and failed prints are logged and shown under **Stats → Prints**
-- **Single-material printers** – assign a Spoolman spool to the printer; used grams are deducted automatically after each print
+- **Single-material printers** – assign a Spoolman spool to the printer (pick the material first, then the spool); used grams are deducted automatically after each print
 - **Multi-material (Canvas/AMS)** – link each filament slot to a Spoolman spool; filament is tracked per tray and deducted from the correct spool when the active tray changes
 
 ---
 
 ## Backup & restore
 
-Settings → **Backup** lets you download a zip of your printers, history, spool-tray links and notification settings, and restore from one later.
+Settings → **Backup** lets you download a zip of what Spooler keeps, and restore from one later: printers, history, spool-tray links, users and roles, feature switches and integration settings, notification settings and channels, webhook buttons, the print queue's jobs (with their projects, notes, priorities, due dates and reference numbers), print requests, the service log and the Spoolman retry ledger.
 
+- **Include files** adds the large content too: the queue's g-code files and previews, the files sent with print requests, and the pictures of finished prints. Off by default; automatic backups leave them out.
 - Printer access codes (CC2 MQTT password, Moonraker/PrusaLink API key) are left out of the download by default — check **Include secrets** if you want them included.
 - Restoring overwrites current data with the backup's contents. A safety copy of whatever was there before is taken automatically first, in case you need to undo it.
 - Spooler **restarts immediately** after a successful restore to apply it everywhere — your browser will reconnect on its own after a few seconds.
@@ -214,6 +245,38 @@ Settings → **Backup** lets you download a zip of your printers, history, spool
 ## File upload
 
 Open a printer's file browser and use **Upload** (or drop a `.gcode`/`.gco`/`.bgcode` file on the box) to send a file to the printer, optionally starting the print right away. Supported on Elegoo CC1 and CC2, Moonraker and PrusaLink printers (CC2 upload follows the same method Elegoo's own slicer uses — chunked `PUT /upload` on port 80 — and is verified on a real CC2; Moonraker/PrusaLink are not yet verified on real printers). Files are streamed through `DATA_DIR/uploads/` (never held in memory) and deleted once sent; leftovers older than 24 h are removed at startup. The size limit is `SPOOLER_MAX_UPLOAD_MB` (default 500). Can be switched off under Settings → Features (`file_upload`).
+
+## Print queue
+
+Switch it on under Settings → **Features** → *Print queue*, then open **Queue** in the side menu. Add g-code files there (pick or drop them), [from your slicer](#upload-from-slicer), or from a file already on a printer.
+
+- **Jobs** – queue a file for a printer type or for one printer. Each job shows the slicer's preview picture and what the file says about it: print time, grams and metres of filament, filament type and colour, layers and layer height. A multicolour print lists each filament with its colour and grams.
+- **Order** – the next job is at the top; ▲▼ change the order. A job has a priority, **Urgent**, **High**, **Normal** or **Low**, set when you add it or under **Details**, which puts it ahead of or behind the others and shows as a badge (Normal shows none).
+- **Due dates** – give a job a **Due** date instead and Spooler sets the priority itself from the time left once the print time is taken off: under a day Urgent, under three days High, over two weeks Low, otherwise Normal, kept up to date as the date comes closer. The job shows when it is due, and **Late** in red once it has passed.
+- **Notes, projects and reference numbers** – a job can carry a short note ("start after the flow test"), a project ("Calibration") and a reference number (an order number, say), written when you add it or later with **Details**, also once it has printed, by whoever added it or may manage the queue. Each project gets its own colour, and tapping one shows only its jobs. When a queued job prints, its reference number becomes the print's **Reference number** in the history, and its project and note go along too; changing any of them on the job later changes the history entry as well.
+- **When it will be done** – above the list, each printer with jobs shows how many, their total print time and when it should be done, and each job shows its own **Done ~14:30** (and on which printer, when any of several could take it), counting from the print on now and the jobs ahead of it, with no time between prints for clearing the plate.
+- **Starting** – a job waits for a free printer and starts only when you tap **Plate clear – start**, which opens the start dialog: the filament slot for each tool, bed levelling, time-lapse and build plate. The job then shows **Printing**, with a progress bar that follows the printer card, until the print is over, and **Done**, **Error** or **Stopped** after it.
+- **Filament check** – with Spoolman on, a job still waiting gets a yellow warning when the spool in its printer (a linked Canvas slot, or the spool whose Spoolman location is the printer) is another material or has too little left for it, by the slicer's figure plus 5 %; with several possible printers it warns only when none of them has it. Pressing Start with the wrong material loaded asks **Start anyway?** first.
+- **After the print** – a finished job shows the picture taken when its print ended (tap it for the full size), **✓ OK** and **✗ Failed** for your own verdict on how it came out, which goes into the print's history entry too (tap again to clear it), and **Print again**, which queues the same file once more with its project, reference number and note.
+- **Board** – **Board** above the list shows the same jobs as a kanban board on this device: **Inbox**, **Waiting** (the job ready on a printer first, then the queue in order), **Printing** (one lane per printer), **Check it** (printed, no verdict yet) and **Finished**. Drag a waiting job to another place, or onto a printer to start it there: the usual start dialog opens and nothing starts until you press its button; a busy printer takes it next instead (**Any printer** on the job undoes that). Drag a print from Check it to Finished to mark it OK; on a phone, hold the card a moment before dragging. Every move has a button too.
+
+## Upload from slicer
+
+Off by default (Settings → **Features** → *Upload from slicer*). Send files from OrcaSlicer, Elegoo Slicer, PrusaSlicer, Bambu Studio or Cura straight into the queue:
+
+1. Create an API key with the scope **Upload to the queue** under Settings → **API access**.
+2. In the slicer, add Spooler as a physical printer with Host Type **Octo/Klipper** (OctoPrint), the URL `http://<spooler>:8080/octoprint` and that API key.
+
+**Upload** puts the file in the queue's **Inbox** (a column of its own on the board, a section at the top of the list), where it waits, without a printer, until you set what it needs and press **To queue** or drag it to Waiting. **Upload and print** puts it straight in the queue. The printer type comes from the printer model the slicer wrote in the file, and a folder in the name (`Garmin/stand.gcode`) becomes the project.
+
+## Print requests
+
+Off by default (Settings → **Features** → *Print requests*). People ask for a print with a link (Printables, MakerWorld, Thingiverse …), model files or pictures, the colour and material, how many, and when they need it by.
+
+- **From inside Spooler** – give family and friends a login with the **Family** role. They ask under **Requests** in the side menu and see where each request is.
+- **From outside, without a login** – the request page at `/ask` (for example `http://<spooler>:8080/ask`). Create an API key with the scope **Ask for prints** under Settings → **API access**; Spooler then shows a link with the key in it to share, or lets you download the page with the key filled in to put on another web server. Whoever asks gets a link to follow their request. A web shop can use the same API: `POST /api/external/v1/requests` with that key (see [docs/external-api.md](docs/external-api.md)).
+
+New requests land in the queue's **Inbox** and you get a notification. Approve or decline them there with a short reply, then add the g-code (or link a queue job that is already there): the request follows the queue job by itself through **In queue**, **Printing** and **Done**, with the planned start and end, and the person who asked can choose to be told when it moves along.
 
 ## Stats & history
 
@@ -237,6 +300,8 @@ Settings → **Notifications**. Under **Notification channels** switch on the pl
 - **Webhook** – every notification as JSON (`POST`) to an address you choose
 
 Then choose which events to be told about; started, paused, error, filament runout and complete can include a camera picture. The same event is sent at most once per printer every 10 minutes (finished and failed prints always are). Tokens and webhook addresses are stored in `DATA_DIR/integrations.json` and never shown again in the UI.
+
+**Telegram commands.** Switch on *Telegram commands* under Settings → Features (off by default) to ask the same bot about the printers from the chat set up above: `/status` gives every printer's state, file, progress, layer, time left and temperatures, with a camera picture; `/status CC1` gives one printer (the name or its beginning); `/picture CC1` sends a fresh camera picture (if the light is off, it is switched on for the picture and off again afterwards); `/help` lists the commands, which also show up in Telegram's command menu. Spooler fetches the messages from Telegram itself (no port has to be opened), answers only that chat (and topic, if one is set), and skips commands sent while it was off. The commands only read: nothing can control a printer from Telegram. Only one program can read a bot's messages, so don't use a bot that something else already reads from.
 
 **Per user.** With several users, each one chooses their own events under Settings → Notifications. Browser push goes only to that user's own devices, and only about printers they can see. The shared channels above (ntfy, Telegram, Discord, webhook) are set up by someone allowed to change settings and send the events chosen there. Users with permission to set up their own channels also get **My channels**: their own ntfy topic, Telegram chat (the shared bot can be used, so only a chat ID is needed), Discord or webhook, stored in `DATA_DIR/notification_channels.json` and, like the shared ones, never shown again in the UI.
 

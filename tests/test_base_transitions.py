@@ -472,6 +472,15 @@ def test_progress_from_a_tick_ratio_is_clamped_too(printer):
     assert printer.to_dict()["progress"] == 100
 
 
+def test_a_cc1s_own_progress_is_the_progress(printer):
+    """Seen 2026-12-03: layer 20 of 206 is 10 %, the CC1 itself said 13 %."""
+    printer.status = {"PrintInfo": {"Status": 13, "Progress": 13, "CurrentTicks": 720, "TotalTicks": 4428,
+                                    "CurrentLayer": 20, "TotalLayer": 206}}
+    assert printer.to_dict()["progress"] == 13
+    printer.status["PrintInfo"].update(Progress=0, CurrentLayer=206)     # finished: reads 0 again
+    assert printer.to_dict()["progress"] == 100
+
+
 async def test_base_control_stubs_report_unsupported(printer):
     """The base class carries the 'not supported' answer for every control
     command; only subclasses with real support override them. The advanced
@@ -798,3 +807,32 @@ async def test_a_reported_counter_always_wins_over_the_estimate(printer, tmp_pat
 
     entry = persistence.load_history()[0]
     assert entry["filament_mm"] == 1000.0 and "filament_estimated" not in entry
+
+
+@pytest.mark.asyncio
+async def test_a_cc1_passing_through_no_print_while_leveling_is_not_an_end(printer):
+    """CC1 with auto-leveling: preparing (20), then "no print" (0) for a moment
+    while CurrentStatus still says busy, then homing (1) and printing (13). One
+    print, no cancelled entry in between."""
+    job_queue = _queue_job_printing_on("pid1")
+    for code, mode in ((20, [8]), (0, [8]), (1, [1]), (13, [1])):
+        printer.status = {"PrintInfo": {"Status": code, "Filename": "a.gcode", "TotalExtrusion": 0},
+                          "CurrentStatus": mode}
+        await printer._check_print_transition()
+        await _drain()
+    assert persistence.load_history() == []
+    assert job_queue._load()[0]["status"] == "printing"
+    assert printer._last_print_status == 13 and printer._print_start_time is not None
+
+
+@pytest.mark.asyncio
+async def test_a_cc1_stopped_while_leveling_still_ends(printer):
+    _set_status(printer, 20, Filename="a.gcode", TotalExtrusion=0)
+    printer.status["CurrentStatus"] = [8]
+    await printer._check_print_transition()
+    printer.status = {"PrintInfo": {"Status": 0, "Filename": "a.gcode", "TotalExtrusion": 0}, "CurrentStatus": [0]}
+    await printer._check_print_transition()
+    history = persistence.load_history()
+    assert printer._last_print_status == 0
+    assert len(history) == 1 and history[0]["end_state"] == "cancelled"
+

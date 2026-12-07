@@ -54,7 +54,8 @@ def test_the_features_list_shows_it_locked_with_the_reason(control_feature, monk
 def test_other_features_are_untouched_by_the_login_rule(monkeypatch):
     monkeypatch.setattr(auth, "AUTH_ENABLED", False)
     for key, feat in features.FEATURES.items():
-        if not feat.requires_auth and key not in ("external_api", "spaghetti_detection", "dataset_collection", "update_check"):
+        if not feat.requires_auth and key not in ("external_api", "spaghetti_detection", "dataset_collection", "update_check",
+                                                    "telegram_commands"):
             assert features.is_enabled(key) is True, key
     features.set_enabled("external_api", True)       # needs a key, adds nothing to an open UI
     assert features.is_enabled("external_api")
@@ -161,6 +162,11 @@ def test_the_external_api_only_has_the_routes_it_documents():
     # the read side may list printers (no control), nothing else touches them
     reads = src[src.index("if path == base:"):]
     assert "send_cmd" not in reads and "upload_file" not in reads and "start_print_file" not in reads
+    # asking for prints (POST) goes only to the print requests, which never touch a printer either
+    assert src.count("self._external_requests(") == 1
+    asking = inspect.getsource(http_handler.SPHandler._external_requests)
+    for forbidden in ("send_cmd", "state.printers", "upload_file", "start_print_file", "set_light", "job_queue"):
+        assert forbidden not in asking
 
 
 def test_external_printer_list_exposes_state_only(monkeypatch):
@@ -171,7 +177,7 @@ def test_external_printer_list_exposes_state_only(monkeypatch):
     key, _ = api_tokens.create("r", "read")
     status, body = _call("GET", "/api/external/v1/printers", key)
     item = json.loads(body)["items"][0]
-    assert status == 200 and set(item) == {"id", "name", "type", "connected", "state"}
+    assert status == 200 and set(item) == {"id", "name", "type", "connected", "state", "trays"}
     assert b"s3cret" not in body and b"10.9.9.9" not in body
 
 

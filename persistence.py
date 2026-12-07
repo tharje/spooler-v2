@@ -3,6 +3,7 @@ File-backed persistence: printers list, print history, filament utilities.
 """
 
 import json
+import logging
 import re
 import math
 import os
@@ -77,6 +78,9 @@ def filament_mm_to_grams(mm: float, density: float = FILAMENT_DENSITY) -> float:
     return round(vol_cm3 * density, 1)
 
 
+log = logging.getLogger(__name__)
+
+
 def _atomic_write(path: Path, text: "str | bytes", mode: int | None = None) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -87,6 +91,8 @@ def _atomic_write(path: Path, text: "str | bytes", mode: int | None = None) -> N
         os.replace(tmp_name, path)
         if mode is not None:
             os.chmod(path, mode)
+        log.debug("[Persistence] %s (%d bytes)", path.name,
+                  len(text.encode() if isinstance(text, str) else text))
     except Exception:
         try:
             os.unlink(tmp_name)

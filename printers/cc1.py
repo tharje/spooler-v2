@@ -4,7 +4,9 @@ CC1 printer connection via WebSocket (SDCP protocol).
 
 import asyncio
 import json
+import logging
 import re
+from typing import Any
 
 import state
 from persistence import dump_raw_message
@@ -14,7 +16,9 @@ from printers.protocol import (
     CMD_ATTRS, CMD_CAMERA, CMD_CANVAS, CMD_HOME_AXIS, CMD_LIGHT, CMD_LIST_FILES, CMD_MOVE_AXIS, CMD_SET_STATUS,
     CMD_PAUSE, CMD_RESUME, CMD_START, CMD_STATUS, CMD_STOP, decode_printinfo, make_msg,
 )
-from spoolman import spoolman_assign, spoolman_set_location
+from spoolman import spoolman_set_location
+
+log = logging.getLogger(__name__)
 
 try:
     from websockets.asyncio.client import connect as ws_connect
@@ -90,16 +94,19 @@ class CC1Connection(PrinterConnection):
     # SDCP command. Limits are assumed (printer.cfg allows more).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber",
                               "move", "home", "home_axes"})
+    tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True}}
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, printer_type="cc1", **kwargs)
-        self.ws = None
+    def __init__(self, printer_id: str, ip: str, name: str,
+                 mainboard_id: str = "", access_code: str = "") -> None:
+        super().__init__(printer_id, ip, name, mainboard_id,
+                         printer_type="cc1", access_code=access_code)
+        self.ws: Any = None
         self._cached_filename     = ""
         self._prev_active_tray_id = -2   # sentinel: not yet seen
-        self._canvas_poll_task    = None
+        self._canvas_poll_task: asyncio.Task | None = None
         self._warned_slots        = False
-        self._start_ack           = None   # Future for the Ack of the pending start command
+        self._start_ack: asyncio.Future | None = None   # Future for the Ack of the pending start command
 
     async def connect(self) -> None:
         self._prev_active_tray_id = -2
@@ -111,7 +118,7 @@ class CC1Connection(PrinterConnection):
             self.ws = await ws_connect(url, ping_interval=None)
             self.connected = True
             self._warned_slots = False
-            print(f"[Printer {self.name}] Connected!")
+            log.info(f"[Printer {self.name}] Connected!")
             await self._broadcast_state()
             await self.send_cmd(CMD_ATTRS, {})
             await self.send_cmd(CMD_STATUS, {})
@@ -124,7 +131,7 @@ class CC1Connection(PrinterConnection):
             if " 500" in str(e):
                 # The CC1 accepts at most 5 WebSocket clients and answers the
                 # 6th with HTTP 500 "too many client" (reported by pycentauri).
-                print(f"[Printer {self.name}] HTTP 500 usually means the printer's 5 connection "
+                log.warning(f"[Printer {self.name}] HTTP 500 usually means the printer's 5 connection "
                       f"slots are taken (slicer, Elegoo app, web UI, Home Assistant ...). "
                       f"Close one of them and Spooler will connect on the next retry.")
                 if not self._warned_slots:
@@ -143,7 +150,7 @@ class CC1Connection(PrinterConnection):
             async for raw in self.ws:
                 await self._handle_message(raw)
         except Exception as e:
-            print(f"[Printer {self.name}] Disconnected: {e}")
+            log.info(f"[Printer {self.name}] Disconnected: {e}")
         finally:
             if self._canvas_poll_task:
                 self._canvas_poll_task.cancel()
@@ -240,7 +247,7 @@ class CC1Connection(PrinterConnection):
             await loop.run_in_executor(None, _send)
         except OSError as e:
             raise UploadError(f"Could not reach the printer: {e}") from e
-        print(f"[Printer {self.name}] CC1 upload of {remote_name} ({size} bytes) done")
+        log.info(f"[Printer {self.name}] CC1 upload of {remote_name} ({size} bytes) done")
         if start_after:
             return await self.start_print_file(remote_name)
         return True
@@ -254,7 +261,7 @@ class CC1Connection(PrinterConnection):
             prefix, bare = "/local", filename
         self._cached_filename = bare
         opts = print_opts or {}
-        print(f"[Printer {self.name}] CC1 start print: prefix={prefix!r} file={bare!r} opts={opts}")
+        log.info(f"[Printer {self.name}] CC1 start print: prefix={prefix!r} file={bare!r} opts={opts}")
         data = {
             "Filename":           bare,
             "StartLayer":         0,
@@ -276,7 +283,7 @@ class CC1Connection(PrinterConnection):
         if ack in (0, None):     # accepted, or no answer in time (older behaviour: assume sent)
             return True
         why = _ACK_MESSAGES.get(ack, f"error code {ack}")
-        print(f"[Printer {self.name}] CC1 command {CMD_START} rejected, Ack={ack}")
+        log.warning(f"[Printer {self.name}] CC1 command {CMD_START} rejected, Ack={ack}")
         await state.broadcast_to_browsers({
             "type": "error",
             "message": f"{self.name}: {_CMD_NAMES[CMD_START]} was rejected — {why}.",
@@ -305,7 +312,7 @@ class CC1Connection(PrinterConnection):
             await self.ws.send(json.dumps(msg))
             return True
         except Exception as e:
-            print(f"[Printer {self.name}] Send error: {e}")
+            log.warning(f"[Printer {self.name}] Send error: {e}")
             return False
 
     def _sync_spoolman_locations(self) -> None:
@@ -314,26 +321,25 @@ class CC1Connection(PrinterConnection):
                 spoolman_set_location(spool_id, self.id)
 
     def _apply_canvas(self, ci: dict) -> None:
-        """Store canvas_info in status and auto-assign spool on tray change."""
+        """Store canvas_info in status and account for a tray change."""
         self.status["canvas_info"] = ci
         active_tray = ci.get("active_tray_id", -1)
         if active_tray != self._prev_active_tray_id:
             from_idle = self._prev_active_tray_id < 0
             self._prev_active_tray_id = active_tray
             spool_id = (state.tray_map.get(self.id) or {}).get(str(active_tray)) if active_tray >= 0 else None
-            loop = asyncio.get_running_loop()
-            if active_tray >= 0:
-                loop.run_in_executor(None, spoolman_assign, self.id, spool_id)
             self._on_tray_change(spool_id, from_idle=from_idle)
-            print(f"[Printer {self.name}] Active tray changed → {active_tray}, spool {spool_id}")
+            log.info(f"[Printer {self.name}] Active tray changed → {active_tray}, spool {spool_id}")
 
-    async def _handle_message(self, raw: str) -> None:
+    async def _handle_message(self, raw: str | bytes) -> None:
         self._mark_seen()
         dump_raw_message(self.id, "cc1_ws", raw)
         try:
             msg = json.loads(raw)
         except Exception:
             return
+        log.debug("[Printer %s] cc1 message: %s (%d B)", self.name,
+                  ",".join(sorted(msg)[:4]) or "?", len(raw))
 
         if "Status" in msg and isinstance(msg["Status"], dict):
             prev_canvas = self.status.get("canvas_info")
@@ -387,7 +393,7 @@ class CC1Connection(PrinterConnection):
                 self._start_ack.set_result(ack)     # start_print_file reports (and retries) it
             elif ack not in (0, None):
                 why = _ACK_MESSAGES.get(ack, f"error code {ack}")
-                print(f"[Printer {self.name}] CC1 command {cmd} rejected, Ack={ack}")
+                log.warning(f"[Printer {self.name}] CC1 command {cmd} rejected, Ack={ack}")
                 await state.broadcast_to_browsers({
                     "type": "error",
                     "message": f"{self.name}: {_CMD_NAMES.get(cmd, 'Command')} was rejected — {why}.",
@@ -399,7 +405,7 @@ class CC1Connection(PrinterConnection):
         elif cmd in (CMD_LIGHT, CMD_MOVE_AXIS, CMD_HOME_AXIS):
             ack = payload.get("Ack") if isinstance(payload, dict) else None
             if ack not in (0, None):
-                print(f"[Printer {self.name}] CC1 command {cmd} rejected, Ack={ack}")
+                log.info(f"[Printer {self.name}] CC1 command {cmd} rejected, Ack={ack}")
                 what = {CMD_MOVE_AXIS: "Move", CMD_HOME_AXIS: "Homing"}.get(cmd, "Setting")
                 await state.broadcast_to_browsers({
                     "type": "error", "message": f"{self.name}: {what} was rejected by the printer (code {ack}).",
@@ -408,7 +414,7 @@ class CC1Connection(PrinterConnection):
         elif cmd == CMD_CANVAS:
             ack = payload.get("Ack", 0)
             if ack != 0:
-                print(f"[Printer {self.name}] Canvas cmd error Ack={ack}")
+                log.warning(f"[Printer {self.name}] Canvas cmd error Ack={ack}")
             else:
                 # Response may wrap data under a key or be flat
                 ci = (payload.get("canvas_info")
@@ -418,20 +424,18 @@ class CC1Connection(PrinterConnection):
                     ci = payload  # flat — the payload IS the canvas_info
                 if isinstance(ci, dict) and ci.get("canvas_list"):
                     self._apply_canvas(ci)
-                    if state.DEBUG:
-                        print(f"[Printer {self.name}] Canvas: {len(ci.get('canvas_list', []))} canvas(es), "
+                    log.debug(f"[Printer {self.name}] Canvas: {len(ci.get('canvas_list', []))} canvas(es), "
                               f"active_tray={ci.get('active_tray_id', -1)}")
                 else:
-                    if state.DEBUG:
-                        print(f"[Printer {self.name}] Canvas cmd 324 raw payload: {json.dumps(payload)[:400]}")
+                    log.debug(f"[Printer {self.name}] Canvas cmd 324 raw payload: {json.dumps(payload)[:400]}")
         elif cmd == CMD_LIST_FILES:
             file_list = payload.get("FileList") or []
             if file_list and all(f.get("type") == 0 for f in file_list):
                 await self.send_cmd(CMD_LIST_FILES, {"Url": "/local", "IsDir": True})
                 return
-            if state.DEBUG and file_list:
-                print(f"[CC1 file_list] first item keys: {list(file_list[0].keys())}")
-                print(f"[CC1 file_list] first item: {json.dumps(file_list[0])[:400]}")
+            if file_list:
+                log.debug(f"[CC1 file_list] first item keys: {list(file_list[0].keys())}")
+                log.debug(f"[CC1 file_list] first item: {json.dumps(file_list[0])[:400]}")
             files = []
             for f in file_list:
                 if not isinstance(f, dict) or not f.get("name"):

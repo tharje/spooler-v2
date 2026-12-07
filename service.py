@@ -107,9 +107,9 @@ def _task_view(t: dict, hours: float, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     since_h = round(max(0.0, hours - (t.get("done_at_hours") or 0)), 1)
     if t.get("interval_days"):
-        unit, interval, since = "days", t["interval_days"], _days_since(t, now)
+        unit, interval, since = "days", float(t["interval_days"]), float(_days_since(t, now))
     else:
-        unit, interval, since = "hours", t["interval_hours"], since_h
+        unit, interval, since = "hours", float(t["interval_hours"]), since_h
     return {**{k: t.get(k) for k in ("id", "printer_id", "name", "kind", "interval_hours", "interval_days", "last_done")},
             "unit": unit, "interval": interval, "since": since, "hours_since": since_h,
             "remaining": round(interval - since, 1), "due": since >= interval}
@@ -158,7 +158,8 @@ def overview(printers: dict | None = None) -> dict:
         if x.get("printer_id") not in ids:
             ids.append(x.get("printer_id"))
     hours = {pid: print_hours(pid, hist, data) for pid in ids}
-    types_in_use = {_printer_info(printers, pid).get("type") for pid in ids} - {None}
+    types_in_use = {t for t in (_printer_info(printers, pid).get("type") for pid in ids)
+                    if isinstance(t, str)}
     return {
         "kinds": list(KINDS),
         "printers": [{"id": pid, "name": _printer_info(printers, pid).get("name") or pid,

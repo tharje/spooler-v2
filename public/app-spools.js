@@ -172,6 +172,7 @@ function renderSpoolPanel() {
 function openSpoolPicker(printerId) {
   currentPickerPrinterId = printerId;
   currentPickerTrayId    = null;
+  currentPickerMaterial  = null;
   const printer = printers[printerId];
   document.getElementById("spool-picker-title").textContent =
     `Assign Spool – ${printer?.name || printerId}`;
@@ -182,6 +183,7 @@ function openSpoolPicker(printerId) {
 function openTrayPicker(printerId, trayId) {
   currentPickerPrinterId = printerId;
   currentPickerTrayId    = trayId;
+  currentPickerMaterial  = null;
   const printer = printers[printerId];
   document.getElementById("spool-picker-title").textContent =
     `Link Spool – ${printer?.name || printerId} · Slot ${trayId + 1}`;
@@ -239,22 +241,77 @@ function renderPickerList(printerId) {
     : `assignSpool('${escAttr(printerId)}', null)`;
   const noneSelected = currentLinked == null;
 
-  const rows = spools.map(s => {
+  const noneRow = `
+    <div class="spool-pick-item${noneSelected ? " selected" : ""}" onclick="${noneClick}">
+      <div class="spool-dot" style="background:var(--border)"></div>
+      <div class="spool-pick-info"><div class="spool-pick-name">${noneLabel}</div></div>
+      ${noneSelected ? '<span class="spool-check">✓</span>' : ""}
+    </div>`;
+
+  // Step 1: the material. Skipped when every spool is the same material.
+  const byMaterial = _spoolsByMaterial();
+  const materials  = [...byMaterial.keys()];
+  if (materials.length > 1 && currentPickerMaterial == null) {
+    const linked = spools.find(s => s.id === currentLinked);
+    const linkedMaterial = linked ? _spoolMaterial(linked) : null;
+    list.innerHTML = noneRow + materials.map(m => {
+      const group = byMaterial.get(m);
+      const dots = group.slice(0, 12).map(s =>
+        `<span class="spool-mat-dot" style="background:${escAttr(spoolColorHex(s))}"></span>`).join("");
+      return `<div class="spool-pick-item spool-pick-material${m === linkedMaterial ? " selected" : ""}"
+                   data-material="${escAttr(m)}">
+        <div class="spool-pick-info">
+          <div class="spool-pick-name">${escHtml(m)} <span class="spool-mat-count">(${group.length})</span></div>
+          <div class="spool-mat-dots">${dots}</div>
+        </div>
+        <span class="spool-mat-next">›</span>
+      </div>`;
+    }).join("");
+    list.querySelectorAll("[data-material]").forEach(el => el.addEventListener("click", () => {
+      currentPickerMaterial = el.dataset.material;
+      renderPickerList(printerId);
+    }));
+    return;
+  }
+
+  // Step 2: the spools of that material (all of them when there is only one).
+  const shown = materials.length > 1 ? (byMaterial.get(currentPickerMaterial) || []) : spools;
+  const rows = shown.map(s => {
     const isSelected = s.id === currentLinked || (!isTray && printerByLocation(spoolAssignedTo(s))?.id === printerId);
     const click = isTray
       ? `linkTray('${escAttr(printerId)}', ${currentPickerTrayId}, ${s.id})`
       : `assignSpool('${escAttr(printerId)}', '${escAttr(s.id)}')`;
     return spoolRow(s, click, isSelected);
   });
+  const back = materials.length > 1
+    ? `<div class="spool-pick-item spool-pick-back" id="spool-pick-back">
+        <span class="spool-mat-next">‹</span>
+        <div class="spool-pick-info"><div class="spool-pick-name">Materials</div>
+          <div class="spool-pick-meta">${escHtml(currentPickerMaterial)}</div></div>
+      </div>` : noneRow;
 
-  list.innerHTML = `
-    <div class="spool-pick-item${noneSelected ? " selected" : ""}" onclick="${noneClick}">
-      <div class="spool-dot" style="background:var(--border)"></div>
-      <div class="spool-pick-info"><div class="spool-pick-name">${noneLabel}</div></div>
-      ${noneSelected ? '<span class="spool-check">✓</span>' : ""}
-    </div>
-    ${rows.join("")}
-  `;
+  list.innerHTML = back + rows.join("");
+  document.getElementById("spool-pick-back")?.addEventListener("click", () => {
+    currentPickerMaterial = null;
+    renderPickerList(printerId);
+  });
+}
+
+function _spoolMaterial(s) {
+  return (s.filament?.material || "").trim() || "Other";
+}
+
+// The spools grouped by material, materials in alphabetical order ("Other" last).
+function _spoolsByMaterial() {
+  const groups = new Map();
+  for (const s of spools) {
+    const m = _spoolMaterial(s);
+    if (!groups.has(m)) groups.set(m, []);
+    groups.get(m).push(s);
+  }
+  const names = [...groups.keys()].sort((a, b) =>
+    (a === "Other") - (b === "Other") || a.localeCompare(b, undefined, { sensitivity: "base" }));
+  return new Map(names.map(n => [n, groups.get(n)]));
 }
 
 async function assignSpool(printerId, spoolId) {

@@ -69,6 +69,7 @@ async function loadRequests() {
     }
     _setRequestsBadge();
     if (requestsPanel.classList.contains("open")) renderRequests();
+    if (typeof renderQueue === "function" && queuePanel.classList.contains("open")) renderQueue();
   } catch (_) { /* server not ready, or the feature was just turned off */ }
 }
 
@@ -89,6 +90,33 @@ function _reqHost(link) {
   try { return new URL(link).hostname.replace(/^www\./, ""); } catch (_) { return link; }
 }
 
+// Who asked: a Spooler user, or a name given on the request page outside.
+function _reqWho(r) {
+  return r.owner || (r.name ? `${r.name} (outside)` : "someone");
+}
+
+function _reqDay(sec, withTime) {
+  const d = new Date(sec * 1000);
+  return d.toLocaleString([], withTime ? { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }
+                                       : { weekday: "short", day: "numeric", month: "short" });
+}
+
+// When it's needed, and when the queue's schedule says it will be printed.
+function _reqDatesHtml(r) {
+  const out = [];
+  const e = r.estimate;
+  if (r.stage === "printing" && e && e.end) out.push(`Printing, done about ${_reqDay(e.end, true)}`);
+  else if (r.stage === "queued" && e) {
+    out.push(e.start && e.end ? `Should be printed ${_reqDay(e.start, true)}, done about ${_reqDay(e.end, true)}`
+      : e.start ? `Should start about ${_reqDay(e.start, true)}` : "No time estimate yet");
+  }
+  if (r.needed_by) {
+    const late = !["done", "declined"].includes(r.stage) && (e && e.end ? e.end > r.needed_by : r.needed_by * 1000 < Date.now());
+    out.push(`<span class="${late ? "req-late" : ""}">Needed by ${escHtml(_reqDay(r.needed_by, false))}</span>`);
+  }
+  return out.length ? `<div class="req-dates">${out.map(t => t.startsWith("<span") ? t : escHtml(t)).join(" · ")}</div>` : "";
+}
+
 function _reqFileUrl(r, f) {
   return `/api/requests/${encodeURIComponent(r.id)}/files/${encodeURIComponent(f.name)}`;
 }
@@ -104,6 +132,7 @@ function _reqDetailsHtml(r) {
     ? ` on ${(printers[r.job.printer_id] || {}).name || r.job.printer_id}` : ""}` : "";
   const link = /^https?:\/\//i.test(r.link || "") ? r.link : "";
   return `
+    ${_reqDatesHtml(r)}
     ${link ? `<div class="req-link"><a href="${escAttr(link)}" target="_blank" rel="noopener noreferrer">${escHtml(_reqHost(link))} ↗</a></div>` : ""}
     ${chips.length ? `<div class="req-chips">${chips.map(c => `<span class="req-chip">${escHtml(c)}</span>`).join("")}</div>` : ""}
     ${r.note ? `<div class="req-note">${escHtml(r.note)}</div>` : ""}
@@ -144,6 +173,44 @@ function _reqManageActionsHtml(r) {
   if (r.stage === "done" || r.stage === "declined") out.push(b("reopen", "Reopen"));
   if (r.stage !== "queued" && r.stage !== "printing") out.push(b("delete", "Delete"));
   return out.join("");
+}
+
+// ── In the queue's Inbox ─────────────────────────────────────────────────────
+// Whoever handles requests meets the new and approved ones in the queue's
+// Inbox, beside the files sent from a slicer: approve or decline a new one,
+// then give an approved one its g-code, which puts it in the queue.
+function reqInboxItems() {
+  if (!_reqManage || !featureEnabled("print_requests")) return [];
+  return _reqs.filter(r => r.stage === "new" || r.stage === "approved");
+}
+
+function _reqInboxActionsHtml(r) {
+  const id = escAttr(r.id);
+  const b = (act, label, cls = "btn-secondary") =>
+    `<button class="btn ${cls} btn-sm" data-req-act="${act}" data-req="${id}">${label}</button>`;
+  if (r.stage === "new") return b("approve", "Approve", "btn-primary") + b("decline", "Decline");
+  const jobs = _reqLinkableJobs();
+  return `<label class="btn btn-primary btn-sm req-upload">Add g-code
+      <input type="file" accept=".gcode,.gco,.bgcode" data-req-gcode="${id}" hidden /></label>
+    ${jobs.length ? `<select class="req-linker" data-req-job="${id}" aria-label="Link a queue job">
+        <option value="">Or link a job…</option>
+        ${jobs.map(j => `<option value="${escAttr(j.id)}">${escHtml(j.filename)}</option>`).join("")}
+      </select>` : ""}
+    ${b("decline", "Decline")}`;
+}
+
+function reqInboxCardHtml(r) {
+  return `<div class="queue-job queue-req" data-req-card="${escAttr(r.id)}">
+    <div class="queue-job-main">
+      <div class="queue-job-name"><span class="queue-req-tag${r.stage === "approved" ? " is-approved" : ""}">${
+        r.stage === "new" ? "Request" : "Approved"}</span>${escHtml(r.title)}</div>
+      <div class="queue-job-reqs">${escHtml(`From ${_reqWho(r)} · ${_reqWhen(r.created_at)}`)}${r.email
+        ? ` · <a href="mailto:${escAttr(r.email)}">${escHtml(r.email)}</a>` : ""}</div>
+      ${_reqDetailsHtml(r)}
+      ${r.stage === "approved" ? '<div class="queue-job-reqs">Slice it and add the g-code: it goes into the queue</div>' : ""}
+    </div>
+    <div class="queue-job-actions">${_reqInboxActionsHtml(r)}</div>
+  </div>`;
 }
 
 function _reqCardHtml(r) {
@@ -194,6 +261,35 @@ function _reqMineHtml() {
   </div>`).join("");
 }
 
+// Everyone's requests, for whoever handles them, newest first: where each one
+// is. New and approved ones are handled in the queue's Inbox; what is left
+// here is following them, and reopening, unlinking or deleting.
+function _reqAllHtml() {
+  const waiting = reqInboxItems().length;
+  const head = `<div class="service-card req-inbox-note">
+    <span>${waiting ? `${waiting} waiting in the queue's Inbox` : "New requests land in the queue's Inbox"}:
+      approve or decline them there, and add the g-code to queue them.</span>
+    <button class="btn btn-secondary btn-sm" data-req-open-queue="1">Open the queue</button>
+  </div>`;
+  if (!_reqs.length) return head + '<div class="service-card"><p class="service-empty">No requests yet.</p></div>';
+  return head + '<div class="service-h">All requests</div>' + _reqs.map(r => {
+    const id = escAttr(r.id);
+    const b = (act, label) => `<button class="btn btn-secondary btn-sm" data-req-act="${act}" data-req="${id}">${label}</button>`;
+    const acts = [];
+    if (r.stage === "approved") acts.push(b("done", "Mark done"));
+    if (r.stage === "queued" || r.stage === "printing") acts.push(b("unlink", "Unlink"));
+    if (r.stage === "done" || r.stage === "declined") acts.push(b("reopen", "Reopen"));
+    if (r.stage !== "queued" && r.stage !== "printing") acts.push(b("delete", "Delete"));
+    return `<div class="service-card req-mine" data-req-card="${id}">
+      <div class="req-title">${escHtml(r.title)}</div>
+      <div class="req-meta">${escHtml(_reqWho(r))} · ${escHtml(_reqWhen(r.created_at))}</div>
+      ${_reqStepsHtml(r)}
+      ${_reqDetailsHtml(r)}
+      <div class="req-actions">${acts.join("")}</div>
+    </div>`;
+  }).join("");
+}
+
 function _reqFormHtml(open) {
   return `<details class="queue-form" id="req-form"${open ? " open" : ""}>
     <summary>Ask for a print</summary>
@@ -203,6 +299,7 @@ function _reqFormHtml(open) {
       <label>Colour<input id="req-colour" type="text" maxlength="60" placeholder="e.g. Red" /></label>
       <label>Material<input id="req-material" type="text" maxlength="60" placeholder="Don't know? Leave it" /></label>
       <label>How many<input id="req-quantity" type="number" min="1" max="100" value="1" /></label>
+      <label>Needed by (optional)<input id="req-needed-by" type="date" /></label>
       <label class="req-wide">Anything else?<textarea id="req-note" maxlength="2000" rows="3" placeholder="Size, who it's for, when you need it …"></textarea></label>
       <label class="req-wide">Model files or pictures (optional)<input id="req-files" type="file" multiple accept="${_REQ_FILE_TYPES}" /></label>
     </div>
@@ -216,7 +313,7 @@ function _reqFormHtml(open) {
 }
 
 // A refresh while someone is typing must not wipe the form.
-const _REQ_FORM_IDS = ["req-title", "req-link", "req-colour", "req-material", "req-quantity", "req-note", "req-notify"];
+const _REQ_FORM_IDS = ["req-title", "req-link", "req-colour", "req-material", "req-quantity", "req-needed-by", "req-note", "req-notify"];
 function _reqKeepForm() {
   const out = {};
   for (const id of _REQ_FORM_IDS) {
@@ -243,7 +340,8 @@ function renderRequests() {
   const files = document.getElementById("req-files")?.files;
   const keep = _reqKeepForm();
   host.innerHTML = _reqFormHtml(formOpen)
-    + (_reqManage ? _reqBoardHtml() : `<div class="service-h">My requests</div>${_reqMineHtml()}`);
+    + (_reqManage ? (featureEnabled("job_queue") ? _reqAllHtml() : _reqBoardHtml())
+                  : `<div class="service-h">My requests</div>${_reqMineHtml()}`);
   _reqRestoreForm(keep);
   if (files?.length) document.getElementById("req-files").files = files;
 }
@@ -261,12 +359,13 @@ async function _reqSend() {
     const d = await _reqCall("POST", "/api/requests", {
       title: v("req-title"), link: v("req-link"), colour: v("req-colour"), material: v("req-material"),
       quantity: v("req-quantity") || 1, note: v("req-note"), notify: document.getElementById("req-notify").checked,
+      needed_by: v("req-needed-by") ? Math.round(new Date(v("req-needed-by") + "T23:59").getTime() / 1000) : null,
     });
     for (const [n, f] of files.entries()) {
       await _reqUpload(`/api/requests/${encodeURIComponent(d.request.id)}/files?name=${encodeURIComponent(f.name)}`, f,
         p => { status.textContent = `Sending file ${n + 1} of ${files.length}: ${Math.round(p * 100)}%`; });
     }
-    ["req-title", "req-link", "req-colour", "req-material", "req-note", "req-files"].forEach(id => { document.getElementById(id).value = ""; });
+    ["req-title", "req-link", "req-colour", "req-material", "req-needed-by", "req-note", "req-files"].forEach(id => { document.getElementById(id).value = ""; });
     document.getElementById("req-quantity").value = 1;
     toast("Request sent");
     status.textContent = "";
@@ -298,7 +397,8 @@ async function _reqAct(id, act) {
 // material and quantity, and the new job is linked to it.
 async function _reqQueueGcode(r, file) {
   const params = new URLSearchParams({ name: file.name, material: r.material || "", colour: r.colour || "",
-                                       quantity: r.quantity || 1 });
+                                       quantity: r.quantity || 1, due: r.needed_by || "",
+                                       note: `Request from ${_reqWho(r)}: ${r.title}`.slice(0, 500) });
   toast(`Uploading ${file.name}…`);
   const d = await _reqUpload(`/api/queue/upload?${params}`, file);
   await _reqCall("PATCH", `/api/requests/${encodeURIComponent(r.id)}`, { action: "link", job_id: d.job.id });
@@ -306,14 +406,16 @@ async function _reqQueueGcode(r, file) {
   if (typeof loadQueue === "function") loadQueue();
 }
 
-document.getElementById("requests-body").addEventListener("click", ev => {
+// The same buttons work on the Requests page and on the request cards in the queue's Inbox.
+function _reqOnClick(ev) {
   const t = ev.target.closest("button");
   if (!t) return;
   if (t.id === "btn-req-send") _reqSend();
+  else if (t.dataset.reqOpenQueue) showPage("queue");
   else if (t.dataset.reqAct) _reqAct(t.dataset.req, t.dataset.reqAct).then(loadRequests).catch(e => toast(e.message, true));
-});
+}
 
-document.getElementById("requests-body").addEventListener("change", ev => {
+function _reqOnChange(ev) {
   const t = ev.target;
   if (t.dataset.reqNotify) {
     _reqCall("PATCH", `/api/requests/${encodeURIComponent(t.dataset.reqNotify)}`, { notify: t.checked })
@@ -330,7 +432,12 @@ document.getElementById("requests-body").addEventListener("change", ev => {
     t.blur();
     if (r) _reqQueueGcode(r, file).then(loadRequests).catch(e => toast(e.message, true));
   }
-});
+}
+
+for (const id of ["requests-body", "queue-body"]) {
+  document.getElementById(id).addEventListener("click", _reqOnClick);
+  document.getElementById(id).addEventListener("change", _reqOnChange);
+}
 
 // The menu button: when the feature is on and you may ask for (or handle) requests.
 // Called when the features or your permissions arrive.
@@ -345,11 +452,11 @@ const openRequests = () => {
   requestsPanel.classList.add("open");
   renderRequests();
   loadRequests();
-  clearInterval(_reqTimer);
-  _reqTimer = setInterval(loadRequests, 20000);
 };
 const closeRequests = () => {
   requestsPanel.classList.remove("open");
-  clearInterval(_reqTimer);
-  _reqTimer = null;
 };
+// New requests show up on the Requests page and in the queue's Inbox while either is open.
+_reqTimer = setInterval(() => {
+  if (requestsPanel.classList.contains("open") || queuePanel.classList.contains("open")) loadRequests();
+}, 20000);

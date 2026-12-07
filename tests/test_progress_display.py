@@ -37,6 +37,17 @@ def test_cc1_ticks_are_seconds_so_layers_still_decide():
     assert _progress({"CurrentTicks": 1200, "TotalTicks": 3600, "CurrentLayer": 50, "TotalLayer": 100}) == 50
 
 
+def test_a_cc1s_own_progress_wins_over_layers():
+    # seen on 2026-12-03: layer 20 of 206 (10 %), 720 of 4428 s, the CC1 itself says 13 %
+    assert _progress({"Progress": 13, "CurrentTicks": 720, "TotalTicks": 4428,
+                      "CurrentLayer": 20, "TotalLayer": 206}) == 13
+
+
+def test_a_finished_cc1_reading_0_again_falls_back_to_layers():
+    assert _progress({"Progress": 0, "CurrentTicks": 3352, "TotalTicks": 3352,
+                      "CurrentLayer": 200, "TotalLayer": 200}) == 100
+
+
 def test_cc1_without_layers_uses_the_time():
     assert _progress({"CurrentTicks": 900, "TotalTicks": 3600, "TotalLayer": 0}) == 25
 

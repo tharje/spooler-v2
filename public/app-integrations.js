@@ -36,7 +36,7 @@ function _renderApiTokens() {
     const info = _el("div", "api-key-info");
     info.append(_el("strong", null, t.name));
     info.append(_el("span", "api-key-meta",
-      `${t.scope === "write" ? "Read + change references" : "Read only"} · ${t.hint} · created ${_fmtWhen(t.created).slice(0, 10)} · ` +
+      `${({ write: "Read + change references", upload: "Upload to the queue", requests: "Ask for prints" })[t.scope] || "Read only"} · ${t.hint} · created ${_fmtWhen(t.created).slice(0, 10)} · ` +
       (t.last_used ? `last used ${_fmtWhen(t.last_used)}` : "never used")));
     const del = _el("button", "btn btn-secondary btn-sm", "Revoke");
     del.type = "button";
@@ -92,12 +92,52 @@ document.getElementById("btn-api-create")?.addEventListener("click", async () =>
   box.replaceChildren(_el("strong", null, `Key for "${d.token.name}" — copy it now`),
                       _el("p", "report-desc", "This is the only time it is shown. If you lose it, revoke it and create a new one."),
                       code, copy);
+  if (scope === "upload") {
+    // what to type in the slicer's physical printer dialog
+    box.append(_el("p", "report-desc",
+      `In the slicer, add a physical printer: Host Type "Octo/Klipper" (OctoPrint), URL ${location.origin}/octoprint, ` +
+      "and this key as the API key. Upload sends a file to the queue's Inbox; Upload and print puts it straight in the queue."));
+  }
+  if (scope === "requests") _requestPageHelp(box, d.key);
   box.hidden = false;
-  if (!featureEnabled("external_api")) toast("The key is created, but API access is still switched off above", true);
+  const needs = { upload: ["slicer_upload", "Upload from slicer is still switched off under Features"],
+                  requests: ["print_requests", "Print requests are still switched off under Features"] }[scope]
+    || ["external_api", "API access is still switched off above"];
+  if (!featureEnabled(needs[0])) toast(`The key is created, but ${needs[1]}`, true);
   _apiTokens.push(d.token);
   _renderApiTokens();
 });
 
+
+// A "requests" key goes in the request page (/ask): a link to Spooler's own
+// copy with the key in it, or the page to download with the key filled in, to
+// put on another web server.
+function _requestPageHelp(box, key) {
+  const link = `${location.origin}/ask#key=${encodeURIComponent(key)}`;
+  const linkCode = _el("code", null, link);
+  const copy = _el("button", "btn btn-secondary btn-sm", "Copy link");
+  copy.type = "button";
+  copy.addEventListener("click", () => navigator.clipboard.writeText(link).then(() => toast("Link copied"),
+                                                                              () => toast("Select and copy the link", true)));
+  const dl = _el("button", "btn btn-secondary btn-sm", "Download the page");
+  dl.type = "button";
+  dl.addEventListener("click", async () => {
+    const html = await (await fetch("/ask")).text();
+    const filled = html.replace('const SPOOLER_URL = "";', `const SPOOLER_URL = ${JSON.stringify(location.origin)};`)
+                       .replace('const API_KEY = "";', `const API_KEY = ${JSON.stringify(key)};`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([filled], { type: "text/html" }));
+    a.download = "ask-for-a-print.html";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  box.append(_el("p", "report-desc",
+    "The request page: share this link. Opened once, the page remembers the key on that device. " +
+    "Anyone with it can ask for prints and follow their own; they land in the queue's Inbox."),
+    linkCode, copy,
+    _el("p", "report-desc", "Or put the page on another web server: download it with this key and address filled in. " +
+      "A web shop uses the same API: POST /api/external/v1/requests with this key."), dl);
+}
 
 // ─── Login-off warning ───────────────────────────────────────────────────────
 // With AUTH_ENABLED=false anyone on the network can use Spooler; say so, for as
@@ -319,6 +359,8 @@ document.getElementById("btn-integrations-save")?.addEventListener("click", asyn
 const _GATED_SETTINGS_PAGES = [
   { feature: "backup",        btnId: "btn-settings-goto-backup",        page: () => _settingsBackupPage },
   { feature: "notifications", btnId: "btn-settings-goto-notifications", page: () => _settingsNotifPage },
+  { feature: "webhook_buttons", btnId: "btn-settings-goto-buttons", page: () => _settingsButtonsPage,
+    requires: "settings.manage" },
 ];
 
 function _applyFeatures(list) {
@@ -338,9 +380,10 @@ function _applyFeatures(list) {
   const spoolsBtn = document.getElementById("btn-spools");
   if (spoolsBtn) spoolsBtn.style.display = featureEnabled("spoolman") ? "" : "none";
 
-  _GATED_SETTINGS_PAGES.forEach(({ feature, btnId, page }) => {
+  _GATED_SETTINGS_PAGES.forEach(({ feature, btnId, page, requires }) => {
     const btn = document.getElementById(btnId);
-    const enabled = featureEnabled(feature);
+    const permitted = !requires || (window.SPOOLER_PERMS || []).includes(requires);
+    const enabled = featureEnabled(feature) && permitted;
     if (btn) btn.style.display = enabled ? "" : "none";
     // If that page is open when its feature gets turned off (e.g. toggled
     // from another tab), don't leave the user stranded on a now-hidden page.
@@ -350,6 +393,7 @@ function _applyFeatures(list) {
     }
   });
 
+  if (typeof renderSidebarButtons === "function") renderSidebarButtons();
   if (_settingsFeaturesPage && _settingsFeaturesPage.style.display !== "none") {
     _renderFeaturesList();
   }
@@ -358,9 +402,9 @@ function _applyFeatures(list) {
 const _FEATURE_GROUPS = [
   { title: "Monitoring",    keys: ["camera", "print_snapshot", "spaghetti_detection", "dataset_collection"] },
   { title: "Notifications", keys: ["notifications"] },
-  { title: "Integrations",  keys: ["mqtt_integration"] },
+  { title: "Integrations",  keys: ["mqtt_integration", "telegram_commands"] },
   { title: "Data",          keys: ["backup", "statistics", "service_log"] },
-  { title: "Printing",      keys: ["job_queue", "print_requests", "advanced_control"] },
+  { title: "Printing",      keys: ["job_queue", "slicer_upload", "print_requests", "webhook_buttons", "advanced_control"] },
   { title: "Services",      keys: ["spoolman", "update_check"] },
 ];
 

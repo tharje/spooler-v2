@@ -337,7 +337,7 @@ function _colorDist(a, b) {
   return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 
-function _canvasTrays(printerId) {
+function _printDialogTrays(printerId) {
   const ci = printers[printerId]?.status?.canvas_info;
   const out = [];
   for (const c of ci?.canvas_list || []) {
@@ -356,7 +356,7 @@ function _buildCanvasMapping(printerId, colorMap) {
   const rows = document.getElementById("print-opts-canvas-rows");
   _canvasMapTools = [];
   rows.innerHTML = "";
-  const trays = _canvasTrays(printerId);
+  const trays = _printDialogTrays(printerId);
   let tools = (Array.isArray(colorMap) ? colorMap : [])
     .filter(e => e && Number.isInteger(e.t)).sort((a, b) => a.t - b.t);
   // The printer gave no colours for this file (or they have not arrived yet): still offer one
@@ -420,7 +420,7 @@ function _canvasMapCurrent() {
 
 function _canvasMapWarn() {
   const warn = document.getElementById("print-opts-canvas-warn");
-  const trays = _canvasTrays(_currentFilePrinterId);
+  const trays = _printDialogTrays(_currentFilePrinterId);
   const cur = _canvasMapCurrent() || [];
   const msgs = [];
   const seen = new Set();
@@ -480,8 +480,15 @@ document.getElementById("btn-print-opts-send").addEventListener("click", () => {
     const name = _printOptsName;
     const btn = document.getElementById("btn-print-opts-send");
     btn.disabled = true;
-    _queueCall("POST", `/api/queue/${encodeURIComponent(job.assigned_printer_id)}/confirm`, { print_opts: opts, job_id: job.id })
-      .then(() => { toast(`Starting: ${name}`); closePrintOpts(); loadQueue(); })
+    // the queue's filament check, fresh: a mismatch asks first, it doesn't block
+    // (Spoolman may be the one that is wrong)
+    loadQueue()
+      .then(() => {
+        const warn = (_queueJobs.find(j => j.id === job.id) || {}).filament_warning;
+        if (warn && !confirm(`${warn}\n\nStart anyway?`)) return;
+        return _queueCall("POST", `/api/queue/${encodeURIComponent(job.assigned_printer_id)}/confirm`, { print_opts: opts, job_id: job.id })
+          .then(() => { toast(`Starting: ${name}`); closePrintOpts(); loadQueue(); });
+      })
       .catch(e => toast(e.message, true))
       .finally(() => { btn.disabled = false; });
     return;
@@ -515,7 +522,11 @@ function toast(msg, isError = false) {
   el.className = "toast" + (isError ? " error" : "");
   el.textContent = msg;
   area.appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  // A long error ("the switch needs credentials — add a token or a username
+  // and password") cannot be read in the 3.5 s a short confirmation gets.
+  // Reading time is roughly 15 characters a second, with a floor and a cap.
+  const ms = isError ? Math.min(15000, Math.max(6000, String(msg).length * 70)) : 3500;
+  setTimeout(() => el.remove(), ms);
 }
 
 function toastAction(msg, btnLabel, onClick, duration = 8000) {

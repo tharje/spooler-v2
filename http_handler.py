@@ -4,6 +4,7 @@ HTTP request handler: static files + /api/ routes.
 
 import asyncio
 import json
+import logging
 import ssl
 import socket
 import subprocess
@@ -12,8 +13,10 @@ import time
 import urllib.parse
 import urllib.request
 import urllib.error
+from collections.abc import Callable
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import os
 import state
@@ -46,6 +49,8 @@ import api_tokens
 import spaghetti
 import update_check
 import notifiers
+
+log = logging.getLogger(__name__)
 
 try:
     import bcrypt as _bcrypt
@@ -106,10 +111,10 @@ def ensure_ssl_cert() -> bool:
             check=True,
             capture_output=True,
         )
-        print(f"[SSL] Certificate generated (IP: {local_ip})")
+        log.info(f"[SSL] Certificate generated (IP: {local_ip})")
         return True
     except Exception as e:
-        print(f"[SSL] Could not generate certificate: {e}")
+        log.warning(f"[SSL] Could not generate certificate: {e}")
         return False
 
 
@@ -295,7 +300,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         self.send_header("Set-Cookie", self._session_cookie(token))
         self.end_headers()
         self.wfile.write(resp)
-        print(f"[Auth] Initial password set for user '{username}'")
+        log.info(f"[Auth] Initial password set for user '{username}'")
 
     def _handle_change_password(self):
         if not BCRYPT_AVAILABLE or not _bcrypt:
@@ -325,7 +330,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         # Anyone signed in with the old password elsewhere is signed out; this session stays.
         auth.sign_out_other_sessions(username, _parse_sid(self.headers.get("Cookie", "")))
         self._json({"ok": True})
-        print(f"[Auth] Password changed for user '{username}'")
+        log.info(f"[Auth] Password changed for user '{username}'")
 
     # ── Camera proxy ──────────────────────────────────────────────────────────
 
@@ -342,6 +347,16 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
     def do_GET(self):
         if self.path.startswith("/api/external/"):
             self._handle_external("GET")
+            return
+        if self.path.startswith("/octoprint/"):       # a slicer, with its own API key (slicer_upload.py)
+            self._handle_octoprint("GET")
+            return
+        # Print requests from outside: the request page and one request by its token (http_requests.py)
+        if self.path.split("?")[0] in ("/ask", "/ask.html"):
+            self._handle_ask_page()
+            return
+        if self.path.startswith("/api/public/requests/"):
+            self._handle_public_request()
             return
         # Camera endpoints sit above the session gate: they carry their own
         # guards — per-user visibility (with the session check the global gate
@@ -398,7 +413,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self.wfile.write(body)
             return
         if self.path == "/api/auth-status":
-            resp = {"setup_required": not users.any_users()}
+            resp: dict[str, object] = {"setup_required": not users.any_users()}
             if _auth_ok(self):
                 resp["spoolman_url"] = spoolman_ui_url()
                 user = current_user(self)
@@ -503,7 +518,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             if self._require("printer.advanced"):
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 ids = self._visible_printer_ids()
-                want = (q.get("printer") or [None])[0]
+                want_list = q.get("printer") or []
+                want = want_list[0] if want_list else None
                 if want:
                     ids = ids & {want}
                 names = {pid: p.name for pid, p in state.printers.items()}
@@ -560,6 +576,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._json(load_history())
         elif self.path == "/api/queue":
             self._handle_queue_list()
+        elif self.path.startswith("/api/queue/") and self.path.split("?")[0].endswith("/thumbnail"):
+            self._handle_queue_thumbnail()
         elif self.path == "/api/requests":
             self._handle_requests_list()
         elif self.path.startswith("/api/requests/") and "/files/" in self.path:
@@ -739,6 +757,12 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._json({"error": "Not found"}, 404)
 
     def do_POST(self):
+        if self.path.startswith("/octoprint/"):       # a slicer, with its own API key (slicer_upload.py)
+            self._handle_octoprint("POST")
+            return
+        if self.path.startswith("/api/external/"):
+            self._handle_external("POST")
+            return
         # Auth-exempt
         if self.path == "/api/login":
             self._handle_login()
@@ -825,6 +849,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         elif self.path == "/api/queue/from-printer":
             if self._require("print.queue"):
                 self._handle_queue_from_printer()
+        elif self.path.startswith("/api/queue/") and self.path.endswith("/again"):
+            if self._require("print.queue"):
+                self._handle_queue_again()
         elif self.path.startswith("/api/queue/") and self.path.endswith("/confirm"):
             if self._require("print.start"):
                 self._handle_queue_confirm()
@@ -853,6 +880,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
     # ── Response helper ───────────────────────────────────────────────────────
 
     def _json(self, data, code: int = 200):
+        log.debug("[HTTP] %s %s -> %s", self.command, self.path.split("?")[0], code)
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -874,8 +902,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
 # before the request line is visible, so PWA installs over the self-signed
 # cert on HTTPS_PORT keep using the separate WSS_PORT.
 
-_ws_loop = None
-_ws_connection_factory = None
+_ws_loop: asyncio.AbstractEventLoop | None = None
+_ws_connection_factory: Callable[..., Any] | None = None
 
 
 def set_ws_adopter(loop, connection_factory) -> None:
@@ -912,21 +940,33 @@ def _looks_like_ws_upgrade(sock, timeout: float = 1.0) -> bool:
 
 
 def _adopt_ws_socket(sock, client_address) -> None:
+    loop = _ws_loop
+    factory = _ws_connection_factory
+    if loop is None or factory is None:   # never adopted without a loop; be honest
+        try:
+            sock.close()
+        except Exception:
+            pass
+        return
+
     async def _do():
         try:
-            await _ws_loop.connect_accepted_socket(_ws_connection_factory, sock)
+            await loop.connect_accepted_socket(factory, sock)
         except Exception as e:
-            print(f"[WS] Combo adopt failed for {client_address}: {e}")
+            log.warning(f"[WS] Combo adopt failed for {client_address}: {e}")
             try:
                 sock.close()
             except Exception:
                 pass
-    asyncio.run_coroutine_threadsafe(_do(), _ws_loop)
+    asyncio.run_coroutine_threadsafe(_do(), loop)
 
 
 class ComboHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer that also accepts WebSocket upgrades on the same
     port (see module note above)."""
+
+    # Set on the HTTPS server instance; read via getattr in _check_auth.
+    _is_https: bool = False
 
     def process_request(self, request, client_address):
         if _ws_loop is None:
@@ -956,8 +996,16 @@ class ComboHTTPServer(ThreadingHTTPServer):
 
 def run_http(port: int) -> None:
     server = ComboHTTPServer(("0.0.0.0", port), SPHandler)
-    print(f"[HTTP] Serving on http://0.0.0.0:{port}")
+    log.info(f"[HTTP] Serving on http://0.0.0.0:{port}")
     server.serve_forever()
+
+
+class HTTPSOnlyServer(ThreadingHTTPServer):
+    """Plain ThreadingHTTPServer for the HTTPS port. It never adopts WebSocket
+    upgrades (the browser WS ports are separate); SPHandler reads _is_https to
+    mark cookies secure."""
+
+    _is_https = True
 
 
 def run_https(port: int) -> None:
@@ -965,8 +1013,7 @@ def run_https(port: int) -> None:
         return
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
-    server = ThreadingHTTPServer(("0.0.0.0", port), SPHandler)
+    server = HTTPSOnlyServer(("0.0.0.0", port), SPHandler)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    server._is_https = True
-    print(f"[HTTPS] Serving on https://0.0.0.0:{port}")
+    log.info(f"[HTTPS] Serving on https://0.0.0.0:{port}")
     server.serve_forever()

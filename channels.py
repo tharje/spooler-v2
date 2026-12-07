@@ -13,12 +13,20 @@ import dataset
 import features
 import job_queue
 import mqtt_bridge
+import spoolman
 import state
 
 
 def _wire_notify() -> None:
     import notify
     notify.wire()
+
+
+def _wire_power() -> None:
+    """Auto power-off: a channel like the others, reading print-end and status
+    events and calling the vendor adapter's turn_off."""
+    import power
+    power.wire()
 
 
 def wire() -> None:
@@ -29,7 +37,9 @@ def wire() -> None:
     _wire_job_queue()
     _wire_auto_light()
     _wire_notify()
+    _wire_power()
     _wire_mqtt_bridge()
+    _wire_tray_inventory()
 
 
 _bridge_hook_removers: list = []     # this channel's listeners, taken back on re-wire
@@ -83,6 +93,22 @@ def _wire_mqtt_bridge() -> None:
     schedule()      # startup
 
 
+def _wire_tray_inventory() -> None:
+    """A tray link changed (the link table is edited while the printer may be
+    offline, so there is no status_update to ride). The spoolman subscriber
+    rebuilds the join first; the bridge then republishes the canonical state
+    and announces any spool entities that just became due. publish_now()
+    dispatches in subscription order, so the bridge always sees the new join."""
+    async def rebuild(payload: dict) -> None:
+        spoolman.rebuild_tray_spools()
+
+    async def changed(payload: dict) -> None:
+        await mqtt_bridge.on_tray_map_changed(payload)
+
+    state.subscribe("tray_map_changed", rebuild)
+    state.subscribe("tray_map_changed", changed)
+
+
 def _wire_dataset() -> None:
     async def before_print(payload: dict) -> None:
         pr = state.printers.get(payload["printer_id"])
@@ -102,8 +128,12 @@ def _wire_job_queue() -> None:
         data = payload["data"]
         job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"))
 
+    async def logging(payload: dict) -> None:
+        job_queue.label_history_entry(payload["printer_id"], payload["data"]["entry"])
+
     state.subscribe("print_started", started)
     state.subscribe("print_ended", ended)
+    state.subscribe("print_logging", logging)
 
 
 def _wire_auto_light() -> None:

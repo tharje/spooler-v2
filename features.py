@@ -18,12 +18,15 @@ regardless of feature state.
 
 import functools
 import json
+import logging
 import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from persistence import DATA_DIR, _atomic_write
+
+log = logging.getLogger(__name__)
 
 FEATURES_FILE = DATA_DIR / "features.json"
 _lock = threading.Lock()
@@ -69,7 +72,7 @@ FEATURES: dict = {
     "print_requests": Feature(
         key="print_requests", name="Print requests", default=False, requires_auth=True,
         description="Let people ask for prints with a link or a model file (give them the Family role). "
-                    "Requests land on a board where you approve or decline them and link them to the print queue; "
+                    "New requests land in the print queue's Inbox, where you approve or decline them and add their g-code; "
                     "the person who asked can follow their request until it's printed.",
     ),
     "report_problem": Feature(
@@ -85,6 +88,12 @@ FEATURES: dict = {
         risky=True, requires_auth=True,
         description="Set temperatures and fan speeds, move and home the axes from a panel on each printer card. "
                     "You control the printer directly: changes happen immediately. Only for printers that support it.",
+    ),
+    "webhook_buttons": Feature(
+        key="webhook_buttons", name="Webhook buttons", default=True,
+        requires_auth=True,
+        description="Admin-defined buttons on printer cards and in the menu that send an HTTP request when "
+                    "pressed — for example a Home Assistant webhook that toggles the smart plug powering a printer.",
     ),
     "print_snapshot": Feature(
         key="print_snapshot", name="Print pictures", default=True,
@@ -109,6 +118,13 @@ FEATURES: dict = {
         key="update_check", name="New version notice", default=False,
         description="Check GitHub once a day whether a newer Spooler release exists and show a small notice in the footer. No data about you or your printers is sent.",
     ),
+    "slicer_upload": Feature(
+        key="slicer_upload", name="Upload from slicer", default=False, requires=("job_queue",),
+        requires_auth=True, risky=True,
+        description="Send files from OrcaSlicer, Elegoo Slicer, PrusaSlicer and other slicers straight into the print queue: "
+                    "add Spooler there as an OctoPrint printer (Host Type Octo/Klipper, URL ending in /octoprint) with an "
+                    "upload key from Settings → API access. Sent files wait in the queue's Inbox until you sort them.",
+    ),
     "external_api": Feature(
         key="external_api", name="External API", default=False,
         description="Let other programs read the print history, pictures and statistics, and change reference numbers, using an API key (create keys under Settings → API access).",
@@ -132,6 +148,13 @@ FEATURES: dict = {
         key="notify_telegram", name="Telegram notifications", default=True,
         description="Send notifications to a Telegram chat through your own bot.",
         requires=("notifications",), requires_config=("telegram.token", "telegram.chat_id"),
+    ),
+    "telegram_commands": Feature(
+        key="telegram_commands", name="Telegram commands", default=False,
+        description="Ask the Telegram bot for /status or a /picture of a printer from the chat set up under "
+                    "Notifications → Telegram. Only that chat is answered, and the commands only read: "
+                    "nothing can control a printer from Telegram.",
+        requires_config=("telegram.token", "telegram.chat_id"),
     ),
     "notify_discord": Feature(
         key="notify_discord", name="Discord notifications", default=True,
@@ -267,7 +290,7 @@ def set_enabled(key: str, value: bool) -> list:
             try:
                 cb(is_enabled(changed_key))
             except Exception as e:
-                print(f"[Features] on_change callback for {changed_key!r} failed: {e}")
+                log.warning(f"[Features] on_change callback for {changed_key!r} failed: {e}")
 
     return cascaded
 
@@ -302,7 +325,8 @@ def requires_feature(key: str):
                 self._json({"error": "feature_disabled", "feature": key}, 403)
                 return
             return fn(self, *args, **kwargs)
-        wrapper._feature_gate = key  # introspectable for tests
+        # introspectable for tests
+        wrapper._feature_gate = key  # type: ignore[attr-defined]
         return wrapper
     return decorator
 

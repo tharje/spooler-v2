@@ -272,3 +272,28 @@ async def test_cc2_upload_uses_port_80_and_default_token_without_access_code(tmp
     p = CC2Connection("pid", "10.0.0.9", "CC2", access_code="98765")
     await p.upload_file(f, "a.gcode")
     assert seen["token"] == "98765"
+
+
+def test_an_uploaded_file_leaves_its_metadata_for_the_planned_sensor(tmp_path):
+    """The planned-filament sensor reads the slicer's total back by filename
+    once the print starts; a file forwarded straight to the printer is never
+    parsed again, so the upload hook has to do it while the file is local."""
+    import gcode
+    from printers.base import PrinterConnection
+
+    path = tmp_path / "box.gcode"
+    path.write_bytes(b"G28\n" + b"x" * 1000 + b"""
+; filament used [mm] = 1234.5
+; filament used [g] = 12.3
+""")
+    uploads.on_file_uploaded("p1", path, "box.gcode")
+
+    assert gcode.cached_meta("box.gcode")["filament_used_g"] == 12.3
+    pr = PrinterConnection("p1", "192.0.2.5", "Workshop")
+    pr.status = {"PrintInfo": {"Filename": "box.gcode"}}
+    assert pr.to_dict()["filament_planned_g"] == 12.3
+
+
+def test_an_unparseable_upload_still_reaches_the_printer(tmp_path):
+    """Metadata is a convenience: a file that can't be read is still uploaded."""
+    uploads.on_file_uploaded("p1", tmp_path / "gone.gcode", "gone.gcode")

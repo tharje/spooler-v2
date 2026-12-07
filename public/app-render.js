@@ -39,6 +39,25 @@ function renderPrinter(printer) {
   const remaining = printer.status?.PrintInfo?.RemainTime ?? 0;
   const filamentMm = printer.filament_mm ?? 0;
   const filamentG  = printer.filament_g  ?? 0;
+  // One decimal for both, so a whole gram reads "10.0" next to "49.9".
+  const usedG      = Number(filamentG).toFixed(1);
+  // The slicer's total for the file on the bed; 0 when Spooler never saw it.
+  const plannedG   = Number(printer.filament_planned_g) || 0;
+  // Pauses the slicer put in the file (a layer to drop an insert in), plus the
+  // file's own layer count as a fallback before the printer reports one.
+  const gcodePauses = Array.isArray(printer.gcode_pauses) ? printer.gcode_pauses : [];
+  const pauseTotal  = totalLayer || (Number(printer.gcode_layers) || 0);
+  const pauseTicks  = gcodePauses
+    .filter(p => Number.isInteger(p.layer) && p.layer > 0 && pauseTotal > 0 && p.layer < pauseTotal)
+    .map(p => `<div class="progress-pause" style="left:${(p.layer / pauseTotal * 100).toFixed(2)}%"
+                    title="Pause at layer ${p.layer + 1}"></div>`)
+    .join("");
+  const nextPause   = gcodePauses
+    .filter(p => Number.isInteger(p.layer) && p.layer > curLayer)
+    .sort((a, b) => a.layer - b.layer)[0];
+  const pauseEta    = nextPause && remaining > 0 && pauseTotal > curLayer
+    ? Math.round(remaining * (nextPause.layer - curLayer) / (pauseTotal - curLayer))
+    : null;
   const lightOn    = getLightOn(printer);
 
   const cameraUrl = printer.connected && printer.camera_url && featureEnabled("camera")
@@ -95,12 +114,16 @@ function renderPrinter(printer) {
       </div>
       <div class="progress-bar-bg">
         <div class="progress-bar-fill" style="width:${progress ?? 0}%"></div>
+        ${pauseTicks}
       </div>
       <div class="progress-info">
         <span>Elapsed: ${formatTime(elapsed)}</span>
         ${layerLabel ? `<span class="progress-layer">${escHtml(layerLabel)}</span>` : ""}
         <span>Remaining: ${formatTime(remaining)}</span>
       </div>
+      ${nextPause ? `<div class="progress-pause-note">Pause at layer ${nextPause.layer + 1}${
+        pauseEta != null ? ` · ~${formatTime(pauseEta)}` : ""}${
+        nextPause.z ? ` · z ${escHtml(nextPause.z)}` : ""}</div>` : ""}
       ${paused
         ? `<div class="finish-time">Paused — finish time updates when print resumes</div>`
         : (() => {
@@ -113,7 +136,9 @@ function renderPrinter(printer) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>
         </svg>
-        <span>${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ~${filamentG} g</span>
+        <span>${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ${plannedG > 0
+          ? `${usedG} / ${plannedG.toFixed(1)} g`
+          : `~${usedG} g`}</span>
       </div>` : ""}
     </div>
     ` : ""}
@@ -121,57 +146,36 @@ function renderPrinter(printer) {
     ${printing ? spaghettiRowHtml(printer) : ""}
     ${printing ? datasetRowHtml(printer) : ""}
 
-    <!-- Spool (hidden for canvas printers — tray linking handles assignment) -->
-    ${!printer.status?.canvas_info?.canvas_list?.length ? (() => {
-      const s = spools.find(sp => printerByLocation(spoolAssignedTo(sp))?.id === printer.id);
-      const pct = s ? spoolPct(s) : 0;
-      const isEmpty = s && spoolRemaining(s) === 0;
-      const isLow   = s && !isEmpty && spoolTotal(s) > 0 && pct < 10;
-      const barColor = isEmpty ? "var(--red)" : isLow ? "var(--yellow)" : null;
-      return `<div class="card-spool${isEmpty ? " spool-empty" : isLow ? " spool-low" : ""}">
-        ${s ? `
-          <div class="spool-dot" style="background:${escAttr(spoolColorHex(s))}"></div>
-          <div class="spool-card-info">
-            <div class="spool-card-name">${escHtml(spoolName(s))}${isEmpty ? ' <span class="spool-tag empty">Empty</span>' : isLow ? ' <span class="spool-tag low">Low</span>' : ""}</div>
-            <div class="spool-bar-wrap">
-              <div class="spool-bar-fill" style="width:${pct}%${barColor ? ";background:" + barColor : ""}"></div>
-            </div>
-            <div class="spool-card-remaining">${spoolRemaining(s)}g / ${spoolTotal(s)}g</div>
-          </div>
-        ` : `<span class="spool-none">No spool assigned</span>`}
-        <button class="btn btn-sm btn-secondary spool-assign-btn"
-                onclick="openSpoolPicker('${escAttr(printer.id)}')">
-          ${s ? "Change" : "Assign"}
-        </button>
-      </div>`;
-    })() : ""}
+    <!-- Spool (hidden when Spooler knows the printer's slots — tray linking
+         handles assignment; no slots known keeps this one reel) -->
+    ${!_canvasTrays(printer).length && !_fallbackCanvasSlots(printer) ? _singleSpoolHtml(printer) : ""}
 
     <!-- Canvas / multi-material trays (CC2 with canvas unit) -->
+    ${_fallbackCanvasHtml(printer)}
     ${(() => {
       const ci = printer.status?.canvas_info;
       if (!ci || !ci.canvas_list?.length) return "";
       const activeTrayId = ci.active_tray_id ?? -1;
-      const trays = ci.canvas_list.flatMap(c => c.tray_list || []);
+      const trays = _canvasTrays(printer);
       if (!trays.length) return "";
       const pid = printer.id;
       const trayHtml = trays.map(t => {
         const color      = t.filament_color || "#888888";
         const active     = t.tray_id === activeTrayId;
-        const label      = t.filament_type || "?";
         const fullName   = [t.brand, t.filament_name].filter(Boolean).join(" ");
-        const linkedId   = (trayMap[pid] || {})[String(t.tray_id)];
-        const linkedSpool = linkedId != null ? spools.find(s => s.id === linkedId) : null;
-        const linkedChip = linkedSpool
-          ? `<div class="canvas-tray-spool" title="${escAttr(spoolName(linkedSpool))}">
-               <div class="canvas-tray-spool-dot" style="background:${escAttr(spoolColorHex(linkedSpool))}"></div>
-               <span>${escHtml(spoolName(linkedSpool))}</span>
+        const linked     = linkedSpoolView(printer, t.tray_id);
+        const remaining  = linked && Number.isFinite(linked.remaining)
+          ? ` · ${Math.round(linked.remaining)} g` : "";
+        const label      = (t.filament_type || "?") + remaining;
+        const linkedChip = linked
+          ? `<div class="canvas-tray-spool" title="${escAttr(linked.name)}">
+               <span class="canvas-tray-spool-name"><span class="canvas-tray-spool-dot" style="background:${escAttr(linked.color)}"></span>${escHtml(linked.name)}</span>
              </div>`
           : `<div class="canvas-tray-spool canvas-tray-spool-empty">No spool</div>`;
         return `<div class="canvas-tray${active ? " canvas-tray-active" : ""}"
                      title="${escAttr(fullName || label)}"
                      onclick="openTrayPicker('${escAttr(pid)}', ${t.tray_id})">
-          <div class="canvas-tray-num">${t.tray_id + 1}</div>
-          <div class="canvas-tray-dot" style="background:${escAttr(color)}"></div>
+          ${spoolGauge(color, linked?.pct, t.tray_id + 1)}
           <div class="canvas-tray-label">${escHtml(label)}</div>
           ${linkedChip}
         </div>`;
@@ -223,6 +227,7 @@ function renderPrinter(printer) {
           Stop
         </button>
       ` : ""}
+      ${printerPowerButtonHtml(printer)}
       <div class="controls-spacer"></div>
       <button class="btn btn-sm btn-secondary${lightOn ? " btn-light-on" : ""}"
               onclick="printerAction('${escAttr(printer.id)}','${lightOn ? "light_off" : "light_on"}')"
@@ -259,6 +264,7 @@ function renderPrinter(printer) {
         </div>`;
       })() : ""}
     </div>
+    ${printerButtonsHtml(printer)}
   `;
 
   const cameraDiv = card.querySelector('.card-camera');
@@ -323,6 +329,42 @@ function renderPrinter(printer) {
   } else if (lightOverlay) {
     lightOverlay.remove();
   }
+}
+
+// ─── Webhook buttons on the printer card ─────────────────────────────────────
+// Plain buttons in the card's control row: they must line up with Pause/Stop
+// and the light/advanced controls, not sit in a padded row of their own.
+const _POWER_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>`;
+
+// The dedicated power button: icon-only, next to Stop (or alone while idle).
+// It stays clickable while the printer is offline — powering it on is the use.
+function printerPowerButtonHtml(printer) {
+  if (!featureEnabled("webhook_buttons")) return "";
+  const b = buttons.find(x => x.kind === "power" && x.placement === printer.id);
+  if (!b) return "";
+  const label = b.label || "Power";
+  const state = buttonStates[b.id] || "unknown";
+  const pending = autoOffStates[b.id] || "";
+  const hint = state === "on" ? "on" : state === "off" ? "off" : "state unknown";
+  const pendingHint = pending === "armed" ? "will switch off once the nozzle has cooled"
+    : pending === "cooling" ? "switching off after the cooldown"
+    : pending === "switching_off" ? "switching off now" : "";
+  const pressed = state === "on" ? "true" : state === "off" ? "false" : "mixed";
+  return `<button class="btn btn-sm btn-secondary card-power-btn power-${state}${pending ? " auto-off-pending" : ""}"
+            onclick="runButton('${escAttr(b.id)}','${escAttr(printer.id)}')"
+            title="${escAttr(label)} — ${hint}${pendingHint ? " · " + pendingHint : ""}" aria-label="${escAttr(label)}"
+            aria-pressed="${pressed}">${_POWER_ICON}${pending ? '<span class="auto-off-badge" aria-hidden="true">⏱</span>' : ""}</button>`;
+}
+
+function printerButtonsHtml(printer) {
+  if (!featureEnabled("webhook_buttons")) return "";
+  const list = buttons.filter(b => (b.kind || "webhook") !== "power" && buttonAppliesTo(b, printer.id));
+  if (!list.length) return "";
+  // Their own row: mixed into the control row they pushed Pause/Stop aside
+  // while printing (the speed selector makes that row tall).
+  return `<div class="card-buttons">${list.map(b =>
+    `<button class="btn btn-sm btn-secondary" onclick="runButton('${escAttr(b.id)}','${escAttr(printer.id)}')"
+             title="${b.confirm ? "Asks for confirmation" : ""}">${escHtml(b.label)}</button>`).join("")}</div>`;
 }
 
 function syncEmptyState() {
@@ -404,3 +446,104 @@ function openPrinterSettings(id) {
   document.getElementById("input-name").focus();
 }
 
+
+
+// A printer without a Canvas has one spool: the one Spoolman has at the
+// printer. Drawn as a Canvas slot is, the same reel and labels, so every
+// printer card shows its filament the same way.
+function _singleSpoolHtml(printer) {
+  const s = spools.find(sp => printerByLocation(spoolAssignedTo(sp))?.id === printer.id);
+  const pid = escAttr(printer.id);
+  if (!s) {
+    return `<div class="card-canvas">
+      <div class="canvas-header">Spool</div>
+      <div class="canvas-trays">
+        <div class="canvas-tray canvas-tray-single canvas-tray-unlinked" title="Assign a spool"
+             onclick="openSpoolPicker('${pid}')">
+          ${spoolGauge("var(--border)", undefined)}
+          <div class="canvas-tray-single-info">
+            <div class="canvas-tray-spool canvas-tray-spool-empty">No spool assigned</div>
+            <div class="canvas-tray-label">Click to assign one</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+  const pct = spoolPct(s);
+  const remaining = spoolRemaining(s);
+  const total = spoolTotal(s);
+  const isEmpty = remaining === 0;
+  const isLow = !isEmpty && total > 0 && pct < 10;
+  const tag = isEmpty ? ' <span class="spool-tag empty">Empty</span>'
+            : isLow ? ' <span class="spool-tag low">Low</span>' : "";
+  const material = s.filament?.material || "?";
+  return `<div class="card-canvas">
+    <div class="canvas-header">Spool <span class="canvas-tray-count">${Math.round(pct)}% left</span></div>
+    <div class="canvas-trays">
+      <div class="canvas-tray canvas-tray-single${isEmpty ? " spool-empty" : isLow ? " spool-low" : ""}"
+           title="${escAttr(spoolName(s))} · click to change spool"
+           onclick="openSpoolPicker('${pid}')">
+        ${spoolGauge(spoolColorHex(s), pct)}
+        <div class="canvas-tray-single-info">
+          <div class="canvas-tray-spool">
+            <span class="canvas-tray-spool-name"><span class="canvas-tray-spool-dot" style="background:${escAttr(spoolColorHex(s))}"></span>${escHtml(spoolName(s))}${tag}</span>
+          </div>
+          <div class="canvas-tray-label">${escHtml(material)} · ${Math.round(remaining)} g / ${Math.round(total)} g</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// Every tray across the printer's Canvas units. Empty for a single-material
+// printer, and also while a Canvas has not reported its trays yet.
+function _canvasTrays(printer) {
+  const list = printer.status?.canvas_info?.canvas_list;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap(c => (c && Array.isArray(c.tray_list)) ? c.tray_list : []);
+}
+
+// Spooler knows a printer's slots from the Canvas report (rendered above) or
+// from its tray links, which survive while the printer is offline or its
+// Canvas is not reporting. With only links known, show every slot — empty
+// ones included — instead of the single-spool row, which can show at most one.
+// Returns the number of slots to show, or 0 when there is nothing to show.
+function _fallbackCanvasSlots(printer) {
+  // Reported Canvas trays are rendered by the Canvas block above.
+  if (_canvasTrays(printer).length) return 0;
+  const linked = Object.keys(trayMap[printer.id] || {}).map(Number).filter(n => Number.isInteger(n) && n >= 0);
+  if (!linked.length) return 0;
+  return Math.max(4, Math.max(...linked) + 1);         // a Canvas unit has four slots
+}
+
+function _fallbackCanvasHtml(printer) {
+  const count = _fallbackCanvasSlots(printer);
+  if (!count) return "";
+  const pid = printer.id;
+  // The Canvas may report which tray is feeding without reporting its trays
+  // (canvas_list). Keep the active tray outlined in that case too.
+  const activeTrayId = printer.status?.canvas_info?.active_tray_id ?? -1;
+  const slots = Array.from({ length: count }, (_, trayId) => {
+    const linked = linkedSpoolView(printer, trayId);
+    const active = trayId === activeTrayId;
+    const chip = linked
+      ? `<div class="canvas-tray-spool" title="${escAttr(linked.name)}">
+           <span class="canvas-tray-spool-name"><span class="canvas-tray-spool-dot" style="background:${escAttr(linked.color)}"></span>${escHtml(linked.name)}</span>
+         </div>`
+      : `<div class="canvas-tray-spool canvas-tray-spool-empty">No spool</div>`;
+    const dot = linked ? linked.color : "var(--border)";
+    const remaining = linked && Number.isFinite(linked.remaining)
+      ? ` · ${Math.round(linked.remaining)} g` : "";
+    const label = (linked?.material || "–") + remaining;
+    return `<div class="canvas-tray canvas-tray-offline${active ? " canvas-tray-active" : ""}${linked ? "" : " canvas-tray-unlinked"}" onclick="openTrayPicker('${escAttr(pid)}', ${trayId})">
+      ${spoolGauge(dot, linked?.pct, trayId + 1)}
+      <div class="canvas-tray-label">${escHtml(label)}</div>
+      ${chip}
+    </div>`;
+  }).join("");
+  const note = printer.connected ? "linked spools · no tray data" : "linked spools · printer not reporting";
+  return `<div class="card-canvas${printer.connected ? "" : " canvas-offline"}">
+    <div class="canvas-header">Canvas <span class="canvas-tray-count">${note}</span></div>
+    <div class="canvas-trays">${slots}</div>
+  </div>`;
+}

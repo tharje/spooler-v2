@@ -18,23 +18,40 @@ up again as something that still needs doing. sync() runs every few seconds,
 records stage changes in the request's history, and tells the requester when
 they asked to be told.
 
+From outside
+------------
+Someone without a login can ask too, from the request page (public/ask.html)
+or a web shop, through the external API with a key of the scope "requests"
+(http_external.py). They give a name and, if they like, an e-mail address,
+and get a link with the request's token: GET /api/public/requests/<token>
+shows where it is, with no login. The token is the only way in, so it is
+never shown in lists another requester can see.
+
+Every request shows when it should be printed: the linked job's place in
+the queue's schedule (job_queue.schedule), next to the date it's needed by.
+
 Layout: DATA_DIR/requests/requests.json (the list) and
 DATA_DIR/requests/<request id>/<file> (the files sent with a request).
 """
 
 import asyncio
 import json
+import logging
 import re
+import secrets
 import shutil
 import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 import job_queue
 import persistence
 from features import is_enabled
 from persistence import _atomic_write
+
+log = logging.getLogger(__name__)
 
 STAGES = ("new", "approved", "queued", "printing", "done", "declined")
 # Kinds of file that make sense to send with a request: models and pictures.
@@ -48,6 +65,8 @@ MAX_LINK = 500
 MAX_REPLY = 500
 MAX_QUANTITY = 100
 MAX_OPEN_PER_USER = 50       # requests not yet done or declined, per requester
+MAX_OPEN_EXTERNAL = 100      # ... from outside, all together
+MAX_NAME = 80
 SYNC_INTERVAL_S = 15
 
 _lock = threading.RLock()
@@ -110,6 +129,33 @@ def _quantity(value) -> int:
     return n
 
 
+def _needed_by(value) -> float | None:
+    """When it's needed: epoch seconds, or a date "YYYY-MM-DD" (the end of
+    that day, local time), or an ISO time; None for no date."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, str) and not re.fullmatch(r"\s*\d+(\.\d+)?\s*", value):
+        text = value.strip()
+        try:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+                return time.mktime(time.strptime(text + " 23:59", "%Y-%m-%d %H:%M"))
+            from datetime import datetime
+            return datetime.fromisoformat(text).timestamp()
+        except ValueError:
+            raise RequestError("When it's needed must be a date like 2026-12-24.")
+    try:
+        return job_queue.clean_due(value)
+    except job_queue.QueueError:
+        raise RequestError("When it's needed is not a sensible date.")
+
+
+def _email(value) -> str:
+    email = _text(value, MAX_SHORT * 2, "The e-mail address")
+    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise RequestError("That e-mail address doesn't look right.")
+    return email
+
+
 def clean_filename(name: str) -> str:
     """A safe file name for a request's file, with an allowed extension."""
     name = Path(str(name or "")).name.strip()
@@ -120,7 +166,7 @@ def clean_filename(name: str) -> str:
 
 
 def _fields(body: dict) -> dict:
-    out = {}
+    out: dict[str, Any] = {}
     if "title" in body:
         out["title"] = _text(body.get("title"), MAX_TITLE, "The title")
     if "link" in body:
@@ -135,6 +181,12 @@ def _fields(body: dict) -> dict:
         out["quantity"] = _quantity(body.get("quantity"))
     if "notify" in body:
         out["notify"] = bool(body.get("notify"))
+    if "needed_by" in body:
+        out["needed_by"] = _needed_by(body.get("needed_by"))
+    if "name" in body:
+        out["name"] = _text(body.get("name"), MAX_NAME, "The name")
+    if "email" in body:
+        out["email"] = _email(body.get("email"))
     return out
 
 
@@ -165,9 +217,33 @@ def stage_of(req: dict, jobs: list | None = None) -> tuple[str, str | None]:
     return _stage_from_jobs(req, job_queue.list_jobs() if jobs is None else jobs)
 
 
-def _view(req: dict, jobs: list) -> dict:
+def _plan(jobs: list) -> dict:
+    import state
+    return job_queue.schedule(jobs, [p.to_dict() for p in state.printers.values()], time.time())
+
+
+def _estimate(req: dict, stage: str, plan: dict) -> dict | None:
+    """When the request's job (and its copies) should start and be done, from
+    the queue's schedule: {"start", "end"} in epoch seconds, either None when
+    it can't be told. None when it isn't in the queue or printing."""
+    jid = req.get("job_id")
+    if not jid or stage not in ("queued", "printing"):
+        return None
+    runs = [v for k, v in plan.items() if k == jid] + [v for k, v in plan.items() if v.get("run_of") == jid]
+    if not runs:
+        return {"start": None, "end": None}
+    starts = [r["start"] for r in runs if r.get("start") is not None]
+    ends = [r.get("end") for r in runs]
+    return {"start": None if stage == "printing" or not starts else min(starts),
+            "end": None if any(e is None for e in ends) else max(ends)}
+
+
+def _view(req: dict, jobs: list, plan: dict | None = None) -> dict:
     stage, problem = stage_of(req, jobs)
     out = dict(req, stage=stage, problem=problem)
+    out.pop("token", None)                 # the follow link is shown only to whom it belongs
+    if plan is not None:
+        out["estimate"] = _estimate(req, stage, plan)
     job = next((j for j in jobs if j.get("id") == req.get("job_id")), None)
     if job is not None:
         printing = next((j for j in jobs if j["status"] == "printing"
@@ -181,12 +257,56 @@ def list_requests(owner: str | None = None) -> list:
     """All requests (owner None) or one requester's, newest first, each with its
     current stage."""
     jobs = job_queue.list_jobs()
+    plan = _plan_with_runs(jobs)
     with _lock:
         reqs = _load()
     if owner is not None:
         reqs = [r for r in reqs if r.get("owner") == owner]
     reqs.sort(key=lambda r: r.get("created_at") or "", reverse=True)
-    return [_view(r, jobs) for r in reqs]
+    out = []
+    for r in reqs:
+        view = _view(r, jobs, plan)
+        if owner is not None and r.get("token"):
+            view["token"] = r["token"]      # their own requests: they may share the link
+        out.append(view)
+    return out
+
+
+def _plan_with_runs(jobs: list) -> dict:
+    """The queue's schedule, each entry also saying which job it's a copy of."""
+    plan = _plan(jobs)
+    run_of = {j["id"]: j.get("run_of") for j in jobs}
+    return {k: dict(v, run_of=run_of.get(k)) for k, v in plan.items()}
+
+
+# What someone following a request by its link sees: nothing about other
+# requests, other people, the queue or the printers.
+_PUBLIC_FIELDS = ("title", "created_at", "link", "note", "colour", "material", "quantity",
+                  "needed_by", "name", "reply", "stage", "problem", "estimate")
+
+
+def public_view(token: str) -> dict | None:
+    """A request by its follow-link token, as the request page shows it, or None."""
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", token):
+        return None
+    jobs = job_queue.list_jobs()
+    with _lock:
+        req = next((r for r in _load() if r.get("token") and secrets.compare_digest(r["token"], token)), None)
+    if req is None:
+        return None
+    view = _view(req, jobs, _plan_with_runs(jobs))
+    out = {k: view.get(k) for k in _PUBLIC_FIELDS}
+    out["files"] = [f["name"] for f in req.get("files", [])]
+    out["history"] = [{"at": h.get("at"), "stage": h.get("stage")} for h in req.get("history", [])]
+    return out
+
+
+def id_for_token(token: str) -> str | None:
+    if not isinstance(token, str) or not token:
+        return None
+    with _lock:
+        req = next((r for r in _load() if r.get("token") and secrets.compare_digest(r["token"], token)), None)
+    return req["id"] if req else None
 
 
 def get_request(req_id: str) -> dict | None:
@@ -213,13 +333,22 @@ def _history(req: dict, stage: str, by: str | None, note: str | None = None) -> 
     req.setdefault("history", []).append(entry)
 
 
-def create(owner: str, body: dict) -> dict:
+def create(owner: str | None, body: dict, external: bool = False) -> dict:
+    """A new request from a signed-in user (owner), or from outside (external:
+    no owner, but a name)."""
     fields = _fields(body)
     if not fields.get("title"):
         raise RequestError("Give the request a title.")
+    if external and not fields.get("name"):
+        raise RequestError("Say who you are (a name).")
     req = {
         "id": uuid.uuid4().hex,
-        "owner": owner or None,
+        "token": secrets.token_urlsafe(18),
+        "owner": None if external else (owner or None),
+        "source": "external" if external else "spooler",
+        "name": fields.get("name", ""),
+        "email": fields.get("email", ""),
+        "needed_by": fields.get("needed_by"),
         "created_at": _now(),
         "title": fields["title"],
         "link": fields.get("link", ""),
@@ -234,12 +363,15 @@ def create(owner: str, body: dict) -> dict:
         "reply": "",
         "job_id": None,
     }
-    _history(req, "new", owner)
+    _history(req, "new", req["owner"])
     with _lock:
         reqs = _load()
-        if owner and sum(1 for r in reqs if r.get("owner") == owner
-                         and r.get("stage") not in ("done", "declined")) >= MAX_OPEN_PER_USER:
+        if req["owner"] and sum(1 for r in reqs if r.get("owner") == owner
+                                and r.get("stage") not in ("done", "declined")) >= MAX_OPEN_PER_USER:
             raise RequestError("You have too many open requests. Wait until some are done.")
+        if external and sum(1 for r in reqs if r.get("source") == "external"
+                            and r.get("stage") not in ("done", "declined")) >= MAX_OPEN_EXTERNAL:
+            raise RequestError("Too many requests are waiting right now. Try again later.")
         reqs.append(req)
         _save(reqs)
     _announce_new(req)
@@ -302,7 +434,7 @@ def act(req_id: str, action: str, by: str | None, reply: str = "", job_id: str |
             req["reply"] = reply
         _advance(req, jobs, by, reply or None)
         _save(reqs)
-        return _view(req, jobs)
+        return _view(req, jobs, _plan_with_runs(jobs))
 
 
 def delete(req_id: str) -> None:
@@ -373,7 +505,7 @@ async def sync_loop() -> None:
         try:
             sync()
         except Exception as e:
-            print(f"[Requests] sync failed: {type(e).__name__}: {e}")
+            log.warning(f"[Requests] sync failed: {type(e).__name__}: {e}")
 
 
 # ── notifications ────────────────────────────────────────────────────────────
@@ -391,7 +523,7 @@ _STAGE_TEXT = {
 def _announce_new(req: dict) -> None:
     """Tell whoever manages requests that a new one came in."""
     import notify
-    who = req.get("owner") or "Someone"
+    who = req.get("owner") or req.get("name") or "Someone"
     body = req["title"] + (f" — {req['note']}" if req.get("note") else "")
     notify.notify(notify.Notification("request_new", "", f"New print request from {who}",
                                       body[:300], audience="requests.manage",
