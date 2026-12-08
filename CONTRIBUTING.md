@@ -20,7 +20,7 @@ venv/bin/ruff check .
 venv/bin/pytest
 ```
 
-To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript with no build step.
+To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript in `public/`, with no build step, and a SvelteKit + shadcn-svelte app in `web/` that Docker builds for you (so running Spooler still needs no Node).
 
 ## Optional tooling
 
@@ -36,10 +36,9 @@ venv/bin/pip install pytest-xdist pytest-timeout pytest-testmon pytest-cov pytes
 - `--timeout=60` turns a hang into a failure instead of a stuck terminal.
 - `--testmon` runs only the tests affected by the last change, after one full run.
 - `--cov=. --cov-report=term-missing` shows what a change left untested.
-- `--disable-socket --allow-unix-socket --allow-hosts=127.0.0.1 --allow-hosts=::1 --allow-hosts=localhost`
+- `--disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost`
   proves the suite stays off the internet; the loopback allowances are needed for the fake HTTP and
   WebSocket servers.
-- `import-linter` checks the architecture contracts once we start splitting the core into plugins.
 
 Outside Python: `entr` restarts `server.py` on a change (it has no hot reload), `py-spy` profiles a
 running Spooler without code changes, and `gitleaks` scans a commit before it goes to a public
