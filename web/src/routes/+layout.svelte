@@ -2,6 +2,7 @@
 	import './layout.css';
 	import { asset } from '$app/paths';
 	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { Toaster } from '$lib/components/ui/sonner/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
@@ -16,8 +17,13 @@
 
 	let { children }: LayoutProps = $props();
 
+	// The sign-in page stands alone: no menu, and no connection to Spooler until signed in.
+	const signIn = $derived(/\/login\/?$/.test(page.url.pathname));
+
 	// One connection to Spooler for every page.
-	onMount(() => live.start());
+	onMount(() => {
+		if (!signIn) live.start();
+	});
 
 	const tabs = $derived(navItems().filter((n) => n.tab));
 	let menuOpen = $state(false);
@@ -27,6 +33,9 @@
 <ConfirmHost />
 <ImageViewer />
 
+{#if signIn}
+	{@render children()}
+{:else}
 <div class="flex min-h-dvh">
 	<!-- Wide screens: the sidebar. -->
 	<aside class="bg-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-r px-3 py-4 md:flex">
@@ -65,3 +74,4 @@
 		</nav>
 	</div>
 </div>
+{/if}
