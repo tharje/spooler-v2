@@ -1,0 +1,164 @@
+import { describe, expect, it } from 'vitest';
+import type { QueueJob } from './types';
+import {
+	addedText,
+	boardColumns,
+	canWriteNote,
+	dueFromInput,
+	dueToInput,
+	infoText,
+	jobMaterials,
+	listSections,
+	priorityLevel,
+	queueFiltered,
+	queueProjects,
+	queueSchedule,
+	requirementsText
+} from './queue';
+
+// A job as /api/queue sends it, with only what a test needs.
+const job = (over: Partial<QueueJob> & { id: string }): QueueJob => ({
+	status: 'queued',
+	filename: `${over.id}.gcode`,
+	printer_type: 'cc1',
+	printer_id: null,
+	assigned_printer_id: null,
+	quantity: 1,
+	priority: 0,
+	...over
+});
+const timed = (id: string, secs: number, over: Partial<QueueJob> = {}) => job({ id, print_info: { print_time: secs }, ...over });
+
+// The same cases as tests/test_job_queue.py runs against queueSchedule() in public/app-queue.js.
+describe('queueSchedule', () => {
+	it('runs the queue after the print on now', () => {
+		const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'printing', time_remaining: 600 } };
+		const jobs = [timed('p', 3600, { status: 'printing', assigned_printer_id: 'cc1' }), timed('a', 1000), timed('b', 2000, { quantity: 2 })];
+		const r = queueSchedule(jobs, printers, 0);
+		expect(r.jobs.p.end).toBe(600_000);
+		expect(r.jobs.a.end).toBe(1_600_000);
+		expect(r.jobs.b.end).toBe(5_600_000);
+		expect(r.printers.cc1).toEqual({ count: 2, secs: 5000, end: 5_600_000, unsure: false });
+	});
+
+	it('gives a job any printer can take to the one free first, and skips offline printers', () => {
+		const printers = {
+			x: { id: 'x', printer_type: 'cc1', state: 'printing', time_remaining: 3000 },
+			y: { id: 'y', printer_type: 'cc1', state: 'idle' },
+			z: { id: 'z', printer_type: 'cc2', state: 'idle' },
+			off: { id: 'off', printer_type: 'cc1', state: 'offline', connected: false }
+		};
+		const jobs = [timed('a', 1000), timed('b', 1000), timed('c', 1000, { printer_id: 'off' }), timed('d', 500, { printer_type: 'cc2' })];
+		const r = queueSchedule(jobs, printers, 0);
+		expect(r.jobs.a).toEqual({ printer: 'y', end: 1_000_000 });
+		expect(r.jobs.b).toEqual({ printer: 'y', end: 2_000_000 });
+		expect(r.jobs.c).toBeUndefined();
+		expect(r.jobs.d).toEqual({ printer: 'z', end: 500_000 });
+	});
+
+	it('marks a printer unsure after a job with no print time', () => {
+		const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'idle' } };
+		const r = queueSchedule([timed('a', 0), timed('b', 100)], printers, 0);
+		expect(r.jobs.b.end).toBeNull();
+		expect(r.printers.cc1.unsure).toBe(true);
+		expect(r.printers.cc1.secs).toBe(100);
+	});
+
+	it('leaves the inbox out of the line', () => {
+		const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'idle' } };
+		expect(queueSchedule([timed('a', 100, { inbox: true })], printers, 0).jobs.a).toBeUndefined();
+	});
+});
+
+// The same cases as test_the_queue_filters_by_filament_printer_and_project.
+describe('queueFiltered', () => {
+	const jobs = [
+		job({ id: 'a', material: 'petg', printer_type: 'cc1', project: 'Garmin' }),
+		job({ id: 'b', material: null, printer_type: null, printer_id: 'cc2', print_info: { color_map: [{ name: 'PLA', g: 5 }, { name: 'TPU', g: 0 }] } }),
+		job({ id: 'c', status: 'printing', material: null, gcode_filament_type: 'PETG', printer_type: 'cc1', assigned_printer_id: 'cc1' }),
+		job({ id: 'd', status: 'done', material: 'PLA', printer_type: null, assigned_printer_id: 'cc2' })
+	];
+	const printers = { cc1: { id: 'cc1', printer_type: 'cc1' }, cc2: { id: 'cc2', printer_type: 'cc2' } };
+	const ids = (project: string | null, material: string, printerId: string) =>
+		queueFiltered(jobs, printers, project, material, printerId).map((j) => j.id).join('');
+
+	it('filters by filament, printer and project', () => {
+		expect([ids(null, 'PETG', ''), ids(null, 'PLA', ''), ids(null, 'TPU', ''), ids(null, '', 'cc1'), ids(null, '', 'cc2'), ids('Garmin', 'PETG', 'cc1'), ids(null, 'PLA', 'cc1')]).toEqual(['ac', 'bd', '', 'ac', 'bd', 'a', '']);
+	});
+
+	it('reads the filament from the requirement, the slice, or the file', () => {
+		expect(jobMaterials(jobs[0])).toEqual(['PETG']);
+		expect(jobMaterials(jobs[1])).toEqual(['PLA']);
+		expect(jobMaterials(jobs[2])).toEqual(['PETG']);
+	});
+});
+
+describe('the job texts', () => {
+	it('says what a job needs', () => {
+		const printers = { cc2: { id: 'cc2', name: 'Bench CC2', printer_type: 'cc2' } };
+		expect(requirementsText(job({ id: 'a', printer_type: null }), printers)).toBe('Any printer');
+		expect(requirementsText(job({ id: 'a', material: 'PETG', colour: 'Black', quantity: 3 }), printers)).toBe('CC1 · PETG · Black · ×3');
+		expect(requirementsText(job({ id: 'a', printer_id: 'cc2' }), printers)).toBe('Bench CC2');
+	});
+
+	it('says what the slicer wrote', () => {
+		const j = job({ id: 'a', print_info: { print_time: 3300, filament_g: 27, filament_m: 9.024, layers: 200, layer_height: 0.2, color_map: [{ name: 'PETG' }] } });
+		expect(infoText(j)).toBe('55m · 27.0 g · 9.02 m · PETG · 200 layers · 0.20 mm');
+		expect(infoText(job({ id: 'b', print_info: { print_time: 7500 } }))).toBe('2h 05m');
+	});
+
+	it('says who added it', () => {
+		expect(addedText(job({ id: 'a', owner: 'anna', added_at: 'not a date' }))).toBe('Added by anna');
+		expect(addedText(job({ id: 'a', added_at: '' }))).toBe('');
+	});
+});
+
+describe('priority and due date', () => {
+	it('folds any number into the four levels', () => {
+		expect([5, 2, 1, 0, -1, -7, NaN].map(priorityLevel)).toEqual([2, 2, 1, 0, -1, -1, 0]);
+	});
+
+	it('turns a due date into the input and back', () => {
+		const sec = Math.round(new Date(2026, 11, 8, 14, 30).getTime() / 1000);
+		expect(dueToInput(sec)).toBe('2026-12-08T14:30');
+		expect(dueFromInput('2026-12-08T14:30')).toBe(sec);
+		expect(dueToInput(null)).toBe('');
+		expect(dueFromInput('')).toBeNull();
+	});
+});
+
+describe('who may write a job note', () => {
+	const mine = job({ id: 'a', owner: 'anna' });
+	it('lets everybody when login is off', () => expect(canWriteNote(mine, null, [])).toBe(true));
+	it('lets the owner with job.cancel_own', () => expect(canWriteNote(mine, 'anna', ['job.cancel_own'])).toBe(true));
+	it('not someone else with job.cancel_own', () => expect(canWriteNote(mine, 'bob', ['job.cancel_own'])).toBe(false));
+	it('lets queue.manage', () => expect(canWriteNote(mine, 'bob', ['queue.manage'])).toBe(true));
+});
+
+describe('the list and the board', () => {
+	const jobs = [
+		job({ id: 'p', status: 'printing', assigned_printer_id: 'cc1' }),
+		job({ id: 'r', status: 'assigned', assigned_printer_id: 'cc1' }),
+		job({ id: 'q', status: 'queued' }),
+		job({ id: 'i', status: 'queued', inbox: true }),
+		job({ id: 'd', status: 'done' }),
+		job({ id: 'ok', status: 'done', result: 'ok' }),
+		job({ id: 'x', status: 'cancelled' })
+	];
+	const ids = (list: QueueJob[]) => list.map((j) => j.id).join(',');
+
+	it('splits the list into inbox, printing, in queue and finished', () => {
+		const s = listSections(jobs);
+		expect([ids(s.inbox), ids(s.printing), ids(s.active), ids(s.finished)]).toEqual(['i', 'p', 'r,q', 'd,ok,x']);
+	});
+
+	it('puts a printed job without a verdict in Check it, and the ready one first in Waiting', () => {
+		const b = boardColumns([job({ id: 'q2', status: 'queued' }), ...jobs]);
+		expect([ids(b.inbox), ids(b.waiting), ids(b.check), ids(b.finished)]).toEqual(['i', 'r,q2,q', 'd', 'ok,x']);
+	});
+
+	it('lists the projects, most used first', () => {
+		const list = [job({ id: 'a', project: 'B' }), job({ id: 'b', project: 'A' }), job({ id: 'c', project: 'B' })];
+		expect(queueProjects(list)).toEqual(['B', 'A']);
+	});
+});

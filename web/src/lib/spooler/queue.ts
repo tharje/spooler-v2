@@ -1,0 +1,220 @@
+// The queue page's logic, as public/app-queue.js has it: the schedule, the
+// filters, the texts on a job card, and how jobs split into the list's
+// sections and the board's columns. Pure, so it is tested on its own.
+import type { QueueJob, QueueTool } from './types';
+
+/** Only what the queue reads from a printer. */
+export type QueuePrinter = {
+	id: string;
+	name?: string;
+	printer_type?: string;
+	state?: string;
+	connected?: boolean;
+	time_remaining?: number;
+};
+type Printers = Record<string, QueuePrinter>;
+
+export const STATUS_LABEL: Record<string, string> = {
+	queued: 'In queue',
+	assigned: 'Ready',
+	printing: 'Printing',
+	done: 'Done',
+	error: 'Error',
+	stopped: 'Stopped',
+	cancelled: 'Cancelled'
+};
+export const FINISHED = ['done', 'error', 'stopped', 'cancelled'];
+export const isWaiting = (j: QueueJob) => j.status === 'queued' || j.status === 'assigned';
+
+// ── Priority and due date ────────────────────────────────────────────────────
+
+/** How urgent a job is; higher goes sooner. Normal (0) shows no badge. */
+export const PRIORITIES: [number, string][] = [
+	[2, 'Urgent'],
+	[1, 'High'],
+	[0, 'Normal'],
+	[-1, 'Low']
+];
+export function priorityLevel(n: unknown): number {
+	const v = Number(n) || 0;
+	return v >= 2 ? 2 : v <= -1 ? -1 : v;
+}
+export function priorityLabel(j: QueueJob): string | null {
+	const lvl = priorityLevel(j.priority);
+	if (!lvl || !isWaiting(j)) return null;
+	return PRIORITIES.find(([v]) => v === lvl)![1];
+}
+
+/** Due dates are epoch seconds on the server, "YYYY-MM-DDTHH:MM" local time in an input. */
+export function dueToInput(sec: number | null | undefined): string {
+	if (!sec) return '';
+	const d = new Date(sec * 1000);
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+export function dueFromInput(v: string): number | null {
+	const t = v ? new Date(v).getTime() : NaN;
+	return isNaN(t) ? null : Math.round(t / 1000);
+}
+/** "Due Tue 8 Dec, 14:30", and whether it is late. */
+export function dueText(j: QueueJob, now = Date.now()): { text: string; late: boolean } | null {
+	if (!j.due) return null;
+	const d = new Date(j.due * 1000);
+	const when = d.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+	const late = ['queued', 'assigned', 'printing'].includes(j.status) && d.getTime() < now;
+	return { text: `${late ? 'Late · ' : ''}Due ${when}`, late };
+}
+
+// ── The schedule ─────────────────────────────────────────────────────────────
+
+export type Schedule = {
+	jobs: Record<string, { printer: string; end: number | null }>;
+	printers: Record<string, { count: number; secs: number; end: number; unsure: boolean }>;
+};
+const BUSY = ['preparing', 'printing', 'pausing', 'paused', 'stopping'];
+
+/** When each job still in the queue should be done, if the printers work
+ *  through it in order with no time between prints. A busy printer is free
+ *  when its print is; a job several printers could take goes to the one free
+ *  first; offline printers take nothing. Times in ms. A job with no print
+ *  time has no end, and every job after it on that printer is unsure. */
+export function queueSchedule(jobs: QueueJob[], printers: Printers, now: number): Schedule {
+	const free: Record<string, number> = {};
+	const out: Schedule = { jobs: {}, printers: {} };
+	for (const p of Object.values(printers)) {
+		if (p.connected === false || p.state === 'offline') continue;
+		const left = BUSY.includes(p.state ?? '') ? p.time_remaining || 0 : 0;
+		free[p.id] = now + left * 1000;
+		out.printers[p.id] = { count: 0, secs: 0, end: free[p.id], unsure: false };
+	}
+	for (const j of jobs) {
+		const pid = j.assigned_printer_id;
+		if (j.status === 'printing' && pid && free[pid] != null) out.jobs[j.id] = { printer: pid, end: free[pid] };
+	}
+	for (const j of jobs) {
+		if (!isWaiting(j) || j.inbox) continue; // the inbox isn't in line yet
+		const ids =
+			j.status === 'assigned'
+				? [j.assigned_printer_id ?? '']
+				: Object.keys(free).filter((id) => (!j.printer_id || id === j.printer_id) && (!j.printer_type || printers[id]?.printer_type === j.printer_type));
+		const usable = ids.filter((id) => free[id] != null);
+		if (!usable.length) continue;
+		const pid = usable.reduce((a, b) => (free[b] < free[a] ? b : a));
+		const secs = (j.print_info?.print_time || 0) * (j.quantity || 1);
+		const sum = out.printers[pid];
+		sum.count += 1;
+		if (!secs) sum.unsure = true;
+		sum.secs += secs;
+		free[pid] += secs * 1000;
+		sum.end = free[pid];
+		out.jobs[j.id] = { printer: pid, end: sum.unsure ? null : free[pid] };
+	}
+	return out;
+}
+
+// ── Filters ──────────────────────────────────────────────────────────────────
+
+/** The filaments the slice uses: a project's filament with 0 g isn't printed. */
+export const usedTools = (j: QueueJob): QueueTool[] => (j.print_info?.color_map ?? []).filter((t) => t.g == null || t.g > 0);
+
+/** The filament types a job uses: its own requirement, else what the slicer wrote. */
+export function jobMaterials(j: QueueJob): string[] {
+	if (j.material) return [j.material.trim().toUpperCase()];
+	const used = usedTools(j).map((t) => (t.name || '').trim().toUpperCase()).filter(Boolean);
+	if (used.length) return [...new Set(used)];
+	return j.gcode_filament_type ? [j.gcode_filament_type.trim().toUpperCase()] : [];
+}
+
+/** Whether a job belongs with this printer: on it, ready on it, tied to it, or
+ *  still free for any printer of its type. */
+export function jobForPrinter(j: QueueJob, pid: string, printers: Printers): boolean {
+	if (j.assigned_printer_id) return j.assigned_printer_id === pid;
+	if (j.printer_id) return j.printer_id === pid;
+	if (j.status !== 'queued') return false;
+	const p = printers[pid];
+	return !j.printer_type || (!!p && p.printer_type === j.printer_type);
+}
+
+export function queueFiltered(jobs: QueueJob[], printers: Printers, project: string | null, material: string, printerId: string): QueueJob[] {
+	return jobs.filter(
+		(j) => (!project || j.project === project) && (!material || jobMaterials(j).includes(material)) && (!printerId || jobForPrinter(j, printerId, printers))
+	);
+}
+
+/** The projects in use, most used first. */
+export function queueProjects(jobs: QueueJob[]): string[] {
+	const count: Record<string, number> = {};
+	for (const j of jobs) if (j.project) count[j.project] = (count[j.project] || 0) + 1;
+	return Object.keys(count).sort((a, b) => count[b] - count[a] || a.localeCompare(b));
+}
+
+// ── Texts on a job card ──────────────────────────────────────────────────────
+
+export const printerName = (id: string | null | undefined, printers: Printers) => (id ? printers[id]?.name || id : '');
+
+/** "CC1 · PETG · Black · ×3", or "Any printer". */
+export function requirementsText(j: QueueJob, printers: Printers): string {
+	const bits: string[] = [];
+	if (j.printer_id) bits.push(printerName(j.printer_id, printers));
+	else if (j.printer_type) bits.push(j.printer_type.toUpperCase());
+	if (j.material) bits.push(j.material);
+	if (j.colour) bits.push(j.colour);
+	if ((j.quantity ?? 1) > 1) bits.push(`×${j.quantity}`);
+	return bits.join(' · ') || 'Any printer';
+}
+
+/** What the slicer wrote: "55m · 27.0 g · 9.02 m · PETG · 200 layers · 0.20 mm". */
+export function infoText(j: QueueJob): string {
+	const pi = j.print_info ?? {};
+	const bits: string[] = [];
+	if (pi.print_time) {
+		const h = Math.floor(pi.print_time / 3600);
+		const m = Math.round((pi.print_time % 3600) / 60);
+		bits.push(h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`);
+	}
+	if (pi.filament_g != null) bits.push(`${Number(pi.filament_g).toFixed(1)} g`);
+	if (pi.filament_m != null) bits.push(`${Number(pi.filament_m).toFixed(2)} m`);
+	const types = [...new Set(usedTools(j).map((t) => t.name).filter(Boolean))];
+	if (types.length) bits.push(types.join(' + '));
+	if (pi.layers) bits.push(`${pi.layers} layers`);
+	if (pi.layer_height) bits.push(`${Number(pi.layer_height).toFixed(2)} mm`);
+	return bits.join(' · ');
+}
+
+/** "Added by anna · 16.11.2026, 20:23". The owner is empty when login is off. */
+export function addedText(j: QueueJob): string {
+	const d = new Date(j.added_at ?? '');
+	const when = isNaN(d.getTime()) ? '' : d.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+	if (j.owner) return when ? `Added by ${j.owner} · ${when}` : `Added by ${j.owner}`;
+	return when ? `Added ${when}` : '';
+}
+
+/** The job's note may be written by whoever may cancel it, or manage the queue
+ *  (the server checks the same). With login off everybody may. */
+export function canWriteNote(j: QueueJob, user: string | null | undefined, perms: string[]): boolean {
+	if (!user) return true;
+	return perms.includes('queue.manage') || perms.includes('job.cancel_any') || (perms.includes('job.cancel_own') && j.owner === user);
+}
+
+// ── The list and the board ───────────────────────────────────────────────────
+
+/** The list: the Inbox, what is printing, what waits (in the server's order), and what is finished. */
+export function listSections(jobs: QueueJob[]) {
+	return {
+		inbox: jobs.filter((j) => j.status === 'queued' && j.inbox),
+		printing: jobs.filter((j) => j.status === 'printing'),
+		active: jobs.filter((j) => isWaiting(j) && !j.inbox),
+		finished: jobs.filter((j) => FINISHED.includes(j.status))
+	};
+}
+
+/** The board: Inbox → Waiting (ready on a printer first) → Printing (per printer)
+ *  → Check it (printed, no verdict yet) → Finished. */
+export function boardColumns(jobs: QueueJob[]) {
+	return {
+		inbox: jobs.filter((j) => j.status === 'queued' && j.inbox),
+		waiting: [...jobs.filter((j) => j.status === 'assigned'), ...jobs.filter((j) => j.status === 'queued' && !j.inbox)],
+		check: jobs.filter((j) => ['done', 'error', 'stopped'].includes(j.status) && !j.result),
+		finished: jobs.filter((j) => j.status === 'cancelled' || (FINISHED.includes(j.status) && !!j.result))
+	};
+}
