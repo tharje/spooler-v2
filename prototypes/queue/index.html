@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spooler · Queue prototype</title>
+<!--
+  Throwaway prototype for discussion (docs/design.md, "Prototypes first").
+  Made-up printers and jobs, no server. The real page is built in web/ with
+  shadcn-svelte components; this only shows layout, content and states.
+-->
+<style>
+:root {
+  --radius: 12px;
+  --background: oklch(0.985 0 0); --foreground: oklch(0.21 0.006 286);
+  --card: oklch(1 0 0); --primary: oklch(0.64 0.2 41); --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.955 0.002 286); --muted: oklch(0.955 0.002 286); --muted-foreground: oklch(0.5 0.015 286);
+  --accent: oklch(0.94 0.004 286); --destructive: oklch(0.58 0.22 27);
+  --border: oklch(0.21 0.006 286 / 12%); --input: oklch(0.21 0.006 286 / 16%); --sidebar: oklch(0.97 0.002 286);
+  --warning: oklch(0.56 0.14 65); --danger: oklch(0.55 0.2 27); --success: oklch(0.52 0.12 160); --info: oklch(0.52 0.13 240);
+  /* proposed: chart colours for projects, tuned per theme */
+  --chart-1: oklch(0.6 0.15 250); --chart-2: oklch(0.6 0.14 160); --chart-3: oklch(0.62 0.16 320);
+  --chart-4: oklch(0.62 0.15 85); --chart-5: oklch(0.6 0.16 25);
+  color-scheme: light;
+}
+.dark {
+  --background: oklch(0.145 0 0); --foreground: oklch(0.97 0 0);
+  --card: oklch(0.19 0.004 286); --primary: oklch(0.68 0.2 41); --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.26 0.006 286); --muted: oklch(0.26 0.006 286); --muted-foreground: oklch(0.68 0.012 286);
+  --accent: oklch(0.26 0.006 286); --destructive: oklch(0.64 0.21 25);
+  --border: oklch(1 0 0 / 10%); --input: oklch(1 0 0 / 14%); --sidebar: oklch(0.17 0.004 286);
+  --warning: oklch(0.86 0.15 85); --danger: oklch(0.8 0.11 22); --success: oklch(0.84 0.13 165); --info: oklch(0.82 0.1 230);
+  --chart-1: oklch(0.75 0.12 250); --chart-2: oklch(0.78 0.12 160); --chart-3: oklch(0.76 0.13 320);
+  --chart-4: oklch(0.82 0.13 85); --chart-5: oklch(0.74 0.14 25);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+body { margin: 0; background: var(--background); color: var(--foreground); font: 14px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+
+/* ── shell ── */
+.proto-bar { position: sticky; top: 0; z-index: 50; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  padding: 6px 12px; background: var(--muted); border-bottom: 1px solid var(--border); font-size: 12px; }
+.proto-bar b { margin-right: auto; }
+.shell { display: flex; min-height: calc(100dvh - 37px); }
+.frame-phone .shell { width: 360px; margin: 16px auto; border: 1px solid var(--border); border-radius: 20px; overflow: hidden; min-height: 740px; position: relative; }
+aside { width: 240px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border); padding: 16px 12px; }
+.frame-phone aside { display: none; }
+.brand { display: flex; gap: 8px; align-items: center; font-weight: 600; padding: 4px 8px 16px; }
+.brand svg { width: 28px; height: 28px; }
+.nav a { display: flex; justify-content: space-between; padding: 7px 10px; border-radius: 8px; color: var(--muted-foreground); text-decoration: none; }
+.nav a.on { background: var(--accent); color: var(--foreground); font-weight: 500; }
+.count { background: var(--primary); color: var(--primary-foreground); border-radius: 999px; font-size: 11px; padding: 0 7px; font-weight: 600; }
+main { flex: 1; min-width: 0; padding: 24px; }
+.frame-phone main { padding: 16px 12px 88px; }
+.bottom-nav { display: none; }
+.frame-phone .bottom-nav { display: grid; grid-template-columns: repeat(4, 1fr); position: absolute; inset: auto 0 0 0; border-top: 1px solid var(--border);
+  background: var(--background); font-size: 11px; text-align: center; padding: 8px 0 10px; color: var(--muted-foreground); }
+.bottom-nav .on { color: var(--primary); font-weight: 600; }
+
+/* ── building blocks (stand-ins for the shadcn components) ── */
+h1 { font-size: 20px; margin: 0 0 4px; font-weight: 600; }
+.sub { color: var(--muted-foreground); margin: 0 0 16px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
+.btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; border-radius: 8px; padding: 5px 10px; font-size: 13px; font-weight: 500; cursor: pointer; background: var(--secondary); white-space: nowrap; }
+.btn:hover { filter: brightness(1.08); }
+.btn-primary { background: var(--primary); color: var(--primary-foreground); }
+.btn-outline { background: transparent; border-color: var(--border); }
+.btn-ghost { background: transparent; }
+.btn-icon { padding: 5px 7px; }
+.btn[disabled] { opacity: .45; cursor: default; }
+.badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; font-size: 11px; font-weight: 600; padding: 1px 8px; background: var(--muted); color: var(--muted-foreground); white-space: nowrap; }
+.b-info { background: color-mix(in oklch, var(--info) 15%, transparent); color: var(--info); }
+.b-success { background: color-mix(in oklch, var(--success) 15%, transparent); color: var(--success); }
+.b-warning { background: color-mix(in oklch, var(--warning) 15%, transparent); color: var(--warning); }
+.b-danger { background: color-mix(in oklch, var(--danger) 15%, transparent); color: var(--danger); }
+.b-primary { background: color-mix(in oklch, var(--primary) 15%, transparent); color: var(--primary); }
+.b-outline { background: transparent; border: 1px solid var(--border); color: var(--muted-foreground); }
+.chip { border: 1px solid color-mix(in oklch, var(--proj) 45%, transparent); background: color-mix(in oklch, var(--proj) 14%, transparent); color: var(--proj);
+  border-radius: 999px; padding: 1px 9px; font-size: 12px; font-weight: 500; cursor: pointer; }
+.chip.on { background: var(--proj); color: var(--background); }
+.chip-all { --proj: var(--muted-foreground); }
+.field { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); }
+.field { min-width: 0; } .field input, .field select, .field textarea { width: 100%; min-width: 0; }
+.field input, .field select, .field textarea, .select { background: transparent; border: 1px solid var(--input); border-radius: 8px; padding: 6px 9px; color: var(--foreground); font-size: 13px; }
+.label-xs { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-foreground); font-weight: 500; }
+.muted { color: var(--muted-foreground); }
+.xs { font-size: 12px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.end-row { justify-content: flex-end; }
+.tabs { display: inline-flex; background: var(--muted); border-radius: 9px; padding: 3px; }
+.tabs button { border: 0; background: transparent; padding: 4px 12px; border-radius: 7px; font-size: 13px; cursor: pointer; color: var(--muted-foreground); }
+.tabs button.on { background: var(--card); color: var(--foreground); font-weight: 500; box-shadow: 0 0 0 1px var(--border); }
+.progress { height: 6px; border-radius: 99px; background: var(--muted); overflow: hidden; flex: 1; }
+.progress > i { display: block; height: 100%; width: var(--at); background: var(--primary); }
+
+/* ── page ── */
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+.toolbar .tabs { margin-left: auto; }
+.frame-phone .toolbar .tabs { margin-left: 0; }
+details.add { margin-bottom: 12px; }
+details.add summary { cursor: pointer; padding: 12px 14px; font-weight: 500; list-style: none; display: flex; justify-content: space-between; }
+details.add summary::after { content: "＋"; color: var(--muted-foreground); }
+details.add[open] summary::after { content: "－"; }
+.add-body { padding: 0 14px 14px; display: grid; gap: 12px; }
+.drop { border: 1.5px dashed var(--input); border-radius: 10px; padding: 18px; text-align: center; color: var(--muted-foreground); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.form-grid .wide { grid-column: 1 / -1; }
+.upload { display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted-foreground); }
+.times { display: grid; gap: 2px; padding: 10px 14px; margin-bottom: 12px; }
+.times div { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; font-size: 13px; }
+.times .end { color: var(--muted-foreground); }
+.section-h { display: flex; gap: 8px; align-items: baseline; margin: 18px 2px 8px; }
+.section-h h2 { font-size: 13px; margin: 0; font-weight: 600; }
+.section-h .muted { font-size: 12px; }
+.stack { display: grid; gap: 8px; }
+.empty { padding: 18px; text-align: center; color: var(--muted-foreground); font-size: 13px; }
+
+/* job card */
+.job { display: grid; grid-template-columns: 56px 1fr auto; gap: 12px; padding: 12px; position: relative; }
+.job.prio-up::before, .job.prio-urgent::before, .job.prio-down::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; }
+.job.prio-up::before { background: var(--warning); } .job.prio-urgent::before { background: var(--danger); } .job.prio-down::before { background: var(--muted-foreground); opacity: .5; }
+.thumb { width: 56px; height: 56px; border-radius: 9px; background: var(--muted); position: relative; overflow: hidden; border: 0; padding: 0; }
+.thumb svg { width: 100%; height: 100%; }
+.thumb .dot { position: absolute; right: 4px; bottom: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--swatch); box-shadow: 0 0 0 1.5px var(--card); }
+.thumb.shot { background: linear-gradient(135deg, oklch(0.35 0.02 250), oklch(0.25 0.02 250)); cursor: pointer; }
+.thumb.shot::after { content: "📷"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; opacity: .8; }
+.job-main { min-width: 0; display: grid; gap: 3px; }
+.job-name { font-weight: 600; overflow-wrap: anywhere; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.job .status { align-self: start; }
+.job-actions { grid-column: 2 / -1; display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.tools { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted-foreground); }
+.tools span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--swatch); margin-right: 4px; vertical-align: -1px; box-shadow: 0 0 0 1px var(--border); }
+.ok { color: var(--success); } .warn { color: var(--warning); } .bad { color: var(--danger); }
+.note { background: var(--muted); border-radius: 8px; padding: 6px 9px; font-size: 13px; white-space: pre-wrap; }
+.edit { grid-column: 2 / -1; display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; margin-top: 6px; }
+.edit .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.verdict.on-ok { background: color-mix(in oklch, var(--success) 18%, transparent); color: var(--success); border-color: color-mix(in oklch, var(--success) 40%, transparent); }
+.verdict.on-bad { background: color-mix(in oklch, var(--danger) 18%, transparent); color: var(--danger); border-color: color-mix(in oklch, var(--danger) 40%, transparent); }
+
+/* board */
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(270px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 8px; }
+.col { background: color-mix(in oklch, var(--muted) 45%, transparent); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 300px; }
+.col-h { display: flex; justify-content: space-between; font-weight: 600; font-size: 13px; padding: 2px 4px; }
+.col-hint { font-size: 12px; color: var(--muted-foreground); padding: 0 4px; }
+.col.is-drop, .lane.is-drop { outline: 2px solid var(--primary); outline-offset: -2px; }
+.lane { border: 1px dashed var(--input); border-radius: 10px; padding: 8px; display: grid; gap: 6px; }
+.lane-h { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; }
+.lane.off { opacity: .55; }
+.board .job { grid-template-columns: 44px 1fr; padding: 10px; }
+.board .job[data-drag] { cursor: grab; }
+.board .job .thumb { width: 44px; height: 44px; }
+.board .job .status { grid-column: 2; justify-self: start; }
+.board .job .job-actions { grid-column: 1 / -1; }
+.job.dragging { opacity: .35; }
+.ghost { position: fixed; left: 0; top: 0; z-index: 100; pointer-events: none; box-shadow: 0 12px 30px rgb(0 0 0 / .35); rotate: 1.5deg; }
+
+/* dialog */
+.overlay { position: fixed; inset: 0; z-index: 80; background: rgb(0 0 0 / .5); backdrop-filter: blur(3px); display: none; place-items: center; padding: 16px; }
+.overlay.open { display: grid; }
+.dialog { width: min(460px, 100%); padding: 18px; display: grid; gap: 14px; max-height: 90dvh; overflow: auto; }
+.dialog h3 { margin: 0; font-size: 16px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.stats div { background: var(--muted); border-radius: 8px; padding: 8px; }
+.stats b { display: block; font-size: 15px; }
+.switch-row { display: flex; justify-content: space-between; align-items: center; }
+.switch { width: 34px; height: 20px; border-radius: 99px; background: var(--input); position: relative; cursor: pointer; border: 0; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--card); transition: left .15s; }
+.switch.on { background: var(--primary); } .switch.on::after { left: 17px; }
+.map { display: grid; grid-template-columns: auto 1fr; gap: 8px 10px; align-items: center; }
+.map .tool { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.map .tool i { width: 14px; height: 14px; border-radius: 50%; background: var(--swatch); box-shadow: 0 0 0 1px var(--border); }
+.toast { position: fixed; bottom: 18px; left: 50%; translate: -50% 0; z-index: 90; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 9px 14px; font-size: 13px; display: none; box-shadow: 0 8px 24px rgb(0 0 0 / .3); }
+.toast.show { display: block; }
+.up64 { --at: 64%; }
+.sw-black { --swatch: #1f1f1f; } .sw-white { --swatch: #e8e8e8; }
+</style>
+</head>
+<body>
+<div class="proto-bar">
+  <b>Queue · prototype (made-up data)</b>
+  <span>Theme</span><div class="tabs" id="t-theme"><button data-v="dark" class="on">Dark</button><button data-v="light">Light</button></div>
+  <span>Width</span><div class="tabs" id="t-frame"><button data-v="desk" class="on">Desktop</button><button data-v="phone">Phone 360</button></div>
+  <span>Signed in as</span><div class="tabs" id="t-role"><button data-v="admin" class="on">Admin</button><button data-v="member">Member</button></div>
+</div>
+
+<div class="shell">
+  <aside>
+    <div class="brand"><svg viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#16181f"/><g transform="translate(256,256)" fill="none" stroke="#ff6b2b" stroke-width="14" stroke-linecap="round"><circle r="180"/><circle r="72"/><line x1="0" y1="-180" x2="0" y2="-72"/><line x1="0" y1="72" x2="0" y2="180"/><line x1="-180" y1="0" x2="-72" y2="0"/><line x1="72" y1="0" x2="180" y2="0"/></g></svg>Spooler</div>
+    <nav class="nav">
+      <a href="#">Printers</a><a href="#" class="on">Queue <span class="count" id="nav-count">7</span></a><a href="#">Requests <span class="count">2</span></a>
+      <a href="#">Spools</a><a href="#">Stats</a><a href="#">Service</a><a href="#">Settings</a>
+    </nav>
+  </aside>
+  <main>
+    <h1>Queue</h1>
+    <p class="sub">Jobs wait here until a matching printer is free. Nothing starts by itself: you confirm the plate is clear.</p>
+
+    <details class="card add">
+      <summary>Add to queue</summary>
+      <div class="add-body">
+        <div class="drop">Drop a .gcode file here, or <button class="btn btn-outline">Choose a file</button></div>
+        <div class="form-grid">
+          <label class="field">Printer type<select><option>Any</option><option>CC1</option><option>CC2</option><option>Klipper/Moonraker</option><option>Prusa</option></select></label>
+          <label class="field">Specific printer<select><option>Any matching</option><option>Workshop CC1</option><option>Office CC2</option></select></label>
+          <label class="field">Material<input placeholder="e.g. PLA"></label>
+          <label class="field">Colour<input placeholder="e.g. Black"></label>
+          <label class="field">Quantity<input type="number" value="1" min="1"></label>
+          <label class="field">Priority<select><option>Urgent</option><option>High</option><option selected>Normal</option><option>Low</option></select></label>
+          <label class="field">Due<input type="datetime-local"></label>
+          <label class="field">Project<input list="projects" placeholder="e.g. Calibration"></label>
+          <label class="field">Reference no.<input placeholder="Optional"></label>
+          <label class="field wide">Note<textarea rows="2" placeholder="Optional, e.g. start after the flow test"></textarea></label>
+        </div>
+        <datalist id="projects"><option value="Drawer inserts"><option value="Calibration"><option value="Garden"></datalist>
+        <div class="upload"><div class="progress"><i class="up64"></i></div><span>Uploading · 64 %</span></div>
+      </div>
+    </details>
+
+    <div class="card times">
+      <div><b>Workshop CC1</b><span>3 jobs · 4h 05m</span><span class="end">Done ~15:10</span></div>
+      <div><b>Office CC2</b><span>1 job · 52m +?</span><span class="end">Done ~12:40 or later</span></div>
+    </div>
+
+    <div class="toolbar">
+      <select class="select" aria-label="Filament"><option>Filament: All</option><option>PETG</option><option>PLA</option><option>TPU</option></select>
+      <select class="select" aria-label="Printer"><option>Printer: All</option><option>Workshop CC1</option><option>Office CC2</option></select>
+      <button class="btn btn-ghost xs" id="reset">Reset filters</button>
+      <div class="tabs" id="t-view"><button data-v="list" class="on">List</button><button data-v="board">Board</button></div>
+    </div>
+    <div class="row" id="projects-row"></div>
+
+    <div id="view"></div>
+  </main>
+  <div class="bottom-nav"><span>Printers</span><span class="on">Queue · 7</span><span>Spools</span><span>More</span></div>
+</div>
+
+<div class="overlay" id="start">
+  <div class="card dialog" role="dialog" aria-modal="true" aria-labelledby="start-h">
+    <h3 id="start-h">Start on Workshop CC1</h3>
+    <div class="muted xs" id="start-file"></div>
+    <div class="stats"><div><span class="xs muted">Time</span><b>02h15m00s</b></div><div><span class="xs muted">Filament</span><b>41.20g</b></div><div><span class="xs muted">Layers</span><b>212</b></div></div>
+    <div class="label-xs">Canvas slot for each tool</div>
+    <div class="map">
+      <div class="tool sw-black"><i></i>T0 PETG</div><select class="select"><option>Slot 1 · PETG Black</option><option>Slot 2 · PETG White</option></select>
+      <div class="tool sw-white"><i></i>T1 PETG</div><select class="select"><option>Slot 2 · PETG White</option><option>Slot 1 · PETG Black</option></select>
+    </div>
+    <div class="switch-row"><span>Bed leveling</span><button class="switch" aria-label="Bed leveling"></button></div>
+    <div class="switch-row"><span>Time-lapse</span><button class="switch" aria-label="Time-lapse"></button></div>
+    <div class="switch-row"><span>Build plate</span><div class="tabs"><button class="on">Smooth</button><button>Textured</button></div></div>
+    <div class="row end-row"><button class="btn btn-outline" data-close>Cancel</button><button class="btn btn-primary" data-close data-toast="1">Start print</button></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// Every text below is made-up and passes through esc() before it is put in the page.
+const html = (el, s) => el.replaceChildren(document.createRange().createContextualFragment(s));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ── made-up data ──
+const printers = [
+  { id: "cc1", name: "Workshop CC1", state: "printing", off: false },
+  { id: "cc2", name: "Office CC2", state: "idle", off: false },
+  { id: "mk4", name: "Garage MK4", state: "offline", off: true },
+];
+const P = { "Drawer inserts": 1, "Calibration": 3, "Garden": 2 };   // project → chart colour (from a hash of the name in the real page)
+const jobs = [
+  { id: "r1", req: true, stage: "new", title: "Phone stand for the kitchen", from: "anna", when: "today 09:12", detail: "Black, PLA, ×1 · link: printables.com" },
+  { id: "r2", req: true, stage: "approved", title: "Replacement knob for the oven", from: "bob", when: "yesterday", detail: "Any colour, heat-proof · 2 pictures" },
+  { id: "i1", status: "queued", inbox: true, file: "garden-clip_v3.gcode", info: "18m · 6.1 g · 2.05 m · PETG · 40 layers · 0.20 mm", reqs: "Any printer", added: "Sent from a slicer · 10:02", colour: "#2e7d32" },
+  { id: "p1", status: "printing", printer: "cc1", file: "drawer-insert-60x120.gcode", project: "Drawer inserts", info: "1h 40m · 35.0 g · PETG", reqs: "On Workshop CC1", pct: 62, eta: "Done ~11:20", added: "Added by sam · 08:31", colour: "#1f1f1f" },
+  { id: "a1", status: "assigned", file: "drawer-insert-80x120.gcode", project: "Drawer inserts", ref: "117", prio: 1, info: "2h 15m · 41.2 g · 13.8 m · PETG + PETG · 212 layers · 0.20 mm", tools: [["#1f1f1f", "PETG 30.1 g"], ["#e8e8e8", "PETG 11.1 g"]], reqs: "CC1 · PETG", ready: "Ready on Workshop CC1", eta: "Done ~13:35", added: "Added by sam · 08:40", note: "Insert the magnets at the pause (layer 140)." },
+  { id: "q1", status: "queued", file: "flow-test-tower.gcode", project: "Calibration", prio: 2, due: "Late · Due Tue 8 Dec, 10:00", late: true, info: "22m · 4.0 g · PLA", reqs: "Any printer", eta: "Done ~11:44 on Office CC2", added: "Added by anna · 07:55", colour: "#d32f2f" },
+  { id: "q2", status: "queued", file: "hose-adapter-25mm.gcode", project: "Garden", info: "52m · 18.4 g · TPU", reqs: "CC2 · TPU", eta: "", added: "Added by bob · yesterday", warn: "No TPU loaded on Office CC2", colour: "#f9a825" },
+  { id: "q3", status: "queued", file: "cable-comb-12.gcode", info: "1h 10m · 12.0 g · PLA", reqs: "Workshop CC1 · ×2", tied: true, prio: -1, eta: "Done ~15:10", added: "Added by sam · 08:02", colour: "#1565c0" },
+  { id: "d1", status: "done", file: "bracket-left.gcode", project: "Drawer inserts", info: "45m · 11.2 g · PETG", reqs: "On Workshop CC1", added: "Added by sam · yesterday", shot: true },
+  { id: "d2", status: "error", file: "vase-spiral.gcode", info: "3h 02m · 60.4 g · PLA", reqs: "On Office CC2", error: "Stopped by the printer: filament runout", added: "Added by anna · yesterday", colour: "#6a1b9a" },
+  { id: "d3", status: "done", result: "ok", file: "nozzle-wipe.gcode", project: "Calibration", info: "8m · 1.2 g · PLA", reqs: "On Office CC2", added: "Added by sam · Mon", colour: "#d32f2f" },
+  { id: "d4", status: "cancelled", file: "test-cube.gcode", info: "15m · 3.0 g · PLA", reqs: "Any printer", added: "Added by bob · Mon", colour: "#555555" },
+];
+const LABEL = { queued: ["In queue", ""], assigned: ["Ready", "b-primary"], printing: ["Printing", "b-info"], done: ["Done", "b-success"], error: ["Error", "b-danger"], stopped: ["Stopped", "b-warning"], cancelled: ["Cancelled", ""] };
+const PRIO = { 2: ["Urgent", "b-danger", "prio-urgent"], 1: ["High", "b-warning", "prio-up"], "-1": ["Low", "b-outline", "prio-down"] };
+const FIN = ["done", "error", "stopped", "cancelled"];
+let view = "list", role = "admin", project = null, editing = null;
+
+// Colours from data are CSS variables on the element, as in the real page.
+const sw = c => `style="--swatch:${esc(c)}"`;
+const chip = n => `<button class="chip${project === n ? " on" : ""}" data-proj="${esc(n)}" style="--proj:var(--chart-${P[n]})">${esc(n)}</button>`;
+const thumb = j => j.shot ? `<button class="thumb shot" title="Picture taken when the print ended" aria-label="Picture taken when the print ended"></button>`
+  : `<div class="thumb"><svg viewBox="0 0 56 56"><path d="M10 40 L28 14 L46 40 Z" fill="none" stroke="currentColor" opacity=".25" stroke-width="2"/></svg>${j.colour ? `<i class="dot" ${sw(j.colour)}></i>` : ""}</div>`;
+
+function reqCard(r) {
+  const acts = r.stage === "new"
+    ? `<button class="btn btn-primary">Approve</button><button class="btn">Decline</button>`
+    : `<button class="btn btn-primary">Add g-code</button><select class="select" aria-label="Link a queue job"><option>Or link a job…</option><option>flow-test-tower.gcode</option></select><button class="btn">Decline</button>`;
+  return `<div class="card job"><div class="thumb"><svg viewBox="0 0 56 56"><text x="28" y="34" text-anchor="middle" font-size="18" fill="currentColor" opacity=".4">?</text></svg></div>
+    <div class="job-main"><div class="job-name"><span class="badge ${r.stage === "new" ? "b-warning" : "b-success"}">${r.stage === "new" ? "Request" : "Approved"}</span>${esc(r.title)}</div>
+      <div class="xs muted">From ${esc(r.from)} · ${esc(r.when)}</div><div class="xs">${esc(r.detail)}</div>
+      ${r.stage === "approved" ? `<div class="xs muted">Slice it and add the g-code: it goes into the queue</div>` : ""}</div><span></span>
+    <div class="job-actions">${acts}</div></div>`;
+}
+
+function jobCard(j, i, n) {
+  const fin = FIN.includes(j.status);
+  const wait = j.status === "queued" || j.status === "assigned";
+  const admin = role === "admin";
+  const pr = PRIO[j.prio];
+  const [lab, cls] = LABEL[j.status];
+  const acts = [];
+  if (wait && admin && n > 1) acts.push(`<button class="btn btn-icon" title="Move up" aria-label="Move up" ${i === 0 ? "disabled" : ""}>▲</button><button class="btn btn-icon" title="Move down" aria-label="Move down" ${i === n - 1 ? "disabled" : ""}>▼</button>`);
+  if (j.status === "assigned") acts.push(`<button class="btn btn-primary" data-start="${j.id}">Plate clear – start</button>`);
+  if (editing !== j.id) acts.push(`<button class="btn" data-edit="${j.id}">Details</button>`);
+  if (j.tied && admin) acts.push(`<button class="btn" title="Let any matching printer take it">Any printer</button>`);
+  if (j.inbox) acts.push(`<button class="btn btn-primary">To queue</button>`);
+  if (wait) acts.push(`<button class="btn btn-outline">Cancel job</button>`);
+  if (fin && j.status !== "cancelled") acts.push(`<button class="btn btn-outline verdict${j.result === "ok" ? " on-ok" : ""}">✓ OK</button><button class="btn btn-outline verdict${j.result === "failed" ? " on-bad" : ""}">✗ Failed</button>`);
+  if (fin) acts.push(`<button class="btn">Print again</button><button class="btn btn-ghost">Remove</button>`);
+  const edit = editing === j.id ? `<div class="edit">
+      <div class="two"><label class="field">Project<input list="projects" value="${esc(j.project || "")}"></label><label class="field">Reference no.<input value="${esc(j.ref || "")}"></label></div>
+      <div class="two"><label class="field">Due<input type="datetime-local"></label>${admin && wait ? `<label class="field">Priority<select><option>Urgent</option><option ${j.prio === 1 ? "selected" : ""}>High</option><option ${!j.prio ? "selected" : ""}>Normal</option><option>Low</option></select></label>` : "<span></span>"}</div>
+      <label class="field">Note<textarea rows="3" placeholder="e.g. Support in the tunnel; start after the flow test">${esc(j.note || "")}</textarea></label>
+      <div class="row"><button class="btn btn-primary" data-edit="">Save</button><button class="btn" data-edit="">Close</button></div></div>` : "";
+  const draggable = view === "board" && (wait || (fin && !j.result && j.status !== "cancelled"));
+  return `<div class="card job ${pr && wait ? pr[2] : ""}" data-job="${j.id}"${draggable ? ' data-drag="1"' : ""}>
+    ${thumb(j)}
+    <div class="job-main">
+      ${j.project ? `<div>${chip(j.project)}</div>` : ""}
+      <div class="job-name">${j.inbox ? '<span class="badge b-primary">New</span>' : ""}${pr && wait ? `<span class="badge ${pr[1]}">${pr[0]}</span>` : ""}${esc(j.file)}${j.ref ? ` <span class="badge b-outline" title="Reference number">#${esc(j.ref)}</span>` : ""}</div>
+      <div class="xs muted">${esc(j.info)}</div>
+      ${j.tools ? `<div class="tools">${j.tools.map(([c, t]) => `<span ${sw(c)}>${esc(t)}</span>`).join("")}</div>` : ""}
+      <div class="xs">${esc(j.reqs)}</div>
+      ${j.ready ? `<div class="xs ok">${esc(j.ready)}</div>` : ""}
+      ${j.pct != null ? `<div class="row xs"><div class="progress"><i style="--at:${j.pct}%"></i></div>${j.pct} %</div>` : ""}
+      ${j.eta ? `<div class="xs muted">${esc(j.eta)}</div>` : ""}
+      ${j.due ? `<div class="xs ${j.late ? "bad" : "muted"}">${esc(j.due)}</div>` : ""}
+      <div class="xs muted">${esc(j.added)}</div>
+      ${j.error ? `<div class="xs bad">${esc(j.error)}</div>` : ""}
+      ${j.warn ? `<div class="xs warn">⚠ ${esc(j.warn)}</div>` : ""}
+      ${j.note && editing !== j.id ? `<div class="note">${esc(j.note)}</div>` : ""}
+    </div>
+    <span class="badge status ${cls}">${lab}</span>
+    ${edit}
+    ${editing === j.id ? "" : `<div class="job-actions">${acts.join("")}</div>`}
+  </div>`;
+}
+
+const shown = () => jobs.filter(j => j.req || !project || j.project === project);
+const reqsFor = s => role === "admin" && !project ? s.filter(j => j.req) : [];
+
+function list() {
+  const s = shown(), reqs = reqsFor(s);
+  const inbox = s.filter(j => j.inbox), printing = s.filter(j => j.status === "printing");
+  const active = [...s.filter(j => j.status === "assigned"), ...s.filter(j => j.status === "queued" && !j.inbox)];
+  const fin = s.filter(j => FIN.includes(j.status));
+  const sec = (t, hint, body) => `<div class="section-h"><h2>${t}</h2>${hint ? `<span class="muted">${hint}</span>` : ""}</div><div class="stack">${body}</div>`;
+  return (reqs.length || inbox.length ? sec("Inbox", "requests to decide on, and files from a slicer to sort", reqs.map(reqCard).join("") + inbox.map(j => jobCard(j)).join("")) : "")
+    + (printing.length ? sec("Printing", "", printing.map(j => jobCard(j)).join("")) : "")
+    + sec("In queue", "", active.length ? active.map((j, i) => jobCard(j, i, active.length)).join("") : `<div class="card empty">Nothing queued.</div>`)
+    + (fin.length ? sec("Finished", "", fin.map(j => jobCard(j)).join("")) : "");
+}
+
+function board() {
+  const s = shown(), reqs = reqsFor(s);
+  const inbox = s.filter(j => j.inbox);
+  const waiting = [...s.filter(j => j.status === "assigned"), ...s.filter(j => j.status === "queued" && !j.inbox)];
+  const check = s.filter(j => ["done", "error", "stopped"].includes(j.status) && !j.result);
+  const fin = s.filter(j => j.status === "cancelled" || (["done", "error", "stopped"].includes(j.status) && j.result));
+  const col = (key, t, n, hint, body) => `<section class="col" data-drop="${key}"><div class="col-h"><span>${t}</span><span class="badge">${n}</span></div>${hint ? `<div class="col-hint">${hint}</div>` : ""}${body}</section>`;
+  const lanes = printers.map(p => {
+    const here = s.filter(j => j.status === "printing" && j.printer === p.id);
+    return `<div class="lane${p.off ? " off" : ""}" data-drop="printer" data-printer="${p.id}"><div class="lane-h">${esc(p.name)}<span class="muted">${p.state}</span></div>
+      ${here.map(j => jobCard(j)).join("") || `<div class="empty xs">${p.off ? "Nothing printing" : "Drop a job here to start it"}</div>`}</div>`;
+  }).join("");
+  return `<div class="board">
+    ${reqs.length + inbox.length ? col("inbox", "Inbox", reqs.length + inbox.length, "Requests to decide on, and files from a slicer to sort", reqs.map(reqCard).join("") + inbox.map(j => jobCard(j)).join("")) : ""}
+    ${col("waiting", "Waiting", waiting.length, "", waiting.map((j, i) => jobCard(j, i, waiting.length)).join("") || `<div class="empty">Nothing waiting.</div>`)}
+    ${col("printers", "Printing", s.filter(j => j.status === "printing").length, "", lanes)}
+    ${col("check", "Check it", check.length, check.length ? "Take it off the plate and say how it came out" : "", check.map(j => jobCard(j)).join("") || `<div class="empty">Nothing to check.</div>`)}
+    ${col("finished", "Finished", fin.length, "", fin.map(j => jobCard(j)).join("") || `<div class="empty">—</div>`)}
+  </div>`;
+}
+
+function render() {
+  html(document.getElementById("projects-row"), `<button class="chip chip-all${project ? "" : " on"}" data-proj="">All</button>` + Object.keys(P).map(chip).join(""));
+  html(document.getElementById("view"), view === "board" ? board() : list());
+  document.getElementById("nav-count").textContent = role === "admin" ? "7" : "5";
+}
+
+// ── prototype controls ──
+const tabs = (id, fn) => document.getElementById(id).addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  [...b.parentNode.children].forEach(x => x.classList.toggle("on", x === b)); fn(b.dataset.v);
+});
+tabs("t-theme", v => document.documentElement.classList.toggle("dark", v === "dark"));
+tabs("t-frame", v => document.body.classList.toggle("frame-phone", v === "phone"));
+tabs("t-role", v => { role = v; render(); });
+tabs("t-view", v => { view = v; editing = null; render(); });
+
+function toast(t) { const el = document.getElementById("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 2200); }
+function openStart(j, where) {
+  document.getElementById("start-file").textContent = j.file;
+  document.getElementById("start-h").textContent = `Start on ${where}`;
+  document.getElementById("start").classList.add("open");
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.proj !== undefined) { project = b.dataset.proj || null; render(); }
+  else if (b.dataset.edit !== undefined) { editing = b.dataset.edit || null; render(); }
+  else if (b.dataset.start) openStart(jobs.find(j => j.id === b.dataset.start), "Workshop CC1");
+  else if (b.dataset.close !== undefined) { document.getElementById("start").classList.remove("open"); if (b.dataset.toast) toast("Starting: " + document.getElementById("start-file").textContent); }
+  else if (b.classList.contains("switch")) b.classList.toggle("on");
+  else if (b.id === "reset") { project = null; render(); }
+});
+
+// ── drag on the board: a mouse drags after a few pixels, a finger after holding ──
+let drag = null;
+document.addEventListener("pointerdown", e => {
+  const card = e.target.closest(".job[data-drag]");
+  if (!card || e.target.closest("button, input, select, textarea")) return;
+  drag = { card, x: e.clientX, y: e.clientY, on: false, timer: e.pointerType === "touch" ? setTimeout(begin, 350) : null };
+});
+function begin() {
+  if (!drag || drag.on) return;
+  drag.on = true;
+  const r = drag.card.getBoundingClientRect();
+  drag.ghost = drag.card.cloneNode(true); drag.ghost.classList.add("ghost"); drag.ghost.style.width = r.width + "px";
+  document.body.append(drag.ghost); drag.dx = drag.x - r.left; drag.dy = drag.y - r.top; drag.card.classList.add("dragging");
+}
+document.addEventListener("pointermove", e => {
+  if (!drag) return;
+  if (!drag.on) { const far = Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6; if (far && drag.timer) { clearTimeout(drag.timer); drag = null; return; } if (far) begin(); else return; }
+  drag.ghost.style.transform = `translate(${e.clientX - drag.dx}px, ${e.clientY - drag.dy}px)`;
+  document.querySelectorAll(".is-drop").forEach(x => x.classList.remove("is-drop"));
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  drag.zone = under && (under.closest(".lane[data-drop]") || under.closest(".col[data-drop]"));
+  if (drag.zone) drag.zone.classList.add("is-drop");
+});
+document.addEventListener("pointerup", () => {
+  if (!drag) return; clearTimeout(drag.timer); const d = drag; drag = null; if (!d.on) return;
+  d.ghost.remove(); d.card.classList.remove("dragging"); document.querySelectorAll(".is-drop").forEach(x => x.classList.remove("is-drop"));
+  if (!d.zone) return;
+  const j = jobs.find(x => x.id === d.card.dataset.job);
+  const where = d.zone.dataset.drop;
+  if (where === "printer") {
+    const p = printers.find(x => x.id === d.zone.dataset.printer);
+    if (p.off) toast(`${p.name} is offline`);
+    else if (p.state === "printing") toast(`${p.name} is busy: ${j.file} prints there next`);
+    else openStart(j, p.name);
+  } else if (where === "finished" && FIN.includes(j.status) && !j.result) { j.result = "ok"; render(); toast(`Marked OK: ${j.file}`); }
+  else if (where === "waiting" && j.inbox) { j.inbox = false; render(); toast(`To queue: ${j.file}`); }
+  else if (where === "waiting") toast(`Moved: ${j.file}`);
+});
+render();
+</script>
+</body>
+</html>
