@@ -109,6 +109,10 @@ describe('filament and speed', () => {
 		expect(filament(printer())).toBeNull();
 	});
 
+	it('marks an estimate, for a printer that reports no extrusion counter', () => {
+		expect(filament(printer({ filament_g: 14.94, filament_planned_g: 122.8, filament_mm: 4950, filament_estimated: true }))).toBe('~4.95 m · ~14.9 / 122.8 g');
+	});
+
 	it('reads the speed where each printer type reports it', () => {
 		expect(speed(printer({ printer_type: 'cc2', status: { SpeedFactor: 130 } }))).toBe(130);
 		expect(speed(printer({ printer_type: 'cc1', status: { PrintInfo: { PrintSpeedPct: 50 } } }))).toBe(50);

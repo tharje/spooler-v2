@@ -126,9 +126,11 @@ export function cameraSrc(p: Printer): string | null {
 /** "3.56 m · 10.6 / 25.6 g": metres used, and grams against the slicer's plan. */
 export function filament(p: Printer): string | null {
 	if (!p.filament_g && !p.filament_planned_g && !p.filament_mm) return null;
-	const used = (p.filament_g ?? 0).toFixed(1);
-	const grams = p.filament_planned_g ? `${used} / ${p.filament_planned_g.toFixed(1)} g` : `~${used} g`;
-	return p.filament_mm ? `${(p.filament_mm / 1000).toFixed(2)} m · ${grams}` : grams;
+	// An estimate (the printer reports no extrusion counter) says so with a ~.
+	const about = p.filament_estimated ? '~' : '';
+	const used = `${about}${(p.filament_g ?? 0).toFixed(1)}`;
+	const grams = p.filament_planned_g ? `${used} / ${p.filament_planned_g.toFixed(1)} g` : `${about || '~'}${(p.filament_g ?? 0).toFixed(1)} g`;
+	return p.filament_mm ? `${about}${(p.filament_mm / 1000).toFixed(2)} m · ${grams}` : grams;
 }
 
 export type SlotView = {

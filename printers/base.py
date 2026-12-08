@@ -446,6 +446,10 @@ class PrinterConnection:
         pi = self._decoded_printinfo()
         filament_mm = pi.get("TotalExtrusion", 0) or 0
         filename = pi.get("Filename") or (self._acct.filename if self._acct is not None else "") or ""
+        display_state = classify_display_state(self.connected, pi.get("Status"), self._is_busy_between_prints())
+        estimated_mm = self._live_estimate_mm(pi, filename, display_state)
+        if estimated_mm > 0:
+            filament_mm = estimated_mm
         pauses, pause_layers = self._pauses(filename)
         # Replace raw PrintInfo (may have hex-encoded SDCP keys) with decoded version
         # so the browser can read plain field names like Filename directly.
@@ -466,8 +470,7 @@ class PrinterConnection:
             "mainboard_id":    self.mainboard_id,
             "connected":       self.connected,
             "status":          status,
-            "state":           classify_display_state(
-                                   self.connected, pi.get("Status"), self._is_busy_between_prints()),
+            "state":           display_state,
             "state_reason":    self.state_reason,
             "standalone_fault": self.standalone_fault,
             "phase":           self.phase if self.connected else "",   # stale once the printer is gone
@@ -492,6 +495,9 @@ class PrinterConnection:
             "dataset":         dataset.status_for(self.id),
             "filament_mm":     round(filament_mm, 1),
             "filament_g":      filament_mm_to_grams(filament_mm, self.filament_density),
+            # True when filament_mm/filament_g are the slicer's estimate scaled to the
+            # layers printed, because the printer reports no extrusion counter.
+            "filament_estimated": estimated_mm > 0,
             # The file on the bed and what the slicer says it needs in total
             # (None when Spooler never saw it, e.g. a slicer-direct print).
             "filename":           filename,
@@ -697,21 +703,41 @@ class PrinterConnection:
                 grams = filament_mm_to_grams(float(mm), self.filament_density)
         return round(float(grams), 1) if grams and float(grams) > 0 else None
 
-    def _estimated_file_mm(self, filename: str, completed: bool) -> float:
-        """The slicer's filament estimate for `filename` in mm (0 if Spooler never
-        saw the file), scaled to the layers printed when the print didn't finish."""
+    @staticmethod
+    def _file_mm(filename: str) -> float:
+        """The slicer's filament estimate for the whole of `filename` in mm, or 0
+        when Spooler never saw the file."""
         meta = gcode.cached_meta(filename)
         mm = meta.get("filament_used_mm") or 0
         if not mm and meta.get("filament_used_g"):
             density = meta.get("filament_density") or FILAMENT_DENSITY
             mm = meta["filament_used_g"] / filament_mm_to_grams(1000, density) * 1000
+        return float(mm or 0)
+
+    def _estimated_file_mm(self, filename: str, completed: bool) -> float:
+        """The slicer's filament estimate for `filename` in mm (0 if Spooler never
+        saw the file), scaled to the layers printed when the print didn't finish."""
+        mm = self._file_mm(filename)
         if not mm:
             return 0.0
         if completed:
-            return float(mm)
+            return mm
         if self._max_total_layer > 0:
-            return float(mm) * min(1.0, self._max_current_layer / self._max_total_layer)
+            return mm * min(1.0, self._max_current_layer / self._max_total_layer)
         return 0.0
+
+    def _live_estimate_mm(self, pi: dict, filename: str, state: str) -> float:
+        """Filament used so far, for a printer that reports no extrusion counter
+        (the CC1 on its 1.4.x firmware): the same estimate the history books
+        when the print ends, the file's total scaled to the layers printed.
+        0 when the printer has a counter, nothing is printing, or the file is unknown."""
+        if "TotalExtrusion" in pi or not filename or state not in ("printing", "pausing", "paused"):
+            return 0.0
+        total = max(pi.get("TotalLayer", 0) or 0, self._max_total_layer)
+        if total <= 0:
+            return 0.0
+        layer = max(pi.get("CurrentLayer", 0) or 0, self._max_current_layer)
+        return self._file_mm(filename) * min(1.0, layer / total)
 
     def _save_accounting(self, force: bool = False) -> None:
         a = self._acct
