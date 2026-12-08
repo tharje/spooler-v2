@@ -335,12 +335,12 @@ def test_printers_carry_the_slicers_pauses(history, monkeypatch):
     p.status = {"PrintInfo": {"Filename": "box.gcode"}}
     monkeypatch.setattr(http_handler.state, "printers", {"pid1": p})
     monkeypatch.setattr(gcode, "cached_meta", lambda name: {
-        "layers": 40, "pauses": [{"line": 10, "layer": 26, "z": "5.2"}]})
+        "layers": 40, "pauses": [{"line": 10, "layer": 26, "z": "5.2", "pct": 29.0}]})
     key, _ = api_tokens.create("x", "read")
 
     item = jcall("GET", "/api/external/v1/printers", key)[1]["items"][0]
 
-    assert item["gcode_pauses"] == [{"layer": 26, "z": "5.2"}]
+    assert item["gcode_pauses"] == [{"layer": 26, "z": "5.2", "pct": 29.0}]
     assert item["gcode_layers"] == 40
 
 
