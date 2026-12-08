@@ -155,6 +155,37 @@ def test_scan_pauses_ignores_a_file_without_pauses(tmp_path):
     assert gcode.scan_pauses(path) == []
 
 
+M73_SAMPLE = b""";LAYER:0
+G1 X0 Y0
+M73 P0 R10
+;LAYER:1
+G1 X1 Y1
+M73 P25 R7
+;LAYER:2
+;PAUSE_PRINT
+M600
+G1 X2 Y2
+M73 P50 R5
+;LAYER:3
+G1 X3 Y3
+M73 P100 R0
+"""
+
+
+def test_scan_pauses_records_the_slicers_time_position(tmp_path):
+    path = tmp_path / "t.gcode"
+    path.write_bytes(M73_SAMPLE)
+    pause = gcode.scan_pauses(path)[0]
+    assert pause["layer"] == 2
+    assert pause["pct"] == 40.0      # between M73 P25 (line 6) and P50 (line 11), pause at line 9
+
+
+def test_scan_pauses_ignores_a_two_point_m73_map(tmp_path):
+    path = tmp_path / "o.gcode"
+    path.write_bytes(b";LAYER:0\nM73 P0 R10\n;PAUSE_PRINT\nM600\n;LAYER:1\nM73 P100 R0\n")
+    assert gcode.scan_pauses(path)[0].get("pct") is None
+
+
 def test_meta_for_file_carries_the_pauses(tmp_path):
     path = tmp_path / "p.gcode"
     path.write_bytes(PAUSES_SAMPLE)

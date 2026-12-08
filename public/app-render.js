@@ -43,20 +43,30 @@ function renderPrinter(printer) {
   const usedG      = Number(filamentG).toFixed(1);
   // The slicer's total for the file on the bed; 0 when Spooler never saw it.
   const plannedG   = Number(printer.filament_planned_g) || 0;
-  // Pauses the slicer put in the file (a layer to drop an insert in), plus the
-  // file's own layer count as a fallback before the printer reports one.
+  // Pauses the slicer put in the file (a layer to drop an insert in). The
+  // slicer's own time position (pct, from its M73 P lines) is what the
+  // time-based progress bar needs; without it fall back to the layer share,
+  // which is only right when every layer takes the same time.
   const gcodePauses = Array.isArray(printer.gcode_pauses) ? printer.gcode_pauses : [];
   const pauseTotal  = totalLayer || (Number(printer.gcode_layers) || 0);
+  const pausePos    = p => Number.isFinite(p.pct) ? p.pct
+    : (Number.isInteger(p.layer) && pauseTotal > 0 ? p.layer / pauseTotal * 100 : null);
   const pauseTicks  = gcodePauses
-    .filter(p => Number.isInteger(p.layer) && p.layer > 0 && pauseTotal > 0 && p.layer < pauseTotal)
-    .map(p => `<div class="progress-pause" style="left:${(p.layer / pauseTotal * 100).toFixed(2)}%"
-                    title="Pause at layer ${p.layer + 1}"></div>`)
+    .map(p => ({ p, pos: pausePos(p) }))
+    .filter(x => x.pos != null && x.pos > 0 && x.pos < 100)
+    .map(x => `<div class="progress-pause" style="left:${x.pos.toFixed(2)}%"
+                    title="Pause at layer ${x.p.layer + 1}"></div>`)
     .join("");
-  const nextPause   = gcodePauses
-    .filter(p => Number.isInteger(p.layer) && p.layer > curLayer)
-    .sort((a, b) => a.layer - b.layer)[0];
-  const pauseEta    = nextPause && remaining > 0 && pauseTotal > curLayer
-    ? Math.round(remaining * (nextPause.layer - curLayer) / (pauseTotal - curLayer))
+  const timedPauses = gcodePauses.filter(p => Number.isFinite(p.pct));
+  const usePct      = timedPauses.length > 0 && Number.isFinite(progress);
+  const nextPause   = usePct
+    ? timedPauses.filter(p => p.pct > progress).sort((a, b) => a.pct - b.pct)[0]
+    : gcodePauses.filter(p => Number.isInteger(p.layer) && p.layer > curLayer)
+                  .sort((a, b) => a.layer - b.layer)[0];
+  const pauseEta    = nextPause && remaining > 0 && (usePct ? progress < 100 : pauseTotal > curLayer)
+    ? (usePct
+        ? Math.round(remaining * (nextPause.pct - progress) / (100 - progress))
+        : Math.round(remaining * (nextPause.layer - curLayer) / (pauseTotal - curLayer)))
     : null;
   const lightOn    = getLightOn(printer);
 
