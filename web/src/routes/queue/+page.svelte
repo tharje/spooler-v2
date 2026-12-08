@@ -7,6 +7,7 @@
 	import * as Card from '$lib/components/ui/card/index.js';
 	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
 	import * as Select from '$lib/components/ui/select/index.js';
+	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import { Label } from '$lib/components/ui/label/index.js';
@@ -24,7 +25,7 @@
 	import Board from './Board.svelte';
 	import { inboxRequests, inboxWhat, linkableJobs } from '$lib/spooler/requests';
 	import {
-		PRIORITIES, dueFromInput, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
+		PRIORITIES, dueFromInput, projectsByState, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
 	} from '$lib/spooler/queue';
 	import type { PrintRequest, QueueJob } from '$lib/spooler/types';
 
@@ -66,6 +67,8 @@
 	// ── Filters, kept while the page is open ──
 	const ui = queueUi;
 	const projects = $derived(queueProjects(live.queue));
+	// Projects still in play get a chip; those that are all done wait under "Finished projects".
+	const byState = $derived(projectsByState(live.queue));
 	const materials = $derived([...new Set(live.queue.flatMap(jobMaterials))].sort());
 	const printerList = $derived(Object.values(live.printers));
 	$effect(() => {
@@ -245,9 +248,25 @@
 	</ToggleGroup.Root>
 </div>
 {#if projects.length}
-	<div class="mb-2 flex flex-wrap gap-1.5">
+	<div class="mb-2 flex flex-wrap items-center gap-1.5">
 		<button type="button" class="rounded-full border px-2 py-px text-xs font-medium {ui.project ? 'text-muted-foreground' : 'bg-muted-foreground text-background'}" aria-pressed={!ui.project} onclick={() => (ui.project = null)}>All</button>
-		{#each projects as name (name)}<ProjectChip {name} on={ui.project === name} onclick={() => toggleProject(name)} />{/each}
+		{#each byState.active as name (name)}<ProjectChip {name} on={ui.project === name} onclick={() => toggleProject(name)} />{/each}
+		{#if ui.project && byState.done.includes(ui.project)}<ProjectChip name={ui.project} on onclick={() => toggleProject(ui.project!)} />{/if}
+		{#if byState.done.length}
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger class="text-muted-foreground hover:text-foreground flex items-center gap-0.5 rounded-full border border-dashed px-2 py-px text-xs font-medium">
+					Finished projects ({byState.done.length})<ChevronDown class="size-3" />
+				</DropdownMenu.Trigger>
+				<DropdownMenu.Content align="start" class="max-h-72 min-w-60 overflow-y-auto">
+					<DropdownMenu.Label class="text-muted-foreground text-xs font-normal">Every job is done or cancelled</DropdownMenu.Label>
+					{#each byState.done as name (name)}
+						<DropdownMenu.Item onclick={() => (ui.project = name)}>
+							<span class="truncate">{name}</span><span class="text-muted-foreground ml-auto shrink-0 pl-3 text-xs">{live.queue.filter((j) => j.project === name).length} jobs</span>
+						</DropdownMenu.Item>
+					{/each}
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
+		{/if}
 	</div>
 {/if}
 

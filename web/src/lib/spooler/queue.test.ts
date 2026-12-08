@@ -13,6 +13,7 @@ import {
 	priorityLevel,
 	projectChart,
 	projectColours,
+	projectsByState,
 	queueFiltered,
 	queueLength,
 	queueProjects,
@@ -159,6 +160,20 @@ describe('the list and the board', () => {
 	it('puts a printed job without a verdict in Check it, and the ready one first in Waiting', () => {
 		const b = boardColumns([job({ id: 'q2', status: 'queued' }), ...jobs]);
 		expect([ids(b.inbox), ids(b.waiting), ids(b.check), ids(b.finished)]).toEqual(['i', 'r,q2,q', 'd', 'ok,x']);
+	});
+
+	it('splits the projects into active ones and those that are all done', () => {
+		const list = [
+			job({ id: 'a', project: 'Garden', status: 'done' }),
+			job({ id: 'b', project: 'Garden', status: 'queued' }),
+			job({ id: 'c', project: 'Calibration', status: 'done' }),
+			job({ id: 'd', project: 'Calibration', status: 'cancelled' }),
+			job({ id: 'e', project: 'Inbox', status: 'queued', inbox: true }),
+			job({ id: 'f', project: 'Old', status: 'error' })
+		];
+		const p = projectsByState(list);
+		expect(p.active.sort()).toEqual(['Garden', 'Inbox']);
+		expect(p.done.sort()).toEqual(['Calibration', 'Old']);
 	});
 
 	it('lists the projects, most used first', () => {

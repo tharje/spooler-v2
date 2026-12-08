@@ -148,6 +148,14 @@ export function queueProjects(jobs: QueueJob[]): string[] {
 	return Object.keys(count).sort((a, b) => count[b] - count[a] || a.localeCompare(b));
 }
 
+/** The projects still in play (a job waiting, in the inbox or printing), and
+ *  those whose jobs are all finished, each most used first. */
+export function projectsByState(jobs: QueueJob[]): { active: string[]; done: string[] } {
+	const all = queueProjects(jobs);
+	const live = new Set(jobs.filter((j) => j.project && !FINISHED.includes(j.status)).map((j) => j.project!));
+	return { active: all.filter((p) => live.has(p)), done: all.filter((p) => !live.has(p)) };
+}
+
 // ── Texts on a job card ──────────────────────────────────────────────────────
 
 export const printerName = (id: string | null | undefined, printers: Printers) => (id ? printers[id]?.name || id : '');
