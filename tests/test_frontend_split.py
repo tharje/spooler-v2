@@ -14,7 +14,7 @@ PUBLIC = Path(__file__).resolve().parent.parent / "public"
 
 def _loaded_scripts():
     html = (PUBLIC / "index.html").read_text()
-    return re.findall(r'<script src="(app-[\w-]+\.js)\?v=\d+"></script>', html)
+    return re.findall(r'<script src="(app-[\w-]+\.js)"></script>', html)
 
 
 def test_every_app_file_is_loaded_exactly_once():

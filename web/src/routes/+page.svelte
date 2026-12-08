@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Card from '$lib/components/ui/card/index.js';
@@ -37,7 +38,7 @@
 	});
 	const today = $derived(now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
 	const clock = $derived(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-	const loginUrl = import.meta.env.DEV ? 'http://localhost:8080/login' : '/login';
+	const loginUrl = `${resolve('/login')}?next=${encodeURIComponent(resolve('/'))}`;
 </script>
 
 <header class="mb-4 flex items-center gap-3 md:mb-6">

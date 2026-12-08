@@ -20,7 +20,32 @@ venv/bin/ruff check .
 venv/bin/pytest
 ```
 
-To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript with no build step.
+To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript in `public/`, with no build step, and a SvelteKit + shadcn-svelte app in `web/` that Docker builds for you (so running Spooler still needs no Node).
+
+## Optional tooling
+
+The commands above are all that is needed. These extras make the loop faster; none is required for
+a pull request. Install them into the same venv with
+
+```bash
+venv/bin/pip install pytest-xdist pytest-timeout pytest-testmon pytest-cov pytest-socket
+```
+
+- `venv/bin/pytest -n auto` runs the suite in parallel. On a laptop this took the suite from about
+  four minutes to under one.
+- `--timeout=60` turns a hang into a failure instead of a stuck terminal.
+- `--testmon` runs only the tests affected by the last change, after one full run.
+- `--cov=. --cov-report=term-missing` shows what a change left untested.
+- `--disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost`
+  proves the suite stays off the internet; the loopback allowances are needed for the fake HTTP and
+  WebSocket servers.
+
+Outside Python: `entr` restarts `server.py` on a change (it has no hot reload), `py-spy` profiles a
+running Spooler without code changes, and `gitleaks` scans a commit before it goes to a public
+repository.
+
+If a tool should be enforced in CI rather than offered as an option, propose it in an issue first:
+the project keeps its dependency list short on purpose.
 
 ## Pull requests
 
@@ -28,9 +53,10 @@ To run Spooler itself without Docker, use `./setup.sh` (see the README). The tes
 2. Keep a pull request to one change. A small, focused change is reviewed and merged faster.
 3. Add or update tests for what you change (`tests/`), and make sure `ruff check .` and `pytest` pass.
 4. Write the commit message as a short sentence about what changes for the user, for example *Layer notification: once per print*.
-5. Say in the pull request how you tested it, and on which printer and firmware if it touches the printer code.
-6. Do not put personal data in the repository: use `example.com` and `192.0.2.x` as example addresses, never real IP addresses, serial numbers, e-mail addresses or tokens.
-7. By contributing you agree that your work is released under the project's license, [AGPL-3.0](LICENSE).
+5. For the interface, follow the [design guide](docs/design.md): the colours, type and CSS rules, and check the page in both light and dark mode.
+6. Say in the pull request how you tested it, and on which printer and firmware if it touches the printer code.
+7. Do not put personal data in the repository: use `example.com` and `192.0.2.x` as example addresses, never real IP addresses, serial numbers, e-mail addresses or tokens.
+8. By contributing you agree that your work is released under the project's license, [AGPL-3.0](LICENSE).
 
 If you are unsure whether an idea fits, open an issue first and ask.
 

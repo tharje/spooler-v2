@@ -179,13 +179,17 @@ chosen from the length of the period; `series` has one entry per bucket includin
 ### `GET /printers`
 
 Your printers: `id`, `name`, `type` (`cc1`, `cc2`, `prusa`, `moonraker`), `connected` and `state`. No addresses or
-access codes. The `id` matches `printer_id` on the prints. `trays` lists the Spoolman spools linked to the printer's
-Canvas slots (empty for printers without slots or links).
+access codes. The `id` matches `printer_id` on the prints. `gcode_pauses` are the slicer's pauses for the file on the
+bed (`layer` is 0-based, `z` the height, `pct` the slicer's own time position in percent, or `null` when the file has
+no usable time map) and `gcode_layers` the file's layer total, so a client can place the marks on a progress bar; both
+are empty/`null` when Spooler never saw the file (a slicer-direct print). `trays` lists the
+Spoolman spools linked to the printer's Canvas slots (empty for printers without slots or links).
 
 ```json
 {
   "items": [{
     "id": "42b27b5a…", "name": "CC2", "type": "cc2", "connected": true, "state": "idle",
+    "gcode_pauses": [{"layer": 26, "z": "5.2", "pct": 29.0}], "gcode_layers": 40,
     "trays": [{
       "tray_id": 0, "spool_id": 12, "name": "Elegoo PETG Pro", "material": "PETG", "vendor": "Elegoo",
       "color_hex": "#FF0000", "remaining_g": 412.0, "total_g": 1000.0, "remaining_pct": 41,

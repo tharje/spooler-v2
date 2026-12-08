@@ -5,6 +5,7 @@ HTTP request handler: static files + /api/ routes.
 import asyncio
 import json
 import mimetypes
+import posixpath
 import logging
 import ssl
 import socket
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import os
+import asset_versions
 import state
 from auth import (
     AUTH_ENABLED, BCRYPT_AVAILABLE, SECURE_COOKIES, SESSION_COOKIE,
@@ -122,6 +124,14 @@ def ensure_ssl_cert() -> bool:
 # The new frontend's build (see web/README.md). Absent in a checkout that
 # hasn't run `npm run build`; /new/ then says so instead of failing.
 WEB_BUILD_DIR = Path(os.getenv("SPOOLER_WEB_DIR", str(Path(__file__).parent / "web" / "build")))
+
+
+def _new_frontend_is_open(raw_path: str) -> bool:
+    """What of /new/ a signed-out browser may load: the sign-in page and the
+    files it is built from (SvelteKit's _app/, the icon). Decided on the
+    normalised path, so ../ can't walk from an open path to a closed one."""
+    path = posixpath.normpath(urllib.parse.unquote(raw_path.split("?")[0]))
+    return path in ("/new/login", "/new/login.html", "/new/icon.svg") or path.startswith("/new/_app/")
 
 
 class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
@@ -535,6 +545,17 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._json(load_notif_settings())
             return
 
+        # Signed out, the new frontend opens only its sign-in page and the static
+        # files that page needs; any other page sends you there, and back after.
+        if (self.path.split("?")[0] == "/new" or self.path.startswith("/new/")) and not _auth_ok(self):
+            if _new_frontend_is_open(self.path):
+                self._serve_new_frontend()
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/new/login?next=" + urllib.parse.quote(self.path, safe="/"))
+                self.end_headers()
+            return
+
         if not self._check_auth():
             return
 
@@ -699,8 +720,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             # names which ?v= of each script/stylesheet to load, so a stale
             # cached copy of it keeps a browser/PWA on old JS forever even
             # after every versioned asset underneath has already updated.
-            index_file = Path(__file__).parent / "public" / "index.html"
-            data = index_file.read_bytes()
+            # The ?v= is each file's content hash, stamped here (asset_versions).
+            public = Path(__file__).parent / "public"
+            data = asset_versions.stamp((public / "index.html").read_text(), public).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))

@@ -336,6 +336,38 @@ def test_printers_carry_the_tray_spool_inventory(history, monkeypatch):
     assert tray["status"] == "ok"
 
 
+def test_printers_carry_the_slicers_pauses(history, monkeypatch):
+    enable()
+    from printers.cc1 import CC1Connection
+    import gcode
+    p = CC1Connection("pid1", "10.9.9.9", "Bench")
+    p.status = {"PrintInfo": {"Filename": "box.gcode"}}
+    monkeypatch.setattr(http_handler.state, "printers", {"pid1": p})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {
+        "layers": 40, "pauses": [{"line": 10, "layer": 26, "z": "5.2", "pct": 29.0}]})
+    key, _ = api_tokens.create("x", "read")
+
+    item = jcall("GET", "/api/external/v1/printers", key)[1]["items"][0]
+
+    assert item["gcode_pauses"] == [{"layer": 26, "z": "5.2", "pct": 29.0}]
+    assert item["gcode_layers"] == 40
+
+
+def test_printers_have_no_pauses_without_slicer_metadata(history, monkeypatch):
+    enable()
+    from printers.cc1 import CC1Connection
+    import gcode
+    p = CC1Connection("pid1", "10.9.9.9", "Bench")
+    p.status = {"PrintInfo": {"Filename": "slicer-direct.gcode"}}
+    monkeypatch.setattr(http_handler.state, "printers", {"pid1": p})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {})
+    key, _ = api_tokens.create("x", "read")
+
+    item = jcall("GET", "/api/external/v1/printers", key)[1]["items"][0]
+
+    assert item["gcode_pauses"] == [] and item["gcode_layers"] is None
+
+
 def test_list_and_single_have_the_same_shape(history):
     enable()
     key, _ = api_tokens.create("x", "read")

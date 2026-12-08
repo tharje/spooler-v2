@@ -39,6 +39,15 @@
 	--danger: oklch(0.55 0.2 27);
 	--success: oklch(0.52 0.12 160);
 	--info: oklch(0.52 0.13 240);
+	/* Eight colours for things a user names, such as queue projects: picked by name, never by meaning. */
+	--chart-1: oklch(0.6 0.15 250);
+	--chart-2: oklch(0.58 0.13 160);
+	--chart-3: oklch(0.6 0.16 320);
+	--chart-4: oklch(0.6 0.14 85);
+	--chart-5: oklch(0.6 0.16 25);
+	--chart-6: oklch(0.6 0.11 200);
+	--chart-7: oklch(0.58 0.15 285);
+	--chart-8: oklch(0.6 0.15 350);
 }
 
 .dark {
@@ -65,6 +74,14 @@
 	--danger: oklch(0.8 0.11 22);
 	--success: oklch(0.84 0.13 165);
 	--info: oklch(0.82 0.1 230);
+	--chart-1: oklch(0.75 0.12 250);
+	--chart-2: oklch(0.78 0.12 160);
+	--chart-3: oklch(0.76 0.13 320);
+	--chart-4: oklch(0.82 0.13 85);
+	--chart-5: oklch(0.74 0.14 25);
+	--chart-6: oklch(0.8 0.1 200);
+	--chart-7: oklch(0.76 0.12 285);
+	--chart-8: oklch(0.76 0.13 350);
 }
 
 @theme inline {
@@ -97,6 +114,14 @@
 	--color-danger: var(--danger);
 	--color-success: var(--success);
 	--color-info: var(--info);
+	--color-chart-1: var(--chart-1);
+	--color-chart-2: var(--chart-2);
+	--color-chart-3: var(--chart-3);
+	--color-chart-4: var(--chart-4);
+	--color-chart-5: var(--chart-5);
+	--color-chart-6: var(--chart-6);
+	--color-chart-7: var(--chart-7);
+	--color-chart-8: var(--chart-8);
 }
 
 @layer base {
@@ -121,6 +146,15 @@
 		border-radius: 9999px;
 		background: var(--swatch, var(--color-muted-foreground));
 		box-shadow: 0 0 0 1px var(--border);
+	}
+	/* A queue card being dragged on the board (drag.ts sets --x, --y and --w). */
+	.drag-ghost {
+		@apply pointer-events-none fixed top-0 left-0 z-50 shadow-2xl;
+		width: var(--w);
+		transform: translate(var(--x), var(--y)) rotate(1.5deg);
+	}
+	.is-drop {
+		@apply outline-primary outline-2 -outline-offset-2;
 	}
 	/* A reel's filled arc: the spool colour, or the muted colour when it has none. */
 	.reel {
