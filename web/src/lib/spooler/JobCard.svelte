@@ -79,6 +79,10 @@
 	let reference = $state('');
 	let dueIn = $state('');
 	let priority = $state('0');
+	let noteEl = $state<HTMLTextAreaElement | null>(null);
+	$effect(() => {
+		if (editing) noteEl?.focus(); // straight into the note, as before
+	});
 	function openEdit() {
 		note = j.note ?? '';
 		project = j.project ?? '';
@@ -187,7 +191,7 @@
 						</div>
 					{/if}
 				</div>
-				<div class="grid gap-1"><Label for="n-{j.id}" class="text-xs">Note</Label><Textarea id="n-{j.id}" maxlength={500} rows={3} placeholder="e.g. Support in the tunnel; start after the flow test" bind:value={note} /></div>
+				<div class="grid gap-1"><Label for="n-{j.id}" class="text-xs">Note</Label><Textarea id="n-{j.id}" maxlength={500} rows={3} placeholder="e.g. Support in the tunnel; start after the flow test" bind:value={note} bind:ref={noteEl} /></div>
 				<div class="flex gap-2"><Button size="sm" type="submit">Save</Button><Button size="sm" variant="secondary" type="button" onclick={() => (editing = false)}>Close</Button></div>
 			</form>
 		{:else}
@@ -201,7 +205,7 @@
 				{#if tied}<Button size="sm" variant="secondary" title="Let any matching printer take it" onclick={() => patchJob(j.id, { printer_id: '' })}>Any printer</Button>{/if}
 				{#if j.inbox && writable}<Button size="sm" onclick={() => patchJob(j.id, { inbox: false })}>To queue</Button>{/if}
 				{#if waiting}<Button size="sm" variant="outline" title="Take this job out of the queue" onclick={cancel}>Cancel job</Button>{/if}
-				{#if finished && writable && j.status !== 'cancelled'}
+				{#if finished && writable}
 					<Button size="sm" variant="outline" class={j.result === 'ok' ? 'border-success/40 bg-success/15 text-success' : ''} aria-pressed={j.result === 'ok'} title="The print came out fine" onclick={() => verdict('ok')}><Check />OK</Button>
 					<Button size="sm" variant="outline" class={j.result === 'failed' ? 'border-danger/40 bg-danger/15 text-danger' : ''} aria-pressed={j.result === 'failed'} title="The print didn't come out right" onclick={() => verdict('failed')}><X />Failed</Button>
 				{/if}

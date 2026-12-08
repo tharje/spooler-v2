@@ -3,6 +3,7 @@
 	// is free, and nothing starts by itself. Add a file, see when each printer is
 	// done with its share, filter, and act on each job.
 	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import * as Card from '$lib/components/ui/card/index.js';
 	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
 	import * as Select from '$lib/components/ui/select/index.js';
@@ -14,6 +15,7 @@
 	import { toast } from 'svelte-sonner';
 	import { ChevronDown, Upload } from '@lucide/svelte';
 	import { live } from '$lib/spooler/live.svelte';
+	import { queueUi } from '$lib/spooler/queue-ui.svelte';
 	import JobCard from '$lib/spooler/JobCard.svelte';
 	import ProjectChip from '$lib/spooler/ProjectChip.svelte';
 	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
@@ -62,29 +64,27 @@
 	});
 
 	// ── Filters, kept while the page is open ──
-	let project = $state<string | null>(null);
-	let material = $state('');
-	let printerId = $state('');
+	const ui = queueUi;
 	const projects = $derived(queueProjects(live.queue));
 	const materials = $derived([...new Set(live.queue.flatMap(jobMaterials))].sort());
 	const printerList = $derived(Object.values(live.printers));
 	$effect(() => {
-		if (project && !projects.includes(project)) project = null;
-		if (printerId && !live.printers[printerId]) printerId = '';
+		if (ui.project && !projects.includes(ui.project)) ui.project = null;
+		if (ui.printerId && !live.printers[ui.printerId]) ui.printerId = '';
 	});
-	const shown = $derived(queueFiltered(live.queue, live.printers, project, material, printerId));
-	const filtered = $derived(!!(project || material || printerId));
+	const shown = $derived(queueFiltered(live.queue, live.printers, ui.project, ui.material, ui.printerId));
+	const filtered = $derived(!!(ui.project || ui.material || ui.printerId));
 	const plan = $derived(queueSchedule(live.queue, live.printers, live.now * 1000));
 	const times = $derived(Object.entries(plan.printers).filter(([, s]) => s.count));
 	const s = $derived(listSections(shown));
 	// A request has no file, project or printer yet, so a filter hides them.
 	const reqs = $derived(filtered ? [] : inboxRequests(requests, manage));
 	const linkable = $derived(linkableJobs(requests, live.queue));
-	const resetFilters = () => ((project = null), (material = ''), (printerId = ''));
-	const toggleProject = (name: string) => (project = project === name ? null : name);
+	const resetFilters = () => ((ui.project = null), (ui.material = ''), (ui.printerId = ''));
+	const toggleProject = (name: string) => (ui.project = ui.project === name ? null : name);
 
 	// ── Add to queue ──
-	let addOpen = $state(false);
+
 	let q = $state({ printer_type: '', printer_id: '', material: '', colour: '', quantity: '1', priority: '0', due: '', project: '', reference: '', note: '' });
 	let upload = $state<{ pct: number; text: string; failed: boolean } | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
@@ -95,7 +95,7 @@
 	function send(file: File) {
 		if (upload && !upload.failed && upload.pct < 100) return;
 		if (!GCODE.test(file.name)) return toast.error('Only .gcode files can go in the queue');
-		addOpen = true; // show the progress while it uploads
+		ui.addOpen = true; // show the progress while it uploads
 		const params = new URLSearchParams({ name: file.name, ...q, due: String(dueFromInput(q.due) ?? '') });
 		const xhr = new XMLHttpRequest();
 		xhr.open('POST', `/api/queue/upload?${params}`);
@@ -157,13 +157,18 @@
 	<p class="text-muted-foreground text-sm">Jobs wait here until a matching printer is free. Nothing starts by itself: you confirm the plate is clear.</p>
 </header>
 
+{#if !live.enabled('job_queue')}
+	<Card.Root size="sm" class="text-muted-foreground mb-3 px-4 py-3 text-sm">
+		<p>The print queue is turned off. An admin can turn it on under <a class="text-foreground underline-offset-2 hover:underline" href={resolve('/settings/features')}>Settings → Features</a>.</p>
+	</Card.Root>
+{:else}
 <datalist id="queue-projects">{#each projects as p (p)}<option value={p}></option>{/each}</datalist>
 
 {#if live.perms.includes('print.queue') || !live.user}
-	<Collapsible.Root bind:open={addOpen} class="mb-3">
+	<Collapsible.Root bind:open={ui.addOpen} class="mb-3">
 		<Card.Root size="sm" class="gap-0 py-0">
 			<Collapsible.Trigger class="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium">
-				Add to queue <ChevronDown class="text-muted-foreground size-4 transition-transform {addOpen ? 'rotate-180' : ''}" />
+				Add to queue <ChevronDown class="text-muted-foreground size-4 transition-transform {ui.addOpen ? 'rotate-180' : ''}" />
 			</Collapsible.Trigger>
 			<Collapsible.Content class="grid gap-3 px-4 pb-4">
 				<div class="text-muted-foreground rounded-lg border-[1.5px] border-dashed p-4 text-center text-sm {dragOver ? 'border-primary bg-primary/5' : 'border-input'}">
@@ -225,12 +230,12 @@
 {/if}
 
 <div class="my-3 flex flex-wrap items-center gap-2">
-	<Select.Root type="single" bind:value={material}>
-		<Select.Trigger size="sm" aria-label="Filament">Filament: {material || 'All'}</Select.Trigger>
+	<Select.Root type="single" bind:value={ui.material}>
+		<Select.Trigger size="sm" aria-label="Filament">Filament: {ui.material || 'All'}</Select.Trigger>
 		<Select.Content><Select.Item value="">All</Select.Item>{#each materials as m (m)}<Select.Item value={m}>{m}</Select.Item>{/each}</Select.Content>
 	</Select.Root>
-	<Select.Root type="single" bind:value={printerId}>
-		<Select.Trigger size="sm" aria-label="Printer">Printer: {printerId ? printerName(printerId, live.printers) : 'All'}</Select.Trigger>
+	<Select.Root type="single" bind:value={ui.printerId}>
+		<Select.Trigger size="sm" aria-label="Printer">Printer: {ui.printerId ? printerName(ui.printerId, live.printers) : 'All'}</Select.Trigger>
 		<Select.Content><Select.Item value="">All</Select.Item>{#each printerList as p (p.id)}<Select.Item value={p.id}>{p.name}</Select.Item>{/each}</Select.Content>
 	</Select.Root>
 	{#if filtered}<Button size="sm" variant="ghost" onclick={resetFilters}>Reset filters</Button>{/if}
@@ -241,8 +246,8 @@
 </div>
 {#if projects.length}
 	<div class="mb-2 flex flex-wrap gap-1.5">
-		<button type="button" class="rounded-full border px-2 py-px text-xs font-medium {project ? 'text-muted-foreground' : 'bg-muted-foreground text-background'}" aria-pressed={!project} onclick={() => (project = null)}>All</button>
-		{#each projects as name (name)}<ProjectChip {name} on={project === name} onclick={() => toggleProject(name)} />{/each}
+		<button type="button" class="rounded-full border px-2 py-px text-xs font-medium {ui.project ? 'text-muted-foreground' : 'bg-muted-foreground text-background'}" aria-pressed={!ui.project} onclick={() => (ui.project = null)}>All</button>
+		{#each projects as name (name)}<ProjectChip {name} on={ui.project === name} onclick={() => toggleProject(name)} />{/each}
 	</div>
 {/if}
 
@@ -279,6 +284,8 @@
 	<Card.Root size="sm" class="text-muted-foreground py-5 text-center text-sm">Nothing queued.</Card.Root>
 {/if}
 {#if s.finished.length}{@render section('Finished', '', s.finished)}{/if}
+{/if}
+
 {/if}
 
 <PrintOptions />
