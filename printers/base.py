@@ -445,7 +445,7 @@ class PrinterConnection:
     def to_dict(self) -> dict:
         pi = self._decoded_printinfo()
         filament_mm = pi.get("TotalExtrusion", 0) or 0
-        filename = pi.get("Filename") or (self._acct.filename if self._acct is not None else "") or ""
+        filename = self._filename_for(pi)
         display_state = classify_display_state(self.connected, pi.get("Status"), self._is_busy_between_prints())
         estimated_mm = self._live_estimate_mm(pi, filename, display_state)
         if estimated_mm > 0:
@@ -661,6 +661,25 @@ class PrinterConnection:
         layers = meta.get("layers")
         layers = int(layers) if isinstance(layers, (int, float)) else None
         return pauses, layers
+
+    def _filename_for(self, pi: dict) -> str:
+        """The file on the bed: what the printer reports, else the accounting's
+        filename (a slicer-direct print the printer doesn't name)."""
+        return pi.get("Filename") or (self._acct.filename if self._acct is not None else "") or ""
+
+    def _pause_matches_the_file(self) -> bool:
+        """True when the file planned a pause at the printer's current layer.
+
+        A slicer's M600 (after ``;PAUSE_PRINT``) has no Spooler command and no
+        printer hint behind it, so without this it reads as "unknown". The
+        file's pauses are the same `gcode_pauses` the card draws."""
+        pi = self._decoded_printinfo()
+        layer = pi.get("CurrentLayer")
+        filename = self._filename_for(pi)
+        if not isinstance(layer, int) or not filename:
+            return False
+        pauses, _ = self._pauses(filename)
+        return any(p.get("layer") == layer for p in pauses)
 
     # A printer revising its time-left estimate by five minutes or more in one
     # update looks like a UI bug ("1 min left" then "22 min left"), so it is
@@ -1239,6 +1258,8 @@ class PrinterConnection:
                 initiated_by = "spooler"
             elif hint.get("message") or hint.get("code"):
                 initiated_by = "printer"
+            elif kind == "pause" and self._pause_matches_the_file():
+                initiated_by = "gcode"
             else:
                 initiated_by = "unknown"
             self.state_reason = {
@@ -1260,6 +1281,16 @@ class PrinterConnection:
                     "initiated_by": initiated_by,
                     "category":     self.state_reason["category"],
                 })
+        elif (kind == "pause" and self.state_reason.get("initiated_by") == "unknown"
+              and self._pause_matches_the_file()):
+            # The frame that first says "pausing" still reports the layer it is
+            # leaving; once the planned layer arrives, the exact match lands.
+            # Upgrade only — a Spooler/printer attribution is never replaced.
+            self.state_reason["initiated_by"] = "gcode"
+            for p in reversed(self._current_print_pauses):
+                if p["until"] is None:
+                    p["initiated_by"] = "gcode"
+                    break
 
     def _check_standalone_fault(self, display_state: str) -> None:
         """A fault code can appear while the printer is doing something that
