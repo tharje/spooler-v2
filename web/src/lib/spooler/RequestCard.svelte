@@ -16,6 +16,7 @@
 	import { queueCall } from './queue-api';
 	import { IMAGE, requestDates, requestHost, requestWhen, requestWho } from './requests';
 	import type { PrintRequest, QueueJob } from './types';
+	import { viewer } from './viewer.svelte';
 
 	let { r, jobs, onchange }: { r: PrintRequest; jobs: QueueJob[]; onchange: () => void } = $props();
 
@@ -97,7 +98,11 @@
 		{#if r.note}<div class="bg-muted rounded-md px-2 py-1.5 text-sm whitespace-pre-wrap">{r.note}</div>{/if}
 		{#if pics.length}
 			<div class="flex flex-wrap gap-1.5">
-				{#each pics as f (f.name)}<a href={fileUrl(f.name)} target="_blank" rel="noopener"><img src={fileUrl(f.name)} alt={f.name} loading="lazy" class="bg-muted size-16 rounded-md object-cover" /></a>{/each}
+				{#each pics as f, i (f.name)}
+					<button type="button" aria-label="Show {f.name}" onclick={() => viewer.open(pics.map((x) => ({ src: fileUrl(x.name), alt: x.name })), i)}>
+						<img src={fileUrl(f.name)} alt={f.name} loading="lazy" class="bg-muted size-16 rounded-md object-cover" />
+					</button>
+				{/each}
 			</div>
 		{/if}
 		{#if others.length}<div class="flex flex-wrap gap-x-3 text-xs">{#each others as f (f.name)}<a class="text-primary hover:underline" href={fileUrl(f.name)} download>{f.name}</a>{/each}</div>{/if}

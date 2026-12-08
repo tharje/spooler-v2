@@ -6,6 +6,7 @@
 	import { Badge } from '$lib/components/ui/badge/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
 	import ConfirmHost from '$lib/spooler/ConfirmHost.svelte';
+	import ImageViewer from '$lib/spooler/ImageViewer.svelte';
 	import NavContent from '$lib/spooler/NavContent.svelte';
 	import Footer from '$lib/spooler/Footer.svelte';
 	import { live } from '$lib/spooler/live.svelte';
@@ -24,6 +25,7 @@
 
 <Toaster position="bottom-center" richColors />
 <ConfirmHost />
+<ImageViewer />
 
 <div class="flex min-h-dvh">
 	<!-- Wide screens: the sidebar. -->

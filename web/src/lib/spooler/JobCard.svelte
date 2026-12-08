@@ -20,6 +20,7 @@
 		infoText, isWaiting, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
+	import { viewer } from './viewer.svelte';
 
 	let {
 		job: j,
@@ -112,13 +113,17 @@
 	<div class="grid gap-3 p-3 {compact ? 'grid-cols-[2.75rem_1fr]' : 'grid-cols-[3.5rem_1fr_auto]'}">
 		<!-- The picture taken when the print ended, else the slicer's preview, else an empty square. -->
 		{#if endShot && shotOk}
-			<a href={endShot} target="_blank" rel="noopener" class="bg-muted block aspect-square overflow-hidden rounded-lg" title="Picture taken when the print ended">
+			<button type="button" class="bg-muted block aspect-square overflow-hidden rounded-lg" title="Picture taken when the print ended" aria-label="Picture taken when the print ended"
+				onclick={() => viewer.open([{ src: endShot, alt: `${j.filename}: when the print ended` }])}>
 				<img src={endShot} alt="" loading="lazy" class="size-full object-cover" onerror={() => (shotOk = false)} />
-			</a>
+			</button>
 		{:else}
 			<div class="bg-muted relative aspect-square overflow-hidden rounded-lg">
 				{#if j.thumbnail && thumbOk}
-					<img src="/api/queue/{encodeURIComponent(j.id)}/thumbnail" alt="" loading="lazy" class="size-full object-contain" onerror={() => (thumbOk = false)} />
+					{@const src = `/api/queue/${encodeURIComponent(j.id)}/thumbnail`}
+					<button type="button" class="size-full" title="The slicer's preview" aria-label="Show the slicer's preview" onclick={() => viewer.open([{ src, alt: j.filename ?? 'Preview' }])}>
+						<img {src} alt="" loading="lazy" class="size-full object-contain" onerror={() => (thumbOk = false)} />
+					</button>
 				{/if}
 				{#if tools.length === 1 && tools[0].color}
 					<span class="swatch ring-card absolute right-1 bottom-1 size-3 rounded-full ring-2" style:--swatch={tools[0].color}></span>
