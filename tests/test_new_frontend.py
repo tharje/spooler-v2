@@ -26,6 +26,7 @@ def build(tmp_path, monkeypatch):
     (tmp_path / "index.html").write_text("<!doctype html><title>new</title>")
     (tmp_path / "_app" / "immutable" / "start.abc123.js").write_text("console.log(1)")
     (tmp_path / "icon.svg").write_text("<svg/>")
+    (tmp_path / "me.html").write_text("<!doctype html><title>me</title>")
     (tmp_path.parent / "secret.txt").write_text("not for the browser")
     monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
@@ -54,6 +55,12 @@ def test_other_files_are_served_with_their_type(build):
     head, body = _get("/new/icon.svg")
     assert "image/svg+xml" in head and "no-cache" in head
     assert body == b"<svg/>"
+
+
+def test_a_prerendered_page_is_served_by_its_name(build):
+    for path in ("/new/me", "/new/me/", "/new/me?tab=1"):
+        head, body = _get(path)
+        assert b"<title>me</title>" in body and "no-cache" in head
 
 
 def test_an_app_route_falls_back_to_index(build):

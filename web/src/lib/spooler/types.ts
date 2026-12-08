@@ -36,6 +36,8 @@ export type Printer = {
 	last_seen?: number | null;
 	firmware_tested?: boolean | null;
 	ip?: string;
+	auto_light?: boolean;
+	has_access_code?: boolean;
 	filament_mm?: number;
 	gcode_layers?: number | null;
 	// Obico failure detection (spaghetti.py) and the picture collection (dataset.py).
@@ -115,7 +117,23 @@ export type SpoolerButton = {
 	confirm?: boolean;
 	state?: 'on' | 'off' | null;
 	auto_off_state?: 'armed' | 'cooling' | 'switching_off' | null;
+	// What an admin (settings.manage) also gets, to edit the button.
+	when?: 'any' | 'idle';
+	url?: string | null;
+	method?: 'GET' | 'POST' | null;
+	body?: string | null;
+	token?: string | null;
+	vendor?: 'custom' | 'home_assistant' | 'shelly_gen2' | 'shelly_gen1';
+	base_url?: string | null;
+	target?: string | null;
+	username?: string | null;
+	password?: string | null;
+	auto_off?: boolean;
+	auto_off_delay_min?: number | null;
 };
+
+// Answers to Detect, Load switches and Test on the button settings page.
+export type PowerMessage = { type: 'power_vendor' | 'power_targets' | 'power_test'; error?: string; vendor?: string; base_url?: string; targets?: { id: string; name: string }[]; state?: string };
 
 export type Feature = { key: string; enabled: boolean };
 

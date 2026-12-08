@@ -161,16 +161,16 @@
 					<div class="space-y-1.5">
 						<div class="flex items-center gap-2 text-sm">
 							<span class="font-medium">{noColours ? 'Filament' : `T${tool.t + 1}`}</span>
-							<span class="size-3 rounded-full ring-1 ring-white/10" style="background:{tool.color || '#888'}"></span>
+							<span class="swatch size-3" style:--swatch={tool.color || null}></span>
 							<span class="text-muted-foreground">{tool.name}</span>
 						</div>
 						<div class="flex flex-wrap gap-1.5">
 							{#each trays as tr (tr.tray_id)}
 								{@const v = `${tr.canvas_id}:${tr.tray_id}`}
 								{@const wrong = !!(tool.name && tr.type && tool.name !== tr.type)}
-								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-amber-400/60' : ''}
+								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-warning/60' : ''}
 									title="Slot {tr.tray_id + 1} · {tr.type || '?'}{tr.label ? ' · ' + tr.label : ''}" onclick={() => (choice[i] = v)}>
-									<span class="grid size-4 place-items-center rounded-full text-[10px] text-black" style="background:{tr.color || '#888'}">{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
+									<span class="swatch grid size-4 place-items-center text-3xs text-black" style:--swatch={tr.color || null}>{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
 								</Button>
 							{/each}
 							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} title="Auto (printer decides)" onclick={() => (choice[i] = 'auto')}>Auto</Button>
@@ -178,7 +178,7 @@
 					</div>
 				{/each}
 				{#if warnings.length}
-					<p class="flex gap-2 text-xs text-amber-300"><TriangleAlert class="size-4 shrink-0" />{warnings.join(' ')}</p>
+					<p class="flex gap-2 text-xs text-warning"><TriangleAlert class="size-4 shrink-0" />{warnings.join(' ')}</p>
 				{/if}
 			</div>
 		{/if}

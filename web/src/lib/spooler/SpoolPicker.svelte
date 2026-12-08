@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { hex } from './view';
 	// Assign the spool on a printer without a Canvas, or link one to a Canvas
 	// slot. The material comes first, then the spools of that material (#94).
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -43,7 +44,6 @@
 			return t >= 0 && (live.trayMap[p.id]?.[String(t)] ?? p.tray_spools?.find((x) => x.tray_id === t)?.spool_id) === s.id;
 		});
 
-	const hex = (c?: string | null) => (c ? (c.startsWith('#') ? c : `#${c}`) : '#888888');
 	const name = (s: Spool) => [s.filament?.vendor?.name, s.filament?.material, s.filament?.name].filter(Boolean).join(' ') || `Spool ${s.id}`;
 	const left = (s: Spool) => Math.round(s.remaining_weight ?? 0);
 	const pct = (s: Spool) => {
@@ -85,7 +85,7 @@
 						<div class="min-w-0 flex-1">
 							<div class="text-sm font-medium">{m} <span class="text-muted-foreground font-normal">({list.length})</span></div>
 							<div class="mt-1.5 flex flex-wrap gap-1">
-								{#each list.slice(0, 12) as s (s.id)}<span class="size-3 rounded-full ring-1 ring-white/10" style="background:{hex(s.filament?.color_hex)}"></span>{/each}
+								{#each list.slice(0, 12) as s (s.id)}<span class="swatch size-3" style:--swatch={hex(s.filament?.color_hex)}></span>{/each}
 							</div>
 						</div>
 						<ChevronRight class="text-muted-foreground size-4" />
@@ -102,7 +102,7 @@
 						title={busy ? `Loaded on ${busy.name}: unload the filament before reassigning` : undefined}
 						onclick={() => choose(s.id)}
 					>
-						<span class="size-5 shrink-0 rounded-full ring-1 ring-white/10" style="background:{hex(s.filament?.color_hex)}"></span>
+						<span class="swatch size-5 shrink-0" style:--swatch={hex(s.filament?.color_hex)}></span>
 						<div class="min-w-0 flex-1">
 							<div class="truncate text-sm font-medium">{name(s)}</div>
 							<div class="text-muted-foreground text-xs">

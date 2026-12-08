@@ -29,11 +29,28 @@ if (window.SPOOLER_WS_HOST) {
 const SPOOLMAN_URL = "/api/spoolman/api/v1";
 
 // ─── Theme ────────────────────────────────────────────────────────────────────
-(function () {
-  if (localStorage.getItem("theme") === "light") {
-    document.body.classList.add("light-mode");
-  }
-})();
+// localStorage "theme" = "system" | "light" | "dark", shared with the new
+// frontend. No value means "system": follow the browser's or the operating
+// system's setting, live.
+const _themeMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+function themeMode() {
+  const v = localStorage.getItem("theme");
+  return v === "light" || v === "dark" ? v : "system";
+}
+function themeIsLight() {
+  const m = themeMode();
+  return m === "system" ? !!(_themeMedia && _themeMedia.matches) : m === "light";
+}
+function applyTheme() {
+  document.body.classList.toggle("light-mode", themeIsLight());
+}
+function setThemeMode(mode) {
+  if (mode === "light" || mode === "dark") localStorage.setItem("theme", mode);
+  else localStorage.removeItem("theme");
+  applyTheme();
+}
+applyTheme();
+_themeMedia?.addEventListener("change", () => { if (themeMode() === "system") applyTheme(); });
 
 // Redirect to login on any 401 from our own API
 const _fetch = window.fetch.bind(window);

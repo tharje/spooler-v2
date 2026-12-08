@@ -134,8 +134,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         pass  # silence access log
 
     def _serve_new_frontend(self) -> None:
-        """web/build (the SvelteKit build) under /new/. A path that isn't a file
-        gets index.html, so the app's own routes work on reload. The hashed
+        """web/build (the SvelteKit build) under /new/. A page is its prerendered
+        file (/new/me is me.html); any other path that isn't a file gets
+        index.html, so the app's own routes work on reload. The hashed
         files under _app/immutable/ never change and can be cached for good;
         everything else is checked on every load, like public/index.html."""
         path = self.path.split("?")[0]
@@ -150,10 +151,14 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         if not index.is_file():
             self._send_text(404, "The new frontend isn't built. Run `npm ci && npm run build` in web/ (see web/README.md).")
             return
-        rel = urllib.parse.unquote(path[len("/new/"):])
-        target = (root / rel).resolve() if rel else index
-        if not target.is_relative_to(root) or not target.is_file():
-            target = index
+        rel = urllib.parse.unquote(path[len("/new/"):]).rstrip("/")
+        target = index
+        # A file as it is, or a prerendered page: /new/me is me.html.
+        for candidate in ((root / rel), (root / f"{rel}.html"), (root / rel / "index.html")) if rel else ():
+            c = candidate.resolve()
+            if c.is_relative_to(root) and c.is_file():
+                target = c
+                break
         data = target.read_bytes()
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):

@@ -16,6 +16,8 @@
 	import { stateOf } from './view';
 
 	const UNLOCK_MS = 10 * 60 * 1000;
+	// One column per heater the printer has (one to three); whole class names, so Tailwind sees them.
+	const COLS: Record<number, string> = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-3' };
 	const WARN_KEY = 'spooler.ctlWarnOff'; // shared with the current frontend
 	const PRESETS = [
 		{ name: 'PLA', nozzle: 210, bed: 60 },
@@ -228,23 +230,23 @@
 			</Dialog.Header>
 
 			{#if !p.controls_verified}
-				<div class="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+				<div class="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-warning">
 					<TriangleAlert class="size-4 shrink-0" />Not yet tested on this printer model. Commands are sent to the printer, so stay with it and check that each one does what it should.
 				</div>
 			{/if}
 
 			{#if heaters.length}
-				<div class="grid gap-2" style="grid-template-columns: repeat({heaters.length}, minmax(0, 1fr))">
+				<div class="grid gap-2 {COLS[heaters.length] ?? 'grid-cols-3'}">
 					{#each heaters as [h, label, , cur, tgt] (h)}
 						<div class="rounded-lg border p-3 {tgt ? 'border-primary/50 bg-primary/10' : ''}">
-							<div class="text-muted-foreground text-[11px] uppercase tracking-wider">{label}</div>
+							<div class="text-muted-foreground text-2xs uppercase tracking-wider">{label}</div>
 							<div class="text-2xl font-semibold tabular-nums">{Math.round(cur ?? 0)}°</div>
 							<div class="text-muted-foreground text-xs">target {tgt ? `${Math.round(tgt)}°` : 'off'}</div>
 						</div>
 					{/each}
 				</div>
 			{/if}
-			{#if idleLeft}<p class="text-xs text-amber-300">Not printing · heating turns off in {idleLeft}</p>{/if}
+			{#if idleLeft}<p class="text-xs text-warning">Not printing · heating turns off in {idleLeft}</p>{/if}
 
 			<Tabs.Root bind:value={tab}>
 				<Tabs.List class="w-full">
@@ -299,7 +301,7 @@
 				</Tabs.Content>
 
 				<Tabs.Content value="move" class="space-y-4 pt-3">
-					{#if busy}<p class="text-sm text-amber-300">Axes are locked while the printer is printing or paused.</p>{/if}
+					{#if busy}<p class="text-sm text-warning">Axes are locked while the printer is printing or paused.</p>{/if}
 					<div class="flex flex-wrap items-center justify-center gap-8 {busy ? 'pointer-events-none opacity-40' : ''}">
 						{#if has('move')}
 							<div class="grid grid-cols-3 gap-2">
@@ -357,7 +359,7 @@
 									<span class="text-muted-foreground text-xs">{new Date(e.time * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</span>
 									<span class="text-xs">{e.user ?? ''}</span>
 									<span>{LABEL[e.action] ?? e.action} <span class="text-muted-foreground text-xs">{paramText(e)}</span></span>
-									<span class="text-xs {e.result === 'ok' ? 'text-emerald-300' : 'text-red-300'}">{e.result === 'ok' ? 'OK' : e.result}</span>
+									<span class="text-xs {e.result === 'ok' ? 'text-success' : 'text-danger'}">{e.result === 'ok' ? 'OK' : e.result}</span>
 								</div>
 							{/each}
 						</div>

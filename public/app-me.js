@@ -228,12 +228,8 @@ async function renderMe() {
   };
   const list = _meEl("div", "me-list");
   list.append(rowBtn("Password", "", "Change", () => { showPage("settings"); document.getElementById("btn-settings-goto-password")?.click(); }));
-  const light = document.body.classList.contains("light-mode");
-  list.append(rowBtn("Appearance", light ? "Light mode" : "Dark mode", light ? "Use dark" : "Use light", () => {
-    const tog = document.getElementById("toggle-light-mode");
-    if (tog) { tog.checked = !tog.checked; tog.dispatchEvent(new Event("change")); }
-    renderMe();
-  }));
+  const mode = themeMode(), now = themeIsLight() ? "light" : "dark";
+  list.append(rowBtn("Appearance", mode === "system" ? `Follows the system (${now} now)` : mode === "light" ? "Light" : "Dark", "Change", () => showPage("settings")));
   if (d.sessions > 1) {
     list.append(rowBtn("Signed in", `on ${d.sessions} devices or browsers`, "Sign out the others", _meSignOutOthers));
   } else if (d.user) {

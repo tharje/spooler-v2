@@ -62,7 +62,7 @@
 
 		<div class="-mx-6 flex-1 space-y-5 overflow-y-auto px-6">
 			{#if failed}
-				<p class="text-sm text-red-300">{failed}</p>
+				<p class="text-sm text-danger">{failed}</p>
 			{:else if !data}
 				<p class="text-muted-foreground flex items-center gap-2 text-sm"><LoaderCircle class="size-4 animate-spin" />Loading…</p>
 			{:else}
@@ -72,7 +72,7 @@
 						<div class="divide-y rounded-lg border">
 							{#each errors as e, i (i)}
 								<div class="flex gap-3 p-3 text-sm">
-									<CircleAlert class="mt-0.5 size-4 shrink-0 text-red-300" />
+									<CircleAlert class="mt-0.5 size-4 shrink-0 text-danger" />
 									<div class="min-w-0">
 										<div>{e.error_message || 'Print error'}{e.error_code != null ? ` (code ${e.error_code})` : ''}</div>
 										<div class="text-muted-foreground truncate text-xs">{e.timestamp ? e.timestamp.replace('T', ' ') : 'Unknown time'}{e.filename ? ` · ${e.filename}` : ''}</div>

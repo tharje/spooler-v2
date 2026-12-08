@@ -38,7 +38,7 @@
 <footer class="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-xs">
 	<span class="font-medium">Spooler v2</span>
 	{#if loginOff}
-		<span class="flex items-center gap-1 text-amber-300" title="Login is switched off (AUTH_ENABLED=false): anyone on your network can use Spooler, including features that need login.">
+		<span class="flex items-center gap-1 text-warning" title="Login is switched off (AUTH_ENABLED=false): anyone on your network can use Spooler, including features that need login.">
 			<TriangleAlert class="size-3.5" />Login is off
 		</span>
 	{/if}

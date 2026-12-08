@@ -132,7 +132,8 @@ describe('Canvas slots', () => {
 		expect(s).toHaveLength(4);
 		expect(s[0]).toMatchObject({ n: 1, material: 'PETG', grams: 291, pct: 29, color: '#603BA0', active: false, empty: false });
 		expect(s[2]).toMatchObject({ n: 3, material: 'PLA', name: 'Not linked', active: true, empty: false });
-		expect(s[3]).toMatchObject({ n: 4, name: 'Empty', empty: true });
+		expect(s[3]).toMatchObject({ n: 4, name: 'Empty', empty: true, color: null });
+		expect(s[2].color).toBe('#ff0000');
 	});
 
 	it('keeps the slots from the links while the printer is offline', () => {
