@@ -17,6 +17,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import asset_versions  # the server's own stamping, so the demo matches
+
 PUBLIC = ROOT / "public"
 DEMO = ROOT / "docs" / "demo"
 # The demo's own files; everything else in docs/demo/ is a copy from public/.
@@ -38,7 +41,8 @@ def index_html(html: str) -> str:
     html = html.replace('"/icon.svg"', '"icon.svg"')
     html = sub(r"</head>", '  <meta name="robots" content="noindex">\n'
                            '  <link rel="stylesheet" href="demo.css">\n</head>', html)
-    return html
+    # The scripts and stylesheet are copied as they are, so their hashes match.
+    return asset_versions.stamp(html, PUBLIC)
 
 
 def main() -> None:

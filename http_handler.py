@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import os
+import asset_versions
 import state
 from auth import (
     AUTH_ENABLED, BCRYPT_AVAILABLE, SECURE_COOKIES, SESSION_COOKIE,
@@ -694,8 +695,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             # names which ?v= of each script/stylesheet to load, so a stale
             # cached copy of it keeps a browser/PWA on old JS forever even
             # after every versioned asset underneath has already updated.
-            index_file = Path(__file__).parent / "public" / "index.html"
-            data = index_file.read_bytes()
+            # The ?v= is each file's content hash, stamped here (asset_versions).
+            public = Path(__file__).parent / "public"
+            data = asset_versions.stamp((public / "index.html").read_text(), public).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
