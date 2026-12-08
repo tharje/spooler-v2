@@ -138,6 +138,15 @@
 		background: var(--swatch, var(--color-muted-foreground));
 		box-shadow: 0 0 0 1px var(--border);
 	}
+	/* A queue card being dragged on the board (drag.ts sets --x, --y and --w). */
+	.drag-ghost {
+		@apply pointer-events-none fixed top-0 left-0 z-50 shadow-2xl;
+		width: var(--w);
+		transform: translate(var(--x), var(--y)) rotate(1.5deg);
+	}
+	.is-drop {
+		@apply outline-primary outline-2 -outline-offset-2;
+	}
 	/* A reel's filled arc: the spool colour, or the muted colour when it has none. */
 	.reel {
 		stroke: var(--swatch, var(--color-muted-foreground));

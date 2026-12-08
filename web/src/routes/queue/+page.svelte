@@ -18,6 +18,8 @@
 	import ProjectChip from '$lib/spooler/ProjectChip.svelte';
 	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
 	import RequestCard from '$lib/spooler/RequestCard.svelte';
+	import * as ToggleGroup from '$lib/components/ui/toggle-group/index.js';
+	import Board from './Board.svelte';
 	import { inboxRequests, inboxWhat, linkableJobs } from '$lib/spooler/requests';
 	import {
 		PRIORITIES, dueFromInput, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
@@ -47,6 +49,16 @@
 	// The permissions and features may arrive after the page opens.
 	$effect(() => {
 		if (live.perms.length && live.enabled('print_requests')) loadRequests();
+	});
+
+	// List or board, remembered on this device (the same key as the current page).
+	let view = $state<'list' | 'board'>(typeof localStorage !== 'undefined' && localStorage.getItem('spooler.queueView') === 'board' ? 'board' : 'list');
+	$effect(() => {
+		try {
+			localStorage.setItem('spooler.queueView', view);
+		} catch {
+			/* private mode */
+		}
 	});
 
 	// ── Filters, kept while the page is open ──
@@ -222,6 +234,10 @@
 		<Select.Content><Select.Item value="">All</Select.Item>{#each printerList as p (p.id)}<Select.Item value={p.id}>{p.name}</Select.Item>{/each}</Select.Content>
 	</Select.Root>
 	{#if filtered}<Button size="sm" variant="ghost" onclick={resetFilters}>Reset filters</Button>{/if}
+	<ToggleGroup.Root type="single" variant="outline" size="sm" class="ml-auto" value={view} onValueChange={(v) => v && (view = v as 'list' | 'board')} aria-label="Queue view">
+		<ToggleGroup.Item value="list">List</ToggleGroup.Item>
+		<ToggleGroup.Item value="board">Board</ToggleGroup.Item>
+	</ToggleGroup.Root>
 </div>
 {#if projects.length}
 	<div class="mb-2 flex flex-wrap gap-1.5">
@@ -242,6 +258,9 @@
 	</div>
 {/snippet}
 
+{#if view === 'board'}
+	<Board jobs={shown} {plan} {reqs} {linkable} onstart={start} onproject={toggleProject} onrequests={reloadRequests} />
+{:else}
 {#if s.inbox.length || reqs.length}
 	<div class="mt-5 mb-2 flex items-baseline gap-2 px-0.5">
 		<h2 class="text-sm font-semibold">Inbox</h2>
@@ -260,5 +279,6 @@
 	<Card.Root size="sm" class="text-muted-foreground py-5 text-center text-sm">Nothing queued.</Card.Root>
 {/if}
 {#if s.finished.length}{@render section('Finished', '', s.finished)}{/if}
+{/if}
 
 <PrintOptions />
