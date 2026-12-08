@@ -55,7 +55,16 @@
 	const eta = $derived(at?.end ? finishAt(at.end, live.now * 1000) + (j.status === 'queued' && !j.printer_id ? ` on ${printerName(at.printer, live.printers)}` : '') : '');
 	const printer = $derived(j.assigned_printer_id ? live.printers[j.assigned_printer_id] : undefined);
 	const pct = $derived(j.status === 'printing' && printer ? Math.round(printer.progress ?? 0) : null);
-	const tied = $derived(j.status === 'queued' && !!j.printer_id && j.source !== 'printer_file' && manage);
+	// Which printer may take it: any that fits, or one in particular. Set under Details,
+	// where it's harder to change by mistake than a button on the card. A file on a
+	// printer's own storage can only print there.
+	const canTie = $derived(j.status === 'queued' && j.source !== 'printer_file' && manage);
+	const tieOptions = $derived<[string, string][]>([
+		['', 'Any matching printer'],
+		...Object.values(live.printers)
+			.filter((p) => !j.printer_type || p.printer_type === j.printer_type || p.id === j.printer_id)
+			.map((p): [string, string] => [p.id, p.name])
+	]);
 	const endShot = $derived(j.history_id && live.enabled('print_snapshot') ? `/api/snapshot/${encodeURIComponent(j.history_id)}` : null);
 	let thumbOk = $state(true);
 	let shotOk = $state(true);
@@ -79,6 +88,7 @@
 	let reference = $state('');
 	let dueIn = $state('');
 	let priority = $state('0');
+	let tie = $state('');
 	let noteEl = $state<HTMLTextAreaElement | null>(null);
 	$effect(() => {
 		if (editing) noteEl?.focus(); // straight into the note, as before
@@ -89,12 +99,16 @@
 		reference = j.reference ?? '';
 		dueIn = dueToInput(j.due);
 		priority = String(priorityLevel(j.priority));
+		tie = j.printer_id ?? '';
 		editing = true;
 	}
 	async function save() {
 		// The labels are the owner's to write; the priority is queue.manage's, so it goes on its own.
 		if (!dueIn && manage && waiting && Number(priority) !== priorityLevel(j.priority)) {
 			if (!(await patchJob(j.id, { priority: Number(priority) }))) return;
+		}
+		if (canTie && tie !== (j.printer_id ?? '')) {
+			if (!(await patchJob(j.id, { printer_id: tie }))) return;
 		}
 		if (await patchJob(j.id, { note, project, reference, due: dueFromInput(dueIn) })) editing = false;
 	}
@@ -191,6 +205,15 @@
 						</div>
 					{/if}
 				</div>
+				{#if canTie}
+					<div class="grid gap-1">
+						<Label class="text-xs">Printer</Label>
+						<Select.Root type="single" bind:value={tie}>
+							<Select.Trigger class="w-full" aria-label="Printer">{tieOptions.find(([v]) => v === tie)?.[1] ?? 'Any matching printer'}</Select.Trigger>
+							<Select.Content>{#each tieOptions as [v, label] (v)}<Select.Item value={v}>{label}</Select.Item>{/each}</Select.Content>
+						</Select.Root>
+					</div>
+				{/if}
 				<div class="grid gap-1"><Label for="n-{j.id}" class="text-xs">Note</Label><Textarea id="n-{j.id}" maxlength={500} rows={3} placeholder="e.g. Support in the tunnel; start after the flow test" bind:value={note} bind:ref={noteEl} /></div>
 				<div class="flex gap-2"><Button size="sm" type="submit">Save</Button><Button size="sm" variant="secondary" type="button" onclick={() => (editing = false)}>Close</Button></div>
 			</form>
@@ -202,7 +225,6 @@
 				{/if}
 				{#if j.status === 'assigned'}<Button size="sm" onclick={() => onstart?.(j)}>Plate clear – start</Button>{/if}
 				{#if writable}<Button size="sm" variant="secondary" onclick={openEdit}>Details</Button>{/if}
-				{#if tied}<Button size="sm" variant="secondary" title="Let any matching printer take it" onclick={() => patchJob(j.id, { printer_id: '' })}>Any printer</Button>{/if}
 				{#if j.inbox && writable}<Button size="sm" onclick={() => patchJob(j.id, { inbox: false })}>To queue</Button>{/if}
 				{#if waiting}<Button size="sm" variant="outline" title="Take this job out of the queue" onclick={cancel}>Cancel job</Button>{/if}
 				{#if finished && writable}
