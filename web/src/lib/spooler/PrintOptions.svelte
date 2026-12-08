@@ -42,8 +42,11 @@
 		mm: f?.filament_mm,
 		layers: info?.layers ?? f?.layers
 	});
+	// A queue job has the slicer's own preview (the largest picture in the file),
+	// which shows the filament colours where they go on the print.
 	const thumb = $derived(
-		!p || !f || httpPrinter || job ? null
+		job ? (job.thumbnail ? `/api/queue/${encodeURIComponent(job.id)}/thumbnail` : null)
+		: !p || !f || httpPrinter ? null
 			: type === 'cc2' ? (info?.thumbnail_b64 ? `data:image/png;base64,${info.thumbnail_b64}` : null)
 			: `/api/thumbnail/${encodeURIComponent(p.id)}/${encodeURIComponent(name.endsWith('.png') ? name : name + '.png')}`
 	);
@@ -177,7 +180,13 @@
 		</Dialog.Header>
 
 		{#if thumb && thumbOk}
-			<img src={thumb} alt="Preview of {name}" class="mx-auto max-h-40 rounded-lg bg-black/30 object-contain" onerror={() => (thumbOk = false)} />
+			<img src={thumb} alt="Preview of {name}" class="bg-muted mx-auto rounded-lg object-contain {job ? 'max-h-64 w-full' : 'max-h-40'}" onerror={() => (thumbOk = false)} />
+		{/if}
+		{#if job && !trays.length && !noColours && tools.length > 1}
+			<!-- Several filaments and no Canvas to map: which colour is which tool, next to the picture. -->
+			<div class="text-muted-foreground flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs">
+				{#each tools as tool (tool.t)}<span class="flex items-center gap-1.5"><span class="swatch size-3" style:--swatch={tool.color || null}></span>T{tool.t + 1} {tool.name}</span>{/each}
+			</div>
 		{/if}
 
 		{#if stats.time || stats.grams != null || stats.mm != null || stats.layers != null}
