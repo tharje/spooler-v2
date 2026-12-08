@@ -33,7 +33,6 @@
 	const materials = $derived([...new Set(spools.map((s) => s.filament?.material).filter(Boolean) as string[])].sort());
 	const lows = $derived(lowCount(spools));
 	const groups = $derived(spoolGroups(spools.filter((s) => spoolMatches(s, ui))));
-	const allGroups = $derived(spoolGroups(spools).length);
 
 	// Removing a spool also tidies up its filament, and the brand when nothing else uses it.
 	async function remove(id: number) {
@@ -97,7 +96,7 @@
 			<Button onclick={() => (adding = true)}><Plus />Add spool</Button>
 		</Card.Root>
 	{:else}
-		<p class="text-muted-foreground mx-0.5 mb-2 text-xs">{spools.length} {spools.length === 1 ? 'spool' : 'spools'} · {allGroups} {allGroups === 1 ? 'type' : 'types'}</p>
+		<p class="text-muted-foreground mx-0.5 mb-2 text-xs">{spools.length} {spools.length === 1 ? 'spool' : 'spools'} · {groups.length} {groups.length === 1 ? 'type' : 'types'}</p>
 		<div class="grid gap-2">
 			{#each groups as g (g.key)}
 				<SpoolGroup group={g} bind:open={() => ui.open.has(g.key), (v) => (v ? ui.open.add(g.key) : ui.open.delete(g.key))} onremove={remove} />
