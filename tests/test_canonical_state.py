@@ -290,10 +290,10 @@ def test_canonical_pauses_come_from_the_file_spooler_saw(monkeypatch):
     import gcode
     monkeypatch.setattr(gcode, "cached_meta", lambda name: {
         "filament_used_g": 23.1, "layers": 40,
-        "pauses": [{"line": 10, "layer": 26, "z": "5.2"}],
+        "pauses": [{"line": 10, "layer": 26, "z": "5.2", "pct": 29.0}],
     })
     d = _p({"PrintInfo": {"Filename": "box.gcode"}}).to_dict()
-    assert d["gcode_pauses"] == [{"layer": 26, "z": "5.2"}]
+    assert d["gcode_pauses"] == [{"layer": 26, "z": "5.2", "pct": 29.0}]
     assert d["gcode_layers"] == 40
 
 
