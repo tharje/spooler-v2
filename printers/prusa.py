@@ -263,6 +263,7 @@ class PrusaConnection(PrinterConnection):
                 result.extend(self._parse_files(f["children"]))
         return result
 
+    capabilities = frozenset({"upload"})
     supports_upload = True
 
     async def upload_file(self, local_path, remote_name: str, start_after: bool = False) -> bool:

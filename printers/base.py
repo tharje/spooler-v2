@@ -246,11 +246,9 @@ class PrinterConnection:
     # rather than a counter: a stopped print then keeps only what was seen while
     # it ran, not the closing figure.
     estimated_filament: bool = False
-    # Subclasses that implement upload_file() set this True; the UI disables
-    # the upload button for printers where it stays False.
+    # Aliases for the "upload" and "light" capabilities until 3.0; the
+    # capability keeps the contract, the flag stays for 2.x consumers.
     supports_upload: bool = False
-    # Subclasses that can switch the chamber light from Spooler set this True
-    # and implement set_light(); the auto-light option is only offered then.
     supports_light: bool = False
     # Filament slots in the printer's tray unit (Canvas/AMS); 0 when it has
     # none. The adapters that do override it — consumers read the canonical
@@ -258,7 +256,7 @@ class PrinterConnection:
     tray_slots: int = 0
     # Advanced control (T12). Empty until the protocol commands are verified on
     # a real printer; see control.py for how they are checked.
-    capabilities: frozenset = frozenset()   # temp_nozzle, temp_bed, temp_chamber, fan_part, fan_aux, fan_chamber, move, home, home_axes (per-axis homing)
+    capabilities: frozenset = frozenset()   # names in capabilities.py; see that registry for the meaning of each
     limits: dict = {}                       # {"nozzle": {"max": 300, "assumed": True}, ...}
     controls_verified: bool = False
 

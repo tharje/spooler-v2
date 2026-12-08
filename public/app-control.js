@@ -15,13 +15,18 @@ const CTL_PRESETS = [
   { name: "ABS",  nozzle: 260, bed: 100 },
 ];
 const CTL_FAN_STEPS = [0, 25, 50, 75, 100];
+// The capabilities that make the advanced-control panel meaningful. Upload,
+// light and layer are capabilities too, but they do not open this panel.
+const CTL_CAPS = ["temp_nozzle", "temp_bed", "temp_chamber",
+  "fan_part", "fan_aux", "fan_chamber",
+  "move", "home", "home_axes", "level", "pid", "shaper"];
 
 const _ICON_WRENCH = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>`;
 
 function controlAvailable(printer) {
   return !!(features.advanced_control && features.advanced_control.enabled)
     && (window.SPOOLER_PERMS || []).includes("printer.advanced")
-    && (printer.capabilities || []).length > 0;
+    && (printer.capabilities || []).some(c => CTL_CAPS.includes(c));
 }
 
 function controlButtonHtml(printer) {

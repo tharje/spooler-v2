@@ -147,7 +147,8 @@ class CC2Connection(PrinterConnection):
     # (1028 temperatures, 1030 fans, 1026 home, 1027 move, 1032 leveling,
     # 1034 PID, 1033 resonance test). Limits are assumed, not taken from Elegoo.
     controls_verified = True
-    capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper"})
+    capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper",
+                              "upload", "light", "layer"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True},
               # Firmware refuses box_fan (error 1009) while printing

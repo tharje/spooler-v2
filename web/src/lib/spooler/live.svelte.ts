@@ -7,6 +7,14 @@ import type { PowerMessage, Feature, FileInfo, Printer, PrinterFile, QueueJob, S
 
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
 
+// The capabilities that make the advanced-control panel meaningful; the same
+// list as public/app-control.js. Upload, light and layer do not open it.
+const CONTROL_CAPS = [
+	'temp_nozzle', 'temp_bed', 'temp_chamber',
+	'fan_part', 'fan_aux', 'fan_chamber',
+	'move', 'home', 'home_axes', 'level', 'pid', 'shaper'
+];
+
 // In development the page runs on Vite's port and the API is proxied (see
 // vite.config.ts). The WebSocket goes straight to Spooler: the session cookie
 // is set for the host, not the port, so logging in on Spooler first is enough.
@@ -305,7 +313,8 @@ class Live {
 
 	// The same check as controlAvailable() in public/app-control.js.
 	controlAvailable(p: Printer): boolean {
-		return !!this.features.advanced_control?.enabled && this.perms.includes('printer.advanced') && (p.capabilities ?? []).length > 0;
+		return !!this.features.advanced_control?.enabled && this.perms.includes('printer.advanced')
+			&& (p.capabilities ?? []).some((c) => CONTROL_CAPS.includes(c));
 	}
 
 	lightOn(p: Printer): boolean {

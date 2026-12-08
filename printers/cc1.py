@@ -93,7 +93,7 @@ class CC1Connection(PrinterConnection):
     # Leveling, PID and the resonance test exist in the firmware but have no
     # SDCP command. Limits are assumed (printer.cfg allows more).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber",
-                              "move", "home", "home_axes"})
+                              "move", "home", "home_axes", "upload", "light", "layer"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True}}
 
