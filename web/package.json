@@ -37,5 +37,8 @@
 		"typescript": "^6.0.3",
 		"vite": "^8.3.8",
 		"vitest": "^5.1.2"
+	},
+	"dependencies": {
+		"html5-qrcode": "2.3.8"
 	}
 }

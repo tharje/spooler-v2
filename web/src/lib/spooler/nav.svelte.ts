@@ -33,7 +33,7 @@ export function navItems(): NavItem[] {
 		...on('job_queue', item(ListOrdered, 'Queue', resolve('/queue'), { count: q.waiting + q.inbox, tab: true })),
 		// Requests also needs a permission to ask for prints or to handle them.
 		...(['print.request', 'requests.manage'].some((p) => live.perms.includes(p)) ? on('print_requests', oldPage(Heart, 'Requests', 'requests', { tab: true })) : []),
-		...on('spoolman', oldPage(Disc3, 'Spools', 'spools', { tab: true })),
+		...on('spoolman', item(Disc3, 'Spools', resolve('/spools'), { tab: true, count: live.ledgerAttention || undefined })),
 		...on('statistics', oldPage(ChartColumn, 'Stats', 'stats')),
 		...on('service_log', oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined })),
 		item(Settings, 'Settings', resolve('/settings'))
