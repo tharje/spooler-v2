@@ -16,6 +16,7 @@
 	import { live } from '$lib/spooler/live.svelte';
 	import JobCard from '$lib/spooler/JobCard.svelte';
 	import ProjectChip from '$lib/spooler/ProjectChip.svelte';
+	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
 	import {
 		PRIORITIES, dueFromInput, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
 	} from '$lib/spooler/queue';
@@ -102,11 +103,8 @@
 		if (f) send(f);
 	}
 
-	// The start dialog comes in its own step; until then, the current page's.
-	function start(j: QueueJob) {
-		location.href = `/#queue`;
-		void j;
-	}
+	// The usual start dialog (filament slot, levelling, time-lapse, plate); nothing starts until Print in it.
+	const start = (j: QueueJob) => (live.printJob = j);
 
 	const label = (list: [string, string][], v: string) => list.find(([k]) => k === v)?.[1] ?? '';
 	const printerOptions = $derived<[string, string][]>([['', 'Any matching'], ...printerList.map((p): [string, string] => [p.id, p.name])]);
@@ -227,3 +225,5 @@
 	<Card.Root size="sm" class="text-muted-foreground py-5 text-center text-sm">Nothing queued.</Card.Root>
 {/if}
 {#if s.finished.length}{@render section('Finished', '', s.finished)}{/if}
+
+<PrintOptions />
