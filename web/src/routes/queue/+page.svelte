@@ -1,0 +1,229 @@
+<script lang="ts">
+	// The print queue, as public/app-queue.js: jobs wait until a matching printer
+	// is free, and nothing starts by itself. Add a file, see when each printer is
+	// done with its share, filter, and act on each job.
+	import { onMount } from 'svelte';
+	import * as Card from '$lib/components/ui/card/index.js';
+	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
+	import * as Select from '$lib/components/ui/select/index.js';
+	import { Button } from '$lib/components/ui/button/index.js';
+	import { Input } from '$lib/components/ui/input/index.js';
+	import { Label } from '$lib/components/ui/label/index.js';
+	import { Progress } from '$lib/components/ui/progress/index.js';
+	import { Textarea } from '$lib/components/ui/textarea/index.js';
+	import { toast } from 'svelte-sonner';
+	import { ChevronDown, Upload } from '@lucide/svelte';
+	import { live } from '$lib/spooler/live.svelte';
+	import JobCard from '$lib/spooler/JobCard.svelte';
+	import ProjectChip from '$lib/spooler/ProjectChip.svelte';
+	import {
+		PRIORITIES, dueFromInput, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
+	} from '$lib/spooler/queue';
+	import type { QueueJob } from '$lib/spooler/types';
+
+	onMount(() => {
+		live.loadQueue();
+	});
+
+	// ── Filters, kept while the page is open ──
+	let project = $state<string | null>(null);
+	let material = $state('');
+	let printerId = $state('');
+	const projects = $derived(queueProjects(live.queue));
+	const materials = $derived([...new Set(live.queue.flatMap(jobMaterials))].sort());
+	const printerList = $derived(Object.values(live.printers));
+	$effect(() => {
+		if (project && !projects.includes(project)) project = null;
+		if (printerId && !live.printers[printerId]) printerId = '';
+	});
+	const shown = $derived(queueFiltered(live.queue, live.printers, project, material, printerId));
+	const filtered = $derived(!!(project || material || printerId));
+	const plan = $derived(queueSchedule(live.queue, live.printers, live.now * 1000));
+	const times = $derived(Object.entries(plan.printers).filter(([, s]) => s.count));
+	const s = $derived(listSections(shown));
+	const resetFilters = () => ((project = null), (material = ''), (printerId = ''));
+	const toggleProject = (name: string) => (project = project === name ? null : name);
+
+	// ── Add to queue ──
+	let addOpen = $state(false);
+	let q = $state({ printer_type: '', printer_id: '', material: '', colour: '', quantity: '1', priority: '0', due: '', project: '', reference: '', note: '' });
+	let upload = $state<{ pct: number; text: string; failed: boolean } | null>(null);
+	let fileInput = $state<HTMLInputElement | null>(null);
+	let dragOver = $state(false);
+	const TYPES: [string, string][] = [['', 'Any'], ['cc1', 'CC1'], ['cc2', 'CC2'], ['moonraker', 'Klipper/Moonraker'], ['prusa', 'Prusa']];
+	const GCODE = /\.(gcode|gco|bgcode)$/i;
+
+	function send(file: File) {
+		if (upload && !upload.failed && upload.pct < 100) return;
+		if (!GCODE.test(file.name)) return toast.error('Only .gcode files can go in the queue');
+		addOpen = true; // show the progress while it uploads
+		const params = new URLSearchParams({ name: file.name, ...q, due: String(dueFromInput(q.due) ?? '') });
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', `/api/queue/upload?${params}`);
+		xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+		upload = { pct: 0, text: '0%', failed: false };
+		xhr.upload.onprogress = (e) => {
+			if (!e.lengthComputable || !upload) return;
+			const pct = Math.round((e.loaded / e.total) * 100);
+			upload = { pct, text: pct < 100 ? `${pct}%` : 'Checking file…', failed: false };
+		};
+		xhr.onload = () => {
+			let body: { ok?: boolean; error?: string } = {};
+			try {
+				body = JSON.parse(xhr.responseText);
+			} catch {
+				/* not JSON */
+			}
+			if (xhr.status === 200 && body.ok) {
+				upload = { pct: 100, text: 'Added to queue', failed: false };
+				q.note = q.reference = q.due = '';
+				toast(`Added to queue: ${file.name}`);
+				live.loadQueue();
+			} else upload = { pct: 100, text: body.error || `Could not add to the queue (HTTP ${xhr.status})`, failed: true };
+		};
+		xhr.onerror = () => (upload = { pct: 0, text: 'Network error', failed: true });
+		xhr.send(file);
+	}
+
+	// A g-code file dropped anywhere on the page goes into the queue with what the
+	// form says (folded or not). Only file drags count: dragging a card doesn't.
+	const isFileDrag = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+	function onDragOver(e: DragEvent) {
+		if (!isFileDrag(e)) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+		dragOver = true;
+	}
+	function onDrop(e: DragEvent) {
+		if (!isFileDrag(e)) return;
+		e.preventDefault();
+		dragOver = false;
+		const f = e.dataTransfer?.files[0];
+		if (f) send(f);
+	}
+
+	// The start dialog comes in its own step; until then, the current page's.
+	function start(j: QueueJob) {
+		location.href = `/#queue`;
+		void j;
+	}
+
+	const label = (list: [string, string][], v: string) => list.find(([k]) => k === v)?.[1] ?? '';
+	const printerOptions = $derived<[string, string][]>([['', 'Any matching'], ...printerList.map((p): [string, string] => [p.id, p.name])]);
+	const prioOptions: [string, string][] = PRIORITIES.map(([v, l]) => [String(v), l]);
+</script>
+
+<svelte:head><title>Queue – Spooler</title></svelte:head>
+<svelte:window ondragover={onDragOver} ondragleave={(e) => !e.relatedTarget && (dragOver = false)} ondrop={onDrop} />
+
+<header class="mb-4 md:mb-6">
+	<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Queue</h1>
+	<p class="text-muted-foreground text-sm">Jobs wait here until a matching printer is free. Nothing starts by itself: you confirm the plate is clear.</p>
+</header>
+
+<datalist id="queue-projects">{#each projects as p (p)}<option value={p}></option>{/each}</datalist>
+
+{#if live.perms.includes('print.queue') || !live.user}
+	<Collapsible.Root bind:open={addOpen} class="mb-3">
+		<Card.Root size="sm" class="gap-0 py-0">
+			<Collapsible.Trigger class="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium">
+				Add to queue <ChevronDown class="text-muted-foreground size-4 transition-transform {addOpen ? 'rotate-180' : ''}" />
+			</Collapsible.Trigger>
+			<Collapsible.Content class="grid gap-3 px-4 pb-4">
+				<div class="text-muted-foreground rounded-lg border-[1.5px] border-dashed p-4 text-center text-sm {dragOver ? 'border-primary bg-primary/5' : 'border-input'}">
+					Drop a .gcode file here, or
+					<Button size="sm" variant="outline" onclick={() => fileInput?.click()}><Upload />Choose a file</Button>
+					<input bind:this={fileInput} type="file" accept=".gcode,.gco,.bgcode" hidden onchange={(e) => { const f = e.currentTarget.files?.[0]; if (f) send(f); e.currentTarget.value = ''; }} />
+				</div>
+				<div class="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3">
+					<div class="grid gap-1">
+						<Label class="text-xs">Printer type</Label>
+						<Select.Root type="single" bind:value={q.printer_type}>
+							<Select.Trigger class="w-full" aria-label="Printer type">{label(TYPES, q.printer_type)}</Select.Trigger>
+							<Select.Content>{#each TYPES as [v, l] (v)}<Select.Item value={v}>{l}</Select.Item>{/each}</Select.Content>
+						</Select.Root>
+					</div>
+					<div class="grid gap-1">
+						<Label class="text-xs">Specific printer</Label>
+						<Select.Root type="single" bind:value={q.printer_id}>
+							<Select.Trigger class="w-full" aria-label="Specific printer">{label(printerOptions, q.printer_id)}</Select.Trigger>
+							<Select.Content>{#each printerOptions as [v, l] (v)}<Select.Item value={v}>{l}</Select.Item>{/each}</Select.Content>
+						</Select.Root>
+					</div>
+					<div class="grid gap-1"><Label for="q-material" class="text-xs">Material</Label><Input id="q-material" maxlength={40} placeholder="e.g. PLA" bind:value={q.material} /></div>
+					<div class="grid gap-1"><Label for="q-colour" class="text-xs">Colour</Label><Input id="q-colour" maxlength={40} placeholder="e.g. Black" bind:value={q.colour} /></div>
+					<div class="grid gap-1"><Label for="q-quantity" class="text-xs">Quantity</Label><Input id="q-quantity" type="number" min={1} bind:value={q.quantity} /></div>
+					<div class="grid gap-1">
+						<Label class="text-xs">Priority</Label>
+						<Select.Root type="single" bind:value={q.priority}>
+							<Select.Trigger class="w-full" aria-label="Priority">{label(prioOptions, q.priority)}</Select.Trigger>
+							<Select.Content>{#each prioOptions as [v, l] (v)}<Select.Item value={v}>{l}</Select.Item>{/each}</Select.Content>
+						</Select.Root>
+					</div>
+					<div class="grid gap-1"><Label for="q-due" class="text-xs">Due</Label><Input id="q-due" type="datetime-local" title="With a due date the priority is set from it" bind:value={q.due} /></div>
+					<div class="grid gap-1"><Label for="q-project" class="text-xs">Project</Label><Input id="q-project" maxlength={40} list="queue-projects" placeholder="e.g. Calibration" bind:value={q.project} /></div>
+					<div class="grid gap-1"><Label for="q-reference" class="text-xs">Reference no.</Label><Input id="q-reference" maxlength={40} placeholder="Optional" bind:value={q.reference} /></div>
+					<div class="col-span-full grid gap-1"><Label for="q-note" class="text-xs">Note</Label><Textarea id="q-note" maxlength={500} rows={2} placeholder="Optional, e.g. start after the flow test" bind:value={q.note} /></div>
+				</div>
+				{#if upload}
+					<div class="flex items-center gap-3 text-xs">
+						<Progress value={upload.pct} max={100} class="h-1.5 flex-1" aria-label="Upload" />
+						<span class={upload.failed ? 'text-danger' : 'text-muted-foreground'}>{upload.text}</span>
+					</div>
+				{/if}
+			</Collapsible.Content>
+		</Card.Root>
+	</Collapsible.Root>
+{/if}
+
+{#if times.length}
+	<Card.Root size="sm" class="mb-3 gap-0.5 px-4 py-2.5">
+		{#each times as [id, t] (id)}
+			<div class="grid grid-cols-[1fr_auto_auto] gap-3 text-sm">
+				<span class="font-semibold">{printerName(id, live.printers)}</span>
+				<span>{t.count} job{t.count === 1 ? '' : 's'} · {queueLength(t.secs)}{t.unsure ? ' +?' : ''}</span>
+				<span class="text-muted-foreground">{finishAt(t.end, live.now * 1000)}{t.unsure ? ' or later' : ''}</span>
+			</div>
+		{/each}
+	</Card.Root>
+{/if}
+
+<div class="my-3 flex flex-wrap items-center gap-2">
+	<Select.Root type="single" bind:value={material}>
+		<Select.Trigger size="sm" aria-label="Filament">Filament: {material || 'All'}</Select.Trigger>
+		<Select.Content><Select.Item value="">All</Select.Item>{#each materials as m (m)}<Select.Item value={m}>{m}</Select.Item>{/each}</Select.Content>
+	</Select.Root>
+	<Select.Root type="single" bind:value={printerId}>
+		<Select.Trigger size="sm" aria-label="Printer">Printer: {printerId ? printerName(printerId, live.printers) : 'All'}</Select.Trigger>
+		<Select.Content><Select.Item value="">All</Select.Item>{#each printerList as p (p.id)}<Select.Item value={p.id}>{p.name}</Select.Item>{/each}</Select.Content>
+	</Select.Root>
+	{#if filtered}<Button size="sm" variant="ghost" onclick={resetFilters}>Reset filters</Button>{/if}
+</div>
+{#if projects.length}
+	<div class="mb-2 flex flex-wrap gap-1.5">
+		<button type="button" class="rounded-full border px-2 py-px text-xs font-medium {project ? 'text-muted-foreground' : 'bg-muted-foreground text-background'}" aria-pressed={!project} onclick={() => (project = null)}>All</button>
+		{#each projects as name (name)}<ProjectChip {name} on={project === name} onclick={() => toggleProject(name)} />{/each}
+	</div>
+{/if}
+
+{#snippet section(title: string, hint: string, list: QueueJob[], ordered = false)}
+	<div class="mt-5 mb-2 flex items-baseline gap-2 px-0.5">
+		<h2 class="text-sm font-semibold">{title}</h2>
+		{#if hint}<span class="text-muted-foreground text-xs">{hint}</span>{/if}
+	</div>
+	<div class="grid gap-2">
+		{#each list as j, i (j.id)}
+			<JobCard job={j} {plan} place={ordered ? i : undefined} count={ordered ? list.length : undefined} onstart={start} onproject={toggleProject} />
+		{/each}
+	</div>
+{/snippet}
+
+{#if s.inbox.length}{@render section('Inbox', 'sent from a slicer, sort before it\'s queued', s.inbox)}{/if}
+{#if s.printing.length}{@render section('Printing', '', s.printing)}{/if}
+{#if s.active.length}
+	{@render section('In queue', '', s.active, true)}
+{:else}
+	<div class="mt-5 mb-2 px-0.5"><h2 class="text-sm font-semibold">In queue</h2></div>
+	<Card.Root size="sm" class="text-muted-foreground py-5 text-center text-sm">Nothing queued.</Card.Root>
+{/if}
+{#if s.finished.length}{@render section('Finished', '', s.finished)}{/if}

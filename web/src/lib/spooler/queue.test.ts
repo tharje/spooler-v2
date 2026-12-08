@@ -9,8 +9,11 @@ import {
 	infoText,
 	jobMaterials,
 	listSections,
+	finishAt,
 	priorityLevel,
+	projectChart,
 	queueFiltered,
+	queueLength,
 	queueProjects,
 	queueSchedule,
 	requirementsText
@@ -160,5 +163,28 @@ describe('the list and the board', () => {
 	it('lists the projects, most used first', () => {
 		const list = [job({ id: 'a', project: 'B' }), job({ id: 'b', project: 'A' }), job({ id: 'c', project: 'B' })];
 		expect(queueProjects(list)).toEqual(['B', 'A']);
+	});
+});
+
+describe('project colours and times', () => {
+	it('gives a project one of the five chart colours, the same every time', () => {
+		const c = projectChart('Drawer inserts');
+		expect(c).toBeGreaterThanOrEqual(1);
+		expect(c).toBeLessThanOrEqual(5);
+		expect(projectChart('drawer inserts')).toBe(c);
+		expect(new Set(['A', 'B', 'C', 'Garden', 'Calibration', 'Drawer inserts'].map(projectChart)).size).toBeGreaterThan(1);
+	});
+
+	it('says when it is done, like formatFinishAt()', () => {
+		const now = new Date(2026, 11, 8, 10, 0).getTime();
+		expect(finishAt(new Date(2026, 11, 8, 14, 30).getTime(), now)).toBe('Done ~14:30');
+		expect(finishAt(new Date(2026, 11, 9, 2, 10).getTime(), now)).toBe('Done tomorrow 02:10');
+		expect(finishAt(now - 1000, now)).toBe('Done ~10:01');
+	});
+
+	it('sums the queue time like formatTime()', () => {
+		expect(queueLength(14700)).toBe('4h 05m');
+		expect(queueLength(3120)).toBe('52:00');
+		expect(queueLength(0)).toBe('--:--');
 	});
 });

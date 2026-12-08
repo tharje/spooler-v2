@@ -209,6 +209,10 @@ class Live {
 			case 'ledger_update':
 				this.loadSpools();
 				break;
+			// A print was logged: a queued job may have finished, as app-core.js reloads it.
+			case 'history_entry':
+				if (this.enabled('job_queue')) this.loadQueue();
+				break;
 		}
 	}
 

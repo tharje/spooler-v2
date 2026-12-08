@@ -218,3 +218,35 @@ export function boardColumns(jobs: QueueJob[]) {
 		finished: jobs.filter((j) => j.status === 'cancelled' || (FINISHED.includes(j.status) && !!j.result))
 	};
 }
+
+// ── Colours and times ────────────────────────────────────────────────────────
+
+/** A project's colour: one of the theme's five chart colours (--chart-1 … 5),
+ *  picked from the name, so the same project always looks the same. */
+export function projectChart(name: string): number {
+	let h = 0;
+	for (const ch of name.toLowerCase()) h = (h * 31 + ch.codePointAt(0)!) % 360;
+	return (h % 5) + 1;
+}
+
+/** "Done ~14:30", "Done tomorrow 02:10" or "Done Dec 9, 08:10" for a time in ms,
+ *  at least a minute ahead, like formatFinishAt() in public/app-core.js. */
+export function finishAt(ms: number, now = Date.now()): string {
+	const at = new Date(Math.max(ms, now + 60_000));
+	const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+	const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+	const ahead = Math.round((day(at) - day(new Date(now))) / 86_400_000);
+	if (ahead <= 0) return `Done ~${time}`;
+	if (ahead === 1) return `Done tomorrow ${time}`;
+	return `Done ${at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+/** A printer's share of the queue: "4h 05m", or "52:00" under an hour, like formatTime(). */
+export function queueLength(secs: number): string {
+	if (!secs || secs < 0) return '--:--';
+	const s = Math.round(secs);
+	const h = Math.floor(s / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+	return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
