@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, singleSpool, slots, speed, stateOf } from './view';
+import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, reasonText, singleSpool, slots, speed, stateOf } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -164,5 +164,18 @@ describe('singleSpool', () => {
 
 	it('skips archived spools and spools elsewhere', () => {
 		expect(singleSpool(printer({ name: 'CC1' }), [spool({ location: 'CC1', archived: true }), spool({ location: 'Shelf' })])).toBeNull();
+	});
+});
+
+describe('reasonText', () => {
+	it('names a pause the file planned, without "not yet identified"', () => {
+		const r = reasonText({ kind: 'pause', initiated_by: 'gcode', category: 'unknown' });
+		expect(r).toEqual({ title: 'Paused', by: 'planned in the g-code', detail: '' });
+	});
+
+	it('still says "not yet identified" when the source is unknown', () => {
+		const r = reasonText({ kind: 'pause', initiated_by: 'unknown', category: 'unknown' });
+		expect(r.by).toBe('from printer screen, app, or unknown source');
+		expect(r.detail).toBe('Reason not yet identified');
 	});
 });

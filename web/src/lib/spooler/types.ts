@@ -162,7 +162,7 @@ export type FileInfo = {
 
 export type Reason = {
 	kind?: 'pause' | 'stop' | 'error';
-	initiated_by?: 'spooler' | 'printer' | 'unknown';
+	initiated_by?: 'spooler' | 'printer' | 'gcode' | 'unknown';
 	category?: string;
 	message?: string;
 	action?: string;
