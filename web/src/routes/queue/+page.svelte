@@ -17,13 +17,36 @@
 	import JobCard from '$lib/spooler/JobCard.svelte';
 	import ProjectChip from '$lib/spooler/ProjectChip.svelte';
 	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
+	import RequestCard from '$lib/spooler/RequestCard.svelte';
+	import { inboxRequests, inboxWhat, linkableJobs } from '$lib/spooler/requests';
 	import {
 		PRIORITIES, dueFromInput, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
 	} from '$lib/spooler/queue';
-	import type { QueueJob } from '$lib/spooler/types';
+	import type { PrintRequest, QueueJob } from '$lib/spooler/types';
+
+	// Print requests waiting for a decision or their g-code, for whoever handles
+	// them. New ones show up while the page is open, as in app-requests.js.
+	let requests = $state<PrintRequest[]>([]);
+	let manage = $state(false);
+	async function loadRequests() {
+		if (!live.enabled('print_requests') || !['print.request', 'requests.manage'].some((p) => live.perms.includes(p))) return;
+		const r = await fetch('/api/requests').catch(() => null);
+		if (!r?.ok) return;
+		const d = await r.json();
+		requests = d.requests ?? [];
+		manage = !!d.manage;
+	}
+	const reloadRequests = () => (loadRequests(), live.loadQueue());
 
 	onMount(() => {
 		live.loadQueue();
+		loadRequests();
+		const t = setInterval(loadRequests, 20_000);
+		return () => clearInterval(t);
+	});
+	// The permissions and features may arrive after the page opens.
+	$effect(() => {
+		if (live.perms.length && live.enabled('print_requests')) loadRequests();
 	});
 
 	// ── Filters, kept while the page is open ──
@@ -42,6 +65,9 @@
 	const plan = $derived(queueSchedule(live.queue, live.printers, live.now * 1000));
 	const times = $derived(Object.entries(plan.printers).filter(([, s]) => s.count));
 	const s = $derived(listSections(shown));
+	// A request has no file, project or printer yet, so a filter hides them.
+	const reqs = $derived(filtered ? [] : inboxRequests(requests, manage));
+	const linkable = $derived(linkableJobs(requests, live.queue));
 	const resetFilters = () => ((project = null), (material = ''), (printerId = ''));
 	const toggleProject = (name: string) => (project = project === name ? null : name);
 
@@ -216,7 +242,16 @@
 	</div>
 {/snippet}
 
-{#if s.inbox.length}{@render section('Inbox', 'sent from a slicer, sort before it\'s queued', s.inbox)}{/if}
+{#if s.inbox.length || reqs.length}
+	<div class="mt-5 mb-2 flex items-baseline gap-2 px-0.5">
+		<h2 class="text-sm font-semibold">Inbox</h2>
+		<span class="text-muted-foreground text-xs">{inboxWhat(s.inbox.length, reqs.length)}</span>
+	</div>
+	<div class="grid gap-2">
+		{#each reqs as r (r.id)}<RequestCard {r} jobs={linkable} onchange={reloadRequests} />{/each}
+		{#each s.inbox as j (j.id)}<JobCard job={j} {plan} onstart={start} onproject={toggleProject} />{/each}
+	</div>
+{/if}
 {#if s.printing.length}{@render section('Printing', '', s.printing)}{/if}
 {#if s.active.length}
 	{@render section('In queue', '', s.active, true)}

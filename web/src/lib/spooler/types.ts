@@ -133,6 +133,7 @@ export type QueueJob = {
 	filament_warning?: string | null;
 	thumbnail?: boolean | string | null;
 	history_id?: string | null;
+	run_of?: string | null;
 	gcode_filament_type?: string | null;
 	print_info?: {
 		print_time?: number | null;
@@ -142,6 +143,29 @@ export type QueueJob = {
 		layer_height?: number | null;
 		color_map?: QueueTool[];
 	};
+};
+
+// A print request (print_requests.py), as /api/requests sends it.
+export type PrintRequest = {
+	id: string;
+	title: string;
+	stage: 'new' | 'approved' | 'queued' | 'printing' | 'done' | 'declined' | string;
+	created_at: string;
+	owner?: string | null;
+	name?: string;
+	email?: string;
+	link?: string;
+	note?: string;
+	colour?: string;
+	material?: string;
+	quantity?: number;
+	needed_by?: number | null;
+	files?: { name: string; size?: number }[];
+	reply?: string;
+	problem?: string;
+	job_id?: string | null;
+	job?: { id: string; filename?: string; status: string; printer_id?: string | null } | null;
+	estimate?: { start: number | null; end: number | null } | null;
 };
 
 // A webhook or power button (buttons.py), as this user may see it.
