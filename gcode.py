@@ -13,6 +13,7 @@ so it degrades gracefully if a key is named differently than expected here.
 
 import base64
 import binascii
+import bisect
 import hashlib
 import json
 import re
@@ -25,13 +26,16 @@ HEAD_BYTES = 64 * 1024
 TAIL_BYTES = 512 * 1024
 THUMB_BYTES = 4 * 1024 * 1024      # slicers put their preview pictures at the top
 # Bumped when parse_gcode_meta learns new keys, so cached parses are redone.
-META_VERSION = 4
+META_VERSION = 5
 
 # A pause the slicer intends the user to act on: Orca/Elegoo's M600 (after a
 # ";PAUSE_PRINT" comment), a bare M600, Marlin's M0/M1, Klipper's M400 U1.
 # The comment-only form (e.g. "; machine_pause_gcode = M600") is not a pause.
 _LAYER_RE = re.compile(r";LAYER:(\d+)")
 _PAUSE_CMD_RE = re.compile(r"^(?:M600(?:\s|$)|M0(?:\s|$)|M1(?:\s|$)|M400\s+U1(?:\s|$))")
+# The slicer's own time position: ElegooSlicer writes "M73 P<percent> R<min>"
+# about once a minute; Orca and Prusa write only the first and last line.
+_M73_RE = re.compile(r"^M73\s+P(\d+)(?:\s+R\d+)?\s*$")
 
 # "; key = value" or "; key: value", key may contain letters/digits/underscore.
 _LINE_RE = re.compile(rb"^\s*;\s*([A-Za-z0-9_ ()\[\]]+?)\s*[=:]\s*(.+?)\s*$")
@@ -158,14 +162,17 @@ def file_sha256(path: Path) -> str:
 
 
 def scan_pauses(path: Path) -> list:
-    """The slicer's pauses in a file, as [{"line", "layer", "z"}], sorted.
+    """The slicer's pauses in a file, as [{"line", "layer", "z", "pct"}], sorted.
 
     Orca/Elegoo writes ``;PAUSE_PRINT`` before the ``M600`` it runs, so the two
     count as one pause. ``M0``/``M1`` and Klipper's ``M400 U1`` are pauses too.
     The layer comes from the ``;LAYER:`` comment above the pause (0-based, the
-    same numbering the printer reports). A full pass: the file is only local
-    when Spooler receives it."""
+    same numbering the printer reports). ``pct`` is the slicer's own time
+    position (from its ``M73 P`` lines), which is what the card's time-based
+    progress bar needs; it is absent when the file has no usable time map.
+    A full pass: the file is only local when Spooler receives it."""
     pauses = []
+    points = []                  # (line, M73 P): the slicer's time map
     layer = None
     z = None
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -178,9 +185,28 @@ def scan_pauses(path: Path) -> list:
                 z = s[3:].strip()
             elif s.startswith(";") or not s:
                 continue
+            elif (m73 := _M73_RE.match(s)):
+                points.append((number, int(m73.group(1))))
             elif _PAUSE_CMD_RE.match(s):
                 pauses.append({"line": number, "layer": layer, "z": z})
+    if len(points) >= 3:
+        _add_time_positions(pauses, points)
     return pauses
+
+
+def _add_time_positions(pauses: list, points: list) -> None:
+    """Fill in each pause's ``pct`` from the surrounding M73 P points.
+
+    ElegooSlicer emits them about once a minute, so a pause falls between two
+    points and is interpolated. A two-point map (Orca/Prusa write only the
+    first and last line) says nothing about the middle and is ignored."""
+    lines = [n for n, _ in points]
+    for p in pauses:
+        i = bisect.bisect_left(lines, p["line"])
+        if i == 0 or i == len(points):
+            continue
+        (l0, v0), (l1, v1) = points[i - 1], points[i]
+        p["pct"] = round(v0 + (v1 - v0) * (p["line"] - l0) / (l1 - l0), 1)
 
 
 def meta_for_file(path: Path, filename: str) -> dict:
