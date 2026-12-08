@@ -47,3 +47,26 @@ export async function printAgain(id: string) {
 	}
 	await live.loadQueue();
 }
+
+/** Start a waiting job on a printer, as dropping its card on the printer's lane
+ *  does: tie it to that printer and put it first, so the printer takes it if it
+ *  is free. Returns the job when it is ready there (the caller opens the start
+ *  dialog; nothing starts until Print in it), else says the printer is busy. */
+export async function startOn(job: QueueJob, printerId: string): Promise<QueueJob | null> {
+	const path = jobPath(job.id);
+	try {
+		if (job.inbox) await queueCall('PATCH', path, { inbox: false }); // sorted by being started
+		let ready = job;
+		if (!(job.status === 'assigned' && job.assigned_printer_id === printerId)) {
+			await queueCall('PATCH', path, { printer_id: printerId });
+			ready = (await queueCall<{ job?: QueueJob }>('PATCH', path, { move_to: 0 })).job ?? job;
+		}
+		await live.loadQueue();
+		if (ready.status === 'assigned' && ready.assigned_printer_id === printerId) return ready;
+		toast(`${live.printers[printerId]?.name ?? printerId} is busy: ${job.filename} prints there next`);
+	} catch (e) {
+		toast.error((e as Error).message);
+		live.loadQueue();
+	}
+	return null;
+}

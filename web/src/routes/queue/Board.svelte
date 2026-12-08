@@ -11,7 +11,7 @@
 	import JobCard from '$lib/spooler/JobCard.svelte';
 	import RequestCard from '$lib/spooler/RequestCard.svelte';
 	import { boardDrag, type Drop } from '$lib/spooler/drag';
-	import { patchJob, queueCall } from '$lib/spooler/queue-api';
+	import { patchJob, startOn } from '$lib/spooler/queue-api';
 	import { FINISHED, boardColumns, canWriteNote, printerName, type Schedule } from '$lib/spooler/queue';
 	import type { PrintRequest, QueueJob } from '$lib/spooler/types';
 
@@ -60,21 +60,8 @@
 		}
 		if (zone === 'printer' && printer && waiting) {
 			if (off(printer)) return toast.error(`${printerName(printer, live.printers)} is offline`);
-			try {
-				if (job.inbox) await queueCall('PATCH', `/api/queue/${encodeURIComponent(id)}`, { inbox: false }); // sorted by being dropped there
-				let ready = job;
-				if (!(job.status === 'assigned' && job.assigned_printer_id === printer)) {
-					// Tie it to that printer and put it first, so the printer takes it if it is free.
-					await queueCall('PATCH', `/api/queue/${encodeURIComponent(id)}`, { printer_id: printer });
-					ready = (await queueCall<{ job?: QueueJob }>('PATCH', `/api/queue/${encodeURIComponent(id)}`, { move_to: 0 })).job ?? job;
-				}
-				await live.loadQueue();
-				if (ready.status === 'assigned' && ready.assigned_printer_id === printer) onstart(ready); // nothing starts until Print in it
-				else toast(`${printerName(printer, live.printers)} is busy: ${job.filename} prints there next`);
-			} catch (e) {
-				toast.error((e as Error).message);
-				live.loadQueue();
-			}
+			const ready = await startOn(job, printer);
+			if (ready) onstart(ready);
 			return;
 		}
 		if (zone === 'finished' && FINISHED.includes(job.status) && !job.result && job.status !== 'cancelled') return patchJob(id, { result: 'ok' });

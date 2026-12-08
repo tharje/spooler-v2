@@ -114,14 +114,14 @@
 		<!-- The picture taken when the print ended, else the slicer's preview, else an empty square. -->
 		{#if endShot && shotOk}
 			<button type="button" class="bg-muted block aspect-square overflow-hidden rounded-lg" title="Picture taken when the print ended" aria-label="Picture taken when the print ended"
-				onclick={() => viewer.open([{ src: endShot, alt: `${j.filename}: when the print ended` }])}>
+				onclick={() => viewer.open([{ src: endShot, alt: `${j.filename}: when the print ended` }], 0, j)}>
 				<img src={endShot} alt="" loading="lazy" class="size-full object-cover" onerror={() => (shotOk = false)} />
 			</button>
 		{:else}
 			<div class="bg-muted relative aspect-square overflow-hidden rounded-lg">
 				{#if j.thumbnail && thumbOk}
 					{@const src = `/api/queue/${encodeURIComponent(j.id)}/thumbnail`}
-					<button type="button" class="size-full" title="The slicer's preview" aria-label="Show the slicer's preview" onclick={() => viewer.open([{ src, alt: j.filename ?? 'Preview' }])}>
+					<button type="button" class="size-full" title="The slicer's preview" aria-label="Show the slicer's preview" onclick={() => viewer.open([{ src, alt: j.filename ?? 'Preview' }], 0, j)}>
 						<img {src} alt="" loading="lazy" class="size-full object-contain" onerror={() => (thumbOk = false)} />
 					</button>
 				{/if}
