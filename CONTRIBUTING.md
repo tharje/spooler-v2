@@ -20,7 +20,32 @@ venv/bin/ruff check .
 venv/bin/pytest
 ```
 
-To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript with no build step.
+To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript in `public/`, with no build step, and a SvelteKit + shadcn-svelte app in `web/` that Docker builds for you (so running Spooler still needs no Node).
+
+## Optional tooling
+
+The commands above are all that is needed. These extras make the loop faster; none is required for
+a pull request. Install them into the same venv with
+
+```bash
+venv/bin/pip install pytest-xdist pytest-timeout pytest-testmon pytest-cov pytest-socket
+```
+
+- `venv/bin/pytest -n auto` runs the suite in parallel. On a laptop this took the suite from about
+  four minutes to under one.
+- `--timeout=60` turns a hang into a failure instead of a stuck terminal.
+- `--testmon` runs only the tests affected by the last change, after one full run.
+- `--cov=. --cov-report=term-missing` shows what a change left untested.
+- `--disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost`
+  proves the suite stays off the internet; the loopback allowances are needed for the fake HTTP and
+  WebSocket servers.
+
+Outside Python: `entr` restarts `server.py` on a change (it has no hot reload), `py-spy` profiles a
+running Spooler without code changes, and `gitleaks` scans a commit before it goes to a public
+repository.
+
+If a tool should be enforced in CI rather than offered as an option, propose it in an issue first:
+the project keeps its dependency list short on purpose.
 
 ## Pull requests
 
