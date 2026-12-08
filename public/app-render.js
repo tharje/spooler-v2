@@ -41,6 +41,8 @@ function renderPrinter(printer) {
   const filamentG  = printer.filament_g  ?? 0;
   // One decimal for both, so a whole gram reads "10.0" next to "49.9".
   const usedG      = Number(filamentG).toFixed(1);
+  // An estimate, for a printer that reports no extrusion counter (the CC1 on 1.4.x): marked with a ~.
+  const about      = printer.filament_estimated ? "~" : "";
   // The slicer's total for the file on the bed; 0 when Spooler never saw it.
   const plannedG   = Number(printer.filament_planned_g) || 0;
   // Pauses the slicer put in the file (a layer to drop an insert in). The
@@ -146,8 +148,8 @@ function renderPrinter(printer) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>
         </svg>
-        <span>${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ${plannedG > 0
-          ? `${usedG} / ${plannedG.toFixed(1)} g`
+        <span${printer.filament_estimated ? ' title="An estimate: this printer reports no extrusion counter, so it is the file\'s filament scaled to the layers printed"' : ""}>${about}${(filamentMm / 1000).toFixed(2)} m &nbsp;·&nbsp; ${plannedG > 0
+          ? `${about}${usedG} / ${plannedG.toFixed(1)} g`
           : `~${usedG} g`}</span>
       </div>` : ""}
     </div>

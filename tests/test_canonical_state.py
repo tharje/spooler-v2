@@ -302,3 +302,38 @@ def test_canonical_pauses_are_empty_without_metadata(monkeypatch):
     monkeypatch.setattr(gcode, "cached_meta", lambda name: {})
     d = _p({"PrintInfo": {"Filename": "slicer-direct.gcode"}}).to_dict()
     assert d["gcode_pauses"] == [] and d["gcode_layers"] is None
+
+
+# ── A printer with no extrusion counter (the CC1 on V1.4.x: no TotalExtrusion) ──
+
+def _cc1_printing(layer, total=100, **extra):
+    return {"PrintInfo": {"Status": 13, "CurrentLayer": layer, "TotalLayer": total,
+                          "Filename": "box.gcode", "PrintTime": 600, "RemainTime": 600, **extra}}
+
+
+def test_without_a_counter_the_filament_so_far_is_estimated_from_the_file(monkeypatch):
+    import gcode
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"filament_used_g": 100.0})
+    d = _p(_cc1_printing(25)).to_dict()
+    assert d["filament_estimated"] is True
+    assert d["filament_planned_g"] == 100.0
+    assert abs(d["filament_g"] - 25.0) < 0.2          # a quarter of the layers, a quarter of the grams
+    assert d["filament_mm"] > 0
+
+
+def test_a_printer_with_a_counter_reports_it_and_no_estimate(monkeypatch):
+    import gcode
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"filament_used_g": 100.0})
+    d = _p(_cc1_printing(25, TotalExtrusion=1000)).to_dict()
+    assert d["filament_estimated"] is False
+    assert d["filament_mm"] == 1000
+
+
+def test_no_estimate_when_idle_or_the_file_is_unknown(monkeypatch):
+    import gcode
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {})
+    d = _p(_cc1_printing(25)).to_dict()
+    assert d["filament_estimated"] is False and d["filament_g"] == 0
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"filament_used_g": 100.0})
+    d = _p({"PrintInfo": {"Status": 0, "CurrentLayer": 0, "TotalLayer": 0}}).to_dict()
+    assert d["filament_estimated"] is False and d["filament_g"] == 0
