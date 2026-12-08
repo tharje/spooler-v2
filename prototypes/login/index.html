@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spooler · Sign-in prototype</title>
+<!--
+  Throwaway prototype for discussion (docs/design.md, "Prototypes first").
+  No server: the buttons only show the states. The real page is built in web/
+  with shadcn-svelte (Card, Input, Label, Button).
+-->
+<style>
+:root {
+  --background: oklch(0.985 0 0); --foreground: oklch(0.21 0.006 286); --card: oklch(1 0 0);
+  --primary: oklch(0.64 0.2 41); --primary-foreground: oklch(0.99 0 0); --muted: oklch(0.955 0.002 286);
+  --muted-foreground: oklch(0.5 0.015 286); --border: oklch(0.21 0.006 286 / 12%); --input: oklch(0.21 0.006 286 / 16%);
+  --danger: oklch(0.55 0.2 27); --ring: oklch(0.64 0.2 41);
+  color-scheme: light;
+}
+.dark {
+  --background: oklch(0.145 0 0); --foreground: oklch(0.97 0 0); --card: oklch(0.19 0.004 286);
+  --primary: oklch(0.68 0.2 41); --muted: oklch(0.26 0.006 286); --muted-foreground: oklch(0.68 0.012 286);
+  --border: oklch(1 0 0 / 10%); --input: oklch(1 0 0 / 14%); --danger: oklch(0.8 0.11 22); --ring: oklch(0.68 0.2 41);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--foreground); font: 14px/1.45 Inter, ui-sans-serif, system-ui, sans-serif; }
+button, input { font: inherit; color: inherit; }
+.proto-bar { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 12px; background: var(--muted); border-bottom: 1px solid var(--border); font-size: 12px; }
+.proto-bar b { margin-right: auto; }
+.tabs { display: inline-flex; background: var(--background); border-radius: 9px; padding: 3px; }
+.tabs button { border: 0; background: transparent; padding: 3px 10px; border-radius: 7px; cursor: pointer; color: var(--muted-foreground); font-size: 12px; }
+.tabs button.on { background: var(--card); color: var(--foreground); box-shadow: 0 0 0 1px var(--border); }
+.stage { min-height: calc(100dvh - 37px); display: grid; place-items: center; padding: 24px; }
+.phone .stage { width: 360px; margin: 16px auto; min-height: 700px; border: 1px solid var(--border); border-radius: 20px; }
+.card { width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 28px; display: grid; gap: 18px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 18px; }
+.brand svg { width: 34px; height: 34px; }
+h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.sub { margin: 4px 0 0; color: var(--muted-foreground); font-size: 13px; }
+form { display: grid; gap: 14px; }
+.field { display: grid; gap: 6px; }
+.field label { font-size: 13px; font-weight: 500; }
+.input-wrap { position: relative; }
+input { width: 100%; background: transparent; border: 1px solid var(--input); border-radius: 8px; padding: 8px 11px; outline: none; }
+input:focus { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 25%, transparent); }
+.eye { position: absolute; right: 4px; top: 50%; translate: 0 -50%; border: 0; background: transparent; color: var(--muted-foreground); padding: 5px 7px; border-radius: 6px; cursor: pointer; }
+.eye:hover { color: var(--foreground); }
+.hint { font-size: 12px; color: var(--muted-foreground); }
+.btn { border: 0; border-radius: 8px; padding: 9px; font-weight: 600; background: var(--primary); color: var(--primary-foreground); cursor: pointer; }
+.btn[disabled] { opacity: .6; cursor: default; }
+.error { border: 1px solid color-mix(in oklch, var(--danger) 40%, transparent); background: color-mix(in oklch, var(--danger) 12%, transparent); color: var(--danger); border-radius: 8px; padding: 9px 11px; font-size: 13px; }
+.foot { text-align: center; font-size: 12px; color: var(--muted-foreground); }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="proto-bar">
+  <b>Sign in · prototype</b>
+  <span>Theme</span><div class="tabs" id="t-theme"><button data-v="dark" class="on">Dark</button><button data-v="light">Light</button></div>
+  <span>Width</span><div class="tabs" id="t-frame"><button data-v="desk" class="on">Desktop</button><button data-v="phone">Phone 360</button></div>
+  <span>Mode</span><div class="tabs" id="t-mode"><button data-v="signin" class="on">Sign in</button><button data-v="setup">First start</button></div>
+  <span>State</span><div class="tabs" id="t-state"><button data-v="idle" class="on">Ready</button><button data-v="busy">Signing in</button><button data-v="wrong">Wrong password</button><button data-v="limit">Too many tries</button><button data-v="net">No connection</button><button data-v="mismatch">Passwords differ</button></div>
+</div>
+
+<div class="stage">
+  <div class="card">
+    <div class="brand"><svg viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#16181f"/><g transform="translate(256,256)" fill="none" stroke="#ff6b2b" stroke-width="14" stroke-linecap="round"><circle r="180"/><circle r="72"/><line x1="0" y1="-180" x2="0" y2="-72"/><line x1="0" y1="72" x2="0" y2="180"/><line x1="-180" y1="0" x2="-72" y2="0"/><line x1="72" y1="0" x2="180" y2="0"/></g></svg>Spooler</div>
+    <div>
+      <h1 id="heading">Sign in</h1>
+      <p class="sub" id="sub">to see your printers and the queue.</p>
+    </div>
+    <form onsubmit="return false">
+      <div class="field"><label for="u">Username</label><input id="u" autocomplete="username" autofocus></div>
+      <div class="field"><label for="p">Password</label>
+        <div class="input-wrap"><input id="p" type="password" autocomplete="current-password"><button type="button" class="eye" id="eye" aria-label="Show password" title="Show password">👁</button></div>
+      </div>
+      <div class="field hidden" id="confirm-row"><label for="c">Confirm password</label><input id="c" type="password" autocomplete="new-password"><span class="hint">At least 8 characters.</span></div>
+      <button class="btn" id="go">Sign in</button>
+      <div class="error hidden" id="err"></div>
+    </form>
+    <div class="foot">Spooler v2</div>
+  </div>
+</div>
+
+<script>
+let mode = "signin", state = "idle";
+const $ = (id) => document.getElementById(id);
+const MSG = { wrong: "Wrong username or password.", limit: "Too many tries. Wait a few minutes and try again.", net: "Can't reach Spooler. Is it running?", mismatch: "The passwords don't match." };
+function render() {
+  const setup = mode === "setup";
+  $("heading").textContent = setup ? "Welcome to Spooler" : "Sign in";
+  $("sub").textContent = setup ? "Create the first account. It becomes the admin." : "to see your printers and the queue.";
+  $("confirm-row").classList.toggle("hidden", !setup);
+  $("p").autocomplete = setup ? "new-password" : "current-password";
+  const busy = state === "busy";
+  $("go").disabled = busy;
+  $("go").textContent = busy ? (setup ? "Creating account…" : "Signing in…") : (setup ? "Create account" : "Sign in");
+  const msg = MSG[state];
+  $("err").classList.toggle("hidden", !msg || (state === "mismatch" && !setup));
+  $("err").textContent = msg || "";
+}
+const tabs = (id, fn) => $(id).addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  [...b.parentNode.children].forEach((x) => x.classList.toggle("on", x === b)); fn(b.dataset.v); render();
+});
+tabs("t-theme", (v) => document.documentElement.classList.toggle("dark", v === "dark"));
+tabs("t-frame", (v) => document.body.classList.toggle("phone", v === "phone"));
+tabs("t-mode", (v) => (mode = v));
+tabs("t-state", (v) => (state = v));
+$("eye").addEventListener("click", () => {
+  const show = $("p").type === "password";
+  $("p").type = show ? "text" : "password";
+  $("eye").setAttribute("aria-label", show ? "Hide password" : "Show password");
+});
+render();
+</script>
+</body>
+</html>
