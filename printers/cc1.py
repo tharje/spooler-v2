@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any
 
 import state
@@ -56,6 +57,14 @@ _ACK_MESSAGES = {
 START_RETRIES     = 5
 START_RETRY_DELAY = 2.0
 START_ACK_TIMEOUT = 5.0
+# Liveness. A power cut sends no FIN and WebSocket pings are off (the firmware
+# ignores them), so the socket alone kept a powered-off CC1 "connected" for
+# about 16 minutes, until the kernel gave up retransmitting. The printer answers
+# the status request, so silence is the honest test: two missed answers and a
+# bit of margin means it is gone.
+POLL_INTERVAL_S  = 5
+STATUS_EVERY_S   = 20
+STATUS_SILENCE_S = 45
 _CMD_NAMES = {128: "Start print", 129: "Pause", 130: "Stop", 131: "Resume"}
 
 _TIME_RE = re.compile(r'_(?:(\d+)h)?(\d+)m(?:(\d+)s)?\.[^.]+$')
@@ -116,6 +125,7 @@ class CC1Connection(PrinterConnection):
             # Disable WS-level pings — CC1 firmware doesn't respond to them,
             # which causes spurious disconnects. App-level keepalive handles this.
             self.ws = await ws_connect(url, ping_interval=None)
+            self._mark_seen()       # the handshake is the printer talking
             self.connected = True
             self._warned_slots = False
             log.info(f"[Printer {self.name}] Connected!")
@@ -193,13 +203,36 @@ class CC1Connection(PrinterConnection):
         }
 
     async def _keepalive_poller(self) -> None:
+        """Ask for status every STATUS_EVERY_S, and drop a silent connection.
+
+        `connect()` has just asked, so the first request waits a full interval.
+        """
+        last_ask = time.monotonic()
         while True:
-            await asyncio.sleep(20)
+            await asyncio.sleep(POLL_INTERVAL_S)
             if not self.connected:
                 break
-            await self.send_cmd(CMD_STATUS, {})
-            if self.status.get("AmsConnectStatus"):
-                await self.send_cmd(CMD_CANVAS, {})
+            if self.last_seen is not None and time.time() - self.last_seen > STATUS_SILENCE_S:
+                await self._drop_silent_connection()
+                break
+            if time.monotonic() - last_ask >= STATUS_EVERY_S:
+                last_ask = time.monotonic()
+                await self.send_cmd(CMD_STATUS, {})
+                if self.status.get("AmsConnectStatus"):
+                    await self.send_cmd(CMD_CANVAS, {})
+
+    async def _drop_silent_connection(self) -> None:
+        """Show the printer offline now, then close the dead socket so the
+        reconnect loop in `start()` takes over and finds it when it is back."""
+        log.info(f"[Printer {self.name}] No answer for {STATUS_SILENCE_S} s — marking disconnected")
+        self.connected = False
+        await self._broadcast_state()
+        ws = self.ws
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception as e:
+                log.debug("[Printer %s] closing the silent socket: %s", self.name, e)
 
     supports_upload = True
     supports_light = True
