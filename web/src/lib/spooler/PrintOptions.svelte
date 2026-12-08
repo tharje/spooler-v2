@@ -1,7 +1,8 @@
 <script lang="ts">
 	// "Send print task": what the file says, the build plate, time-lapse and
 	// leveling (CC1/CC2), and on a CC2 with a Canvas which slot feeds each tool.
-	// Like openPrintOpts() in public/app-files.js.
+	// Like openPrintOpts() in public/app-files.js: for a file on the printer
+	// (live.printFile), or for a queue job ready on its printer (live.printJob).
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Switch } from '$lib/components/ui/switch/index.js';
@@ -9,10 +10,22 @@
 	import { toast } from 'svelte-sonner';
 	import { Clock, Package, Layers, TriangleAlert } from '@lucide/svelte';
 	import { live } from './live.svelte';
+	import { ask } from './confirm.svelte';
+	import { queueCall } from './queue-api';
 	import type { PrinterFile } from './types';
 
-	const f = $derived(live.printFile);
-	const p = $derived(live.filesFor ? live.printers[live.filesFor] : undefined);
+	const job = $derived(live.printJob);
+	// A queue job reads like a file: its name, and what the slicer wrote (job_queue.print_info).
+	const f = $derived<PrinterFile | null>(
+		job
+			? { path: job.filename ?? '', name: job.filename, print_time: job.print_info?.print_time ?? undefined, layers: job.print_info?.layers ?? undefined,
+				filament_g: job.print_info?.filament_g ?? undefined,
+				color_map: (job.print_info?.color_map ?? []).map((t, i) => ({ t: t.t ?? i, color: t.color, name: t.name })) }
+			: live.printFile
+	);
+	const printerId = $derived(job ? job.assigned_printer_id : live.filesFor);
+	const p = $derived(printerId ? live.printers[printerId] : undefined);
+	let sending = $state(false);
 	const type = $derived(p?.printer_type);
 	const httpPrinter = $derived(type === 'prusa' || type === 'moonraker');
 	const name = $derived(f ? f.name || f.path.split('/').pop() || f.path : '');
@@ -29,20 +42,23 @@
 		mm: f?.filament_mm,
 		layers: info?.layers ?? f?.layers
 	});
+	// A queue job has the slicer's own preview (the largest picture in the file),
+	// which shows the filament colours where they go on the print.
 	const thumb = $derived(
-		!p || !f || httpPrinter ? null
+		job ? (job.thumbnail ? `/api/queue/${encodeURIComponent(job.id)}/thumbnail` : null)
+		: !p || !f || httpPrinter ? null
 			: type === 'cc2' ? (info?.thumbnail_b64 ? `data:image/png;base64,${info.thumbnail_b64}` : null)
 			: `/api/thumbnail/${encodeURIComponent(p.id)}/${encodeURIComponent(name.endsWith('.png') ? name : name + '.png')}`
 	);
 
 	$effect(() => {
-		const file = live.printFile;
+		const file = f;
 		if (!file) return;
 		smooth = timelapse = leveling = false;
 		thumbOk = true;
 		live.fileInfo = null;
 		// A CC2 sends the thumbnail (and colours, if the list had none) as file_info.
-		if (live.filesFor && live.printers[live.filesFor]?.printer_type === 'cc2')
+		if (!live.printJob && live.filesFor && live.printers[live.filesFor]?.printer_type === 'cc2')
 			live.send({ action: 'get_file_info', printer_id: live.filesFor, filename: file.name || file.path.split('/').pop() || file.path });
 	});
 
@@ -123,11 +139,32 @@
 
 	function close() {
 		live.printFile = null;
+		live.printJob = null;
+	}
+	// A queue job: the queue's filament check, fresh. A mismatch asks first, it
+	// doesn't block (Spoolman may be the one that is wrong).
+	async function startJob(opts: Record<string, unknown>) {
+		if (!job || !p) return;
+		sending = true;
+		try {
+			await live.loadQueue();
+			const warn = live.queue.find((x) => x.id === job.id)?.filament_warning;
+			if (warn && !(await ask({ title: 'Start anyway?', description: warn, action: 'Start anyway' }))) return;
+			await queueCall('POST', `/api/queue/${encodeURIComponent(p.id)}/confirm`, { print_opts: opts, job_id: job.id });
+			toast(`Starting: ${name}`);
+			close();
+			live.loadQueue();
+		} catch (e) {
+			toast.error((e as Error).message);
+		} finally {
+			sending = false;
+		}
 	}
 	function start() {
 		if (!f || !p) return;
 		const opts: Record<string, unknown> = { timelapse, leveling, smooth_plate: smooth };
 		if (trays.length && slotMap) opts.slot_map = slotMap;
+		if (job) return startJob(opts);
 		live.send({ action: 'start_print', printer_id: p.id, filename: f.path, print_opts: opts });
 		toast(`Starting: ${name}`);
 		live.printFile = null;
@@ -143,7 +180,13 @@
 		</Dialog.Header>
 
 		{#if thumb && thumbOk}
-			<img src={thumb} alt="Preview of {name}" class="mx-auto max-h-40 rounded-lg bg-black/30 object-contain" onerror={() => (thumbOk = false)} />
+			<img src={thumb} alt="Preview of {name}" class="bg-muted mx-auto rounded-lg object-contain {job ? 'max-h-64 w-full' : 'max-h-40'}" onerror={() => (thumbOk = false)} />
+		{/if}
+		{#if job && !trays.length && !noColours && tools.length > 1}
+			<!-- Several filaments and no Canvas to map: which colour is which tool, next to the picture. -->
+			<div class="text-muted-foreground flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs">
+				{#each tools as tool (tool.t)}<span class="flex items-center gap-1.5"><span class="swatch size-3" style:--swatch={tool.color || null}></span>T{tool.t + 1} {tool.name}</span>{/each}
+			</div>
 		{/if}
 
 		{#if stats.time || stats.grams != null || stats.mm != null || stats.layers != null}
@@ -161,16 +204,16 @@
 					<div class="space-y-1.5">
 						<div class="flex items-center gap-2 text-sm">
 							<span class="font-medium">{noColours ? 'Filament' : `T${tool.t + 1}`}</span>
-							<span class="size-3 rounded-full ring-1 ring-white/10" style="background:{tool.color || '#888'}"></span>
+							<span class="swatch size-3" style:--swatch={tool.color || null}></span>
 							<span class="text-muted-foreground">{tool.name}</span>
 						</div>
 						<div class="flex flex-wrap gap-1.5">
 							{#each trays as tr (tr.tray_id)}
 								{@const v = `${tr.canvas_id}:${tr.tray_id}`}
 								{@const wrong = !!(tool.name && tr.type && tool.name !== tr.type)}
-								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-amber-400/60' : ''}
+								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-warning/60' : ''}
 									title="Slot {tr.tray_id + 1} · {tr.type || '?'}{tr.label ? ' · ' + tr.label : ''}" onclick={() => (choice[i] = v)}>
-									<span class="grid size-4 place-items-center rounded-full text-[10px] text-black" style="background:{tr.color || '#888'}">{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
+									<span class="swatch grid size-4 place-items-center text-3xs text-black" style:--swatch={tr.color || null}>{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
 								</Button>
 							{/each}
 							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} title="Auto (printer decides)" onclick={() => (choice[i] = 'auto')}>Auto</Button>
@@ -178,7 +221,7 @@
 					</div>
 				{/each}
 				{#if warnings.length}
-					<p class="flex gap-2 text-xs text-amber-300"><TriangleAlert class="size-4 shrink-0" />{warnings.join(' ')}</p>
+					<p class="flex gap-2 text-xs text-warning"><TriangleAlert class="size-4 shrink-0" />{warnings.join(' ')}</p>
 				{/if}
 			</div>
 		{/if}
@@ -200,7 +243,7 @@
 
 		<Dialog.Footer>
 			<Button variant="secondary" onclick={close}>Cancel</Button>
-			<Button onclick={start}>Print</Button>
+			<Button onclick={start} disabled={sending}>Print</Button>
 		</Dialog.Footer>
 	</Dialog.Content>
 </Dialog.Root>

@@ -26,6 +26,7 @@ def build(tmp_path, monkeypatch):
     (tmp_path / "index.html").write_text("<!doctype html><title>new</title>")
     (tmp_path / "_app" / "immutable" / "start.abc123.js").write_text("console.log(1)")
     (tmp_path / "icon.svg").write_text("<svg/>")
+    (tmp_path / "me.html").write_text("<!doctype html><title>me</title>")
     (tmp_path.parent / "secret.txt").write_text("not for the browser")
     monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
@@ -56,6 +57,12 @@ def test_other_files_are_served_with_their_type(build):
     assert body == b"<svg/>"
 
 
+def test_a_prerendered_page_is_served_by_its_name(build):
+    for path in ("/new/me", "/new/me/", "/new/me?tab=1"):
+        head, body = _get(path)
+        assert b"<title>me</title>" in body and "no-cache" in head
+
+
 def test_an_app_route_falls_back_to_index(build):
     _, body = _get("/new/queue?view=board")
     assert b"<title>new</title>" in body
@@ -79,5 +86,48 @@ def test_without_a_build_it_says_how_to_make_one(tmp_path, monkeypatch):
 def test_new_is_behind_the_login(build, monkeypatch):
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: False)
     head, body = _get("/new/")
-    assert head.split()[1] == "302" and "Location: /login" in head
+    assert head.split()[1] == "302" and "Location: /new/login?next=/new/" in head
     assert b"<title>new</title>" not in body
+
+
+# ── Signed out: only the sign-in page and its static files are open ─────────
+
+@pytest.fixture
+def signed_out(build, monkeypatch):
+    (build / "login.html").write_text("<!doctype html><title>login</title>")
+    monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: False)
+    return build
+
+
+def test_the_sign_in_page_opens_without_a_session(signed_out):
+    for path in ("/new/login", "/new/login/", "/new/login?next=/new/queue"):
+        head, body = _get(path)
+        assert head.split()[1] == "200", path
+        assert b"<title>login</title>" in body
+
+
+def test_the_static_files_it_needs_open_too(signed_out):
+    head, body = _get("/new/_app/immutable/start.abc123.js")
+    assert head.split()[1] == "200" and body == b"console.log(1)"
+    head, _ = _get("/new/icon.svg")
+    assert head.split()[1] == "200"
+
+
+def test_every_other_new_page_sends_you_to_sign_in_and_back(signed_out):
+    for path, back in (("/new/", "/new/"), ("/new/queue", "/new/queue"), ("/new/me", "/new/me"),
+                       ("/new/settings/users?x=1", "/new/settings/users%3Fx%3D1")):
+        head, body = _get(path)
+        assert head.split()[1] == "302", path
+        assert f"Location: /new/login?next={back}" in head, head
+        assert b"<title>" not in body
+
+
+def test_paths_that_only_look_like_the_open_ones_stay_closed(signed_out):
+    for path in ("/new/loginx", "/new/login/../me", "/new/_app/../me.html", "/new/_app/env.js/../../me.html"):
+        head, body = _get(path)
+        assert b"<title>me</title>" not in body and b"<title>new</title>" not in body, path
+
+
+def test_the_api_still_answers_401_signed_out(signed_out):
+    head, _ = _get("/api/queue")
+    assert head.split()[1] == "401"

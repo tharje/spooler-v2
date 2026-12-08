@@ -3,7 +3,7 @@
 
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
-import type { Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
+import type { PowerMessage, Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
 
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
 
@@ -35,9 +35,15 @@ class Live {
 	files = $state<{ list: PrinterFile[]; error: string | null; loading: boolean }>({ list: [], error: null, loading: false });
 	// The print dialog: a file on the printer the browser is open for.
 	printFile = $state<PrinterFile | null>(null);
+	// The same dialog for a queue job that is ready on its printer ("Plate clear – start").
+	printJob = $state<QueueJob | null>(null);
 	fileInfo = $state<FileInfo | null>(null);
 	features = $state<Record<string, Feature>>({});
 	buttons = $state<SpoolerButton[]>([]);
+	// The button settings page listens for its Detect / Load switches / Test answers,
+	// and for the server confirming a save.
+	powerListeners = new Set<(msg: PowerMessage) => void>();
+	savedListener: ((b: SpoolerButton) => void) | null = null;
 	// printer id -> slot (as a string) -> spool id, as tray_map.json keeps it.
 	trayMap = $state<Record<string, Record<string, number>>>({});
 	// The spool picker: a printer, and a Canvas slot or null for the printer's one spool.
@@ -154,8 +160,14 @@ class Live {
 				delete this.autoOffStates[b.id];
 				if (b.state) this.buttonStates[b.id] = b.state;
 				if (b.auto_off_state) this.autoOffStates[b.id] = b.auto_off_state;
+				this.savedListener?.(b);
 				break;
 			}
+			case 'power_vendor':
+			case 'power_targets':
+			case 'power_test':
+				for (const fn of this.powerListeners) fn(msg as unknown as PowerMessage);
+				break;
 			case 'button_result':
 				if (msg.state) this.buttonStates[msg.button_id as string] = msg.state as string;
 				if (msg.ok) toast(`${msg.label}: sent (HTTP ${msg.status})`);
@@ -198,6 +210,10 @@ class Live {
 				break;
 			case 'ledger_update':
 				this.loadSpools();
+				break;
+			// A print was logged: a queued job may have finished, as app-core.js reloads it.
+			case 'history_entry':
+				if (this.enabled('job_queue')) this.loadQueue();
 				break;
 		}
 	}

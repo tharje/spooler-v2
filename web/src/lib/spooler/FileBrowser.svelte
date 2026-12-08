@@ -129,7 +129,7 @@
 				{#if status}
 					<div class="mt-3 space-y-1">
 						{#if uploading || progress}<Progress value={progress} class="h-1.5" />{/if}
-						<p class="text-xs {status.error ? 'text-red-300' : 'text-muted-foreground'}">{status.text}</p>
+						<p class="text-xs {status.error ? 'text-danger' : 'text-muted-foreground'}">{status.text}</p>
 					</div>
 				{/if}
 			</div>
@@ -139,7 +139,7 @@
 			{#if live.files.loading}
 				<p class="text-muted-foreground flex items-center gap-2 py-6 text-sm"><LoaderCircle class="size-4 animate-spin" />Loading files…</p>
 			{:else if live.files.error}
-				<p class="py-6 text-sm text-red-300">{live.files.error}</p>
+				<p class="py-6 text-sm text-danger">{live.files.error}</p>
 			{:else if !live.files.list.length}
 				<p class="text-muted-foreground py-6 text-sm">No files found on this printer.</p>
 			{:else}
@@ -154,7 +154,7 @@
 							{#if !f.is_dir}
 								<Button size="sm" onclick={() => (live.printFile = f)}>Print</Button>
 								{#if queueOn}<Button size="sm" variant="secondary" title="Add to the print queue instead of starting it now" onclick={() => queueNext(f)}>Queue next</Button>{/if}
-								<Button size="sm" variant="ghost" class="text-red-300 hover:text-red-200" onclick={() => remove(f)}>Delete</Button>
+								<Button size="sm" variant="ghost" class="text-danger hover:text-danger/80" onclick={() => remove(f)}>Delete</Button>
 							{/if}
 						</li>
 					{/each}

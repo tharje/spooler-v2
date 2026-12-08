@@ -28,8 +28,8 @@ const _allSettingsPages = () => [_settingsPwPage, _settingsNotifPage, _settingsP
 function _openSettings() {
   _allSettingsPages().forEach(p => p && (p.style.display = "none"));
   _settingsMenu.style.display = "";
-  const tog = document.getElementById("toggle-light-mode");
-  if (tog) tog.checked = document.body.classList.contains("light-mode");
+  const sel = document.getElementById("theme-mode");
+  if (sel) sel.value = themeMode();
   _settingsModal?.classList.add("open");
 }
 function _showSettingsPage(pageEl) {
@@ -130,15 +130,12 @@ function _settingsEditPrinter(id) {
 }
 
 
-// Light mode toggle
+// Theme: System, Light or Dark
 (function () {
-  const toggle = document.getElementById("toggle-light-mode");
-  if (!toggle) return;
-  toggle.checked = document.body.classList.contains("light-mode");
-  toggle.addEventListener("change", () => {
-    document.body.classList.toggle("light-mode", toggle.checked);
-    localStorage.setItem("theme", toggle.checked ? "light" : "dark");
-  });
+  const sel = document.getElementById("theme-mode");
+  if (!sel) return;
+  sel.value = themeMode();
+  sel.addEventListener("change", () => setThemeMode(sel.value));
 })();
 
 // Printers sub-page

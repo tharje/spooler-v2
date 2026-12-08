@@ -61,14 +61,14 @@
 		<Button
 			variant="outline"
 			size="icon"
-			class="relative size-8 {powerState === 'on' ? 'border-emerald-400/60 bg-emerald-400/10' : ''} {autoOff ? 'animate-pulse border-amber-400/70' : ''}"
+			class="relative size-8 {powerState === 'on' ? 'border-success/60 bg-success/10' : ''} {autoOff ? 'animate-pulse border-warning/70' : ''}"
 			aria-label={power.label || 'Power'}
 			aria-pressed={powerState === 'on' ? true : powerState === 'off' ? false : 'mixed'}
 			title="{power.label || 'Power'}: {powerHint}"
 			onclick={() => live.runButton(power.id, p.id)}
 		>
-			<Power class="size-4 {powerState === 'on' ? 'text-emerald-300' : powerState === 'off' ? 'text-muted-foreground' : ''}" />
-			{#if autoOff}<Timer class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full bg-amber-400 p-0.5 text-black" />{/if}
+			<Power class="size-4 {powerState === 'on' ? 'text-success' : powerState === 'off' ? 'text-muted-foreground' : ''}" />
+			{#if autoOff}<Timer class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full bg-warning p-0.5 text-background" />{/if}
 		</Button>
 	{/if}
 
@@ -78,14 +78,14 @@
 		<Button
 			variant="outline"
 			size="icon"
-			class="size-8 {lightOn ? 'border-amber-400/60 bg-amber-400/15' : ''}"
+			class="size-8 {lightOn ? 'border-warning/60 bg-warning/15' : ''}"
 			disabled={!p.connected}
 			aria-pressed={lightOn}
 			aria-label={lightOn ? 'Light on' : 'Light off'}
 			title={lightOn ? 'Light on' : 'Light off'}
 			onclick={() => live.action(p.id, lightOn ? 'light_off' : 'light_on')}
 		>
-			<Lightbulb class="size-4 {lightOn ? 'text-amber-300' : 'text-muted-foreground'}" />
+			<Lightbulb class="size-4 {lightOn ? 'text-warning' : 'text-muted-foreground'}" />
 		</Button>
 	{/if}
 

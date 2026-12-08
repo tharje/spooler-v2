@@ -1,9 +1,13 @@
 // The menu, shared by the sidebar (wide screens), the slide-in menu and the
-// tab bar (phones).
-import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings } from '@lucide/svelte';
+// tab bar (phones). A page that isn't in the new frontend yet opens in the
+// current one (public/, which takes the page from the #hash), so no menu item
+// is dead while the pages move over one by one.
+import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, CircleUser } from '@lucide/svelte';
+import { resolve } from '$app/paths';
+import { page } from '$app/state';
 import { live } from './live.svelte';
 
-export type NavItem = { icon: typeof LayoutGrid; label: string; active?: boolean; count?: number; tab?: boolean };
+export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; old: boolean; active: boolean; count?: number; tab?: boolean };
 
 // The same split as job_queue.py: the inbox waits to be sorted, the rest waits for a printer.
 export const queueCounts = () => ({
@@ -11,15 +15,29 @@ export const queueCounts = () => ({
 	inbox: live.queue.filter((j) => j.status === 'queued' && j.inbox).length
 });
 
+// The page itself, or one of its subpages (Settings stays lit on /settings/printers).
+const here = (href: string) => {
+	const path = page.url.pathname.replace(/\/$/, '');
+	const h = href.replace(/\/$/, '');
+	return path === h || (h !== resolve('/').replace(/\/$/, '') && path.startsWith(h + '/'));
+};
+const item = (icon: NavItem['icon'], label: string, href: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href, old: false, active: here(href), ...extra });
+const oldPage = (icon: NavItem['icon'], label: string, hash: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href: `/#${hash}`, old: true, active: false, ...extra });
+
 export function navItems(): NavItem[] {
 	const q = queueCounts();
+	// A page whose feature is switched off is left out, as in the current frontend.
+	const on = (feature: string, x: NavItem) => (live.enabled(feature) ? [x] : []);
 	return [
-		{ icon: LayoutGrid, label: 'Printers', active: true, tab: true },
-		{ icon: ListOrdered, label: 'Queue', count: q.waiting + q.inbox, tab: true },
-		{ icon: Heart, label: 'Requests', tab: true },
-		{ icon: Disc3, label: 'Spools', tab: true },
-		{ icon: ChartColumn, label: 'Stats' },
-		{ icon: Wrench, label: 'Service' },
-		{ icon: Settings, label: 'Settings' }
+		item(LayoutGrid, 'Printers', resolve('/'), { tab: true }),
+		...on('job_queue', item(ListOrdered, 'Queue', resolve('/queue'), { count: q.waiting + q.inbox, tab: true })),
+		// Requests also needs a permission to ask for prints or to handle them.
+		...(['print.request', 'requests.manage'].some((p) => live.perms.includes(p)) ? on('print_requests', oldPage(Heart, 'Requests', 'requests', { tab: true })) : []),
+		...on('spoolman', oldPage(Disc3, 'Spools', 'spools', { tab: true })),
+		...on('statistics', oldPage(ChartColumn, 'Stats', 'stats')),
+		...on('service_log', oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined })),
+		item(Settings, 'Settings', resolve('/settings'))
 	];
 }
+
+export const meItem = (): NavItem => item(CircleUser, 'Me', resolve('/me'));

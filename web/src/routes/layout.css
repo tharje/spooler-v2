@@ -13,7 +13,44 @@
 @custom-variant data-unchecked (&[data-state="unchecked"]);
 
 :root {
+	/* Light mode. Spooler's orange a step darker than in dark mode, for contrast on white. */
 	--radius: 0.75rem;
+	--background: oklch(0.985 0 0);
+	--foreground: oklch(0.21 0.006 286);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.21 0.006 286);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.21 0.006 286);
+	--primary: oklch(0.64 0.2 41);
+	--primary-foreground: oklch(0.99 0 0);
+	--secondary: oklch(0.955 0.002 286);
+	--secondary-foreground: oklch(0.21 0.006 286);
+	--muted: oklch(0.955 0.002 286);
+	--muted-foreground: oklch(0.5 0.015 286);
+	--accent: oklch(0.94 0.004 286);
+	--accent-foreground: oklch(0.21 0.006 286);
+	--destructive: oklch(0.58 0.22 27);
+	--border: oklch(0.21 0.006 286 / 12%);
+	--input: oklch(0.21 0.006 286 / 16%);
+	--ring: oklch(0.64 0.2 41);
+	--sidebar: oklch(0.97 0.002 286);
+	/* What a state means, not which colour it is: the same role reads well on either background. */
+	--warning: oklch(0.56 0.14 65);
+	--danger: oklch(0.55 0.2 27);
+	--success: oklch(0.52 0.12 160);
+	--info: oklch(0.52 0.13 240);
+	/* Eight colours for things a user names, such as queue projects: picked by name, never by meaning. */
+	--chart-1: oklch(0.6 0.15 250);
+	--chart-2: oklch(0.58 0.13 160);
+	--chart-3: oklch(0.6 0.16 320);
+	--chart-4: oklch(0.6 0.14 85);
+	--chart-5: oklch(0.6 0.16 25);
+	--chart-6: oklch(0.6 0.11 200);
+	--chart-7: oklch(0.58 0.15 285);
+	--chart-8: oklch(0.6 0.15 350);
+}
+
+.dark {
 	--background: oklch(0.145 0 0);
 	--foreground: oklch(0.97 0 0);
 	--card: oklch(0.19 0.004 286);
@@ -33,6 +70,18 @@
 	--input: oklch(1 0 0 / 14%);
 	--ring: oklch(0.68 0.2 41);
 	--sidebar: oklch(0.17 0.004 286);
+	--warning: oklch(0.86 0.15 85);
+	--danger: oklch(0.8 0.11 22);
+	--success: oklch(0.84 0.13 165);
+	--info: oklch(0.82 0.1 230);
+	--chart-1: oklch(0.75 0.12 250);
+	--chart-2: oklch(0.78 0.12 160);
+	--chart-3: oklch(0.76 0.13 320);
+	--chart-4: oklch(0.82 0.13 85);
+	--chart-5: oklch(0.74 0.14 25);
+	--chart-6: oklch(0.8 0.1 200);
+	--chart-7: oklch(0.76 0.12 285);
+	--chart-8: oklch(0.76 0.13 350);
 }
 
 @theme inline {
@@ -59,9 +108,56 @@
 	--color-input: var(--input);
 	--color-ring: var(--ring);
 	--color-sidebar: var(--sidebar);
+	--text-2xs: 0.6875rem;
+	--text-3xs: 0.625rem;
+	--color-warning: var(--warning);
+	--color-danger: var(--danger);
+	--color-success: var(--success);
+	--color-info: var(--info);
+	--color-chart-1: var(--chart-1);
+	--color-chart-2: var(--chart-2);
+	--color-chart-3: var(--chart-3);
+	--color-chart-4: var(--chart-4);
+	--color-chart-5: var(--chart-5);
+	--color-chart-6: var(--chart-6);
+	--color-chart-7: var(--chart-7);
+	--color-chart-8: var(--chart-8);
 }
 
 @layer base {
 	* { @apply border-border outline-ring/50; }
+	/* Native controls and scrollbars follow the theme. */
+	:root { color-scheme: light; }
+	.dark { color-scheme: dark; }
+	/* Thin scrollbars in the theme's colours, as in the current frontend: no white bar or arrows. */
+	* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+	*:hover { scrollbar-color: var(--color-muted-foreground) transparent; }
+	::-webkit-scrollbar { width: 6px; height: 6px; }
+	::-webkit-scrollbar-track { background: transparent; }
+	::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+	::-webkit-scrollbar-thumb:hover { background: var(--color-muted-foreground); }
 	body { @apply bg-background text-foreground antialiased; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+}
+
+/* A filament colour dot. The colour comes from data (Spoolman, the Canvas, the
+   g-code), so the element only sets --swatch; how a swatch looks lives here. */
+@layer components {
+	.swatch {
+		border-radius: 9999px;
+		background: var(--swatch, var(--color-muted-foreground));
+		box-shadow: 0 0 0 1px var(--border);
+	}
+	/* A queue card being dragged on the board (drag.ts sets --x, --y and --w). */
+	.drag-ghost {
+		@apply pointer-events-none fixed top-0 left-0 z-50 shadow-2xl;
+		width: var(--w);
+		transform: translate(var(--x), var(--y)) rotate(1.5deg);
+	}
+	.is-drop {
+		@apply outline-primary outline-2 -outline-offset-2;
+	}
+	/* A reel's filled arc: the spool colour, or the muted colour when it has none. */
+	.reel {
+		stroke: var(--swatch, var(--color-muted-foreground));
+	}
 }

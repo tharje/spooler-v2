@@ -5,6 +5,7 @@ HTTP request handler: static files + /api/ routes.
 import asyncio
 import json
 import mimetypes
+import posixpath
 import logging
 import ssl
 import socket
@@ -125,6 +126,14 @@ def ensure_ssl_cert() -> bool:
 WEB_BUILD_DIR = Path(os.getenv("SPOOLER_WEB_DIR", str(Path(__file__).parent / "web" / "build")))
 
 
+def _new_frontend_is_open(raw_path: str) -> bool:
+    """What of /new/ a signed-out browser may load: the sign-in page and the
+    files it is built from (SvelteKit's _app/, the icon). Decided on the
+    normalised path, so ../ can't walk from an open path to a closed one."""
+    path = posixpath.normpath(urllib.parse.unquote(raw_path.split("?")[0]))
+    return path in ("/new/login", "/new/login.html", "/new/icon.svg") or path.startswith("/new/_app/")
+
+
 class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
     """Serve static files from ./public and handle /api/ calls."""
 
@@ -135,8 +144,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         pass  # silence access log
 
     def _serve_new_frontend(self) -> None:
-        """web/build (the SvelteKit build) under /new/. A path that isn't a file
-        gets index.html, so the app's own routes work on reload. The hashed
+        """web/build (the SvelteKit build) under /new/. A page is its prerendered
+        file (/new/me is me.html); any other path that isn't a file gets
+        index.html, so the app's own routes work on reload. The hashed
         files under _app/immutable/ never change and can be cached for good;
         everything else is checked on every load, like public/index.html."""
         path = self.path.split("?")[0]
@@ -151,10 +161,14 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         if not index.is_file():
             self._send_text(404, "The new frontend isn't built. Run `npm ci && npm run build` in web/ (see web/README.md).")
             return
-        rel = urllib.parse.unquote(path[len("/new/"):])
-        target = (root / rel).resolve() if rel else index
-        if not target.is_relative_to(root) or not target.is_file():
-            target = index
+        rel = urllib.parse.unquote(path[len("/new/"):]).rstrip("/")
+        target = index
+        # A file as it is, or a prerendered page: /new/me is me.html.
+        for candidate in ((root / rel), (root / f"{rel}.html"), (root / rel / "index.html")) if rel else ():
+            c = candidate.resolve()
+            if c.is_relative_to(root) and c.is_file():
+                target = c
+                break
         data = target.read_bytes()
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
@@ -529,6 +543,17 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
                 self._json({"error": "feature_disabled", "feature": "notifications"}, 403)
                 return
             self._json(load_notif_settings())
+            return
+
+        # Signed out, the new frontend opens only its sign-in page and the static
+        # files that page needs; any other page sends you there, and back after.
+        if (self.path.split("?")[0] == "/new" or self.path.startswith("/new/")) and not _auth_ok(self):
+            if _new_frontend_is_open(self.path):
+                self._serve_new_frontend()
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/new/login?next=" + urllib.parse.quote(self.path, safe="/"))
+                self.end_headers()
             return
 
         if not self._check_auth():
