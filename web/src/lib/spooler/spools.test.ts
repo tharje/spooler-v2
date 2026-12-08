@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import type { Spool } from './types';
+import { groupTotals, isLow, lowCount, spoolGroups, spoolMatches, spoolSlot, spoolTag, ledgerStatusText } from './spools';
+
+const sp = (id: number, vendor: string, material: string, name: string, color: string, left: number, location: string | null = null, total = 1000): Spool => ({
+	id, location, remaining_weight: left, initial_weight: total, filament: { vendor: { name: vendor }, material, name, color_hex: color }
+});
+const list = [
+	sp(1, 'Elegoo', 'PETG', 'Rapid Black', '3f3f46', 580, 'CC2'),
+	sp(4, 'Elegoo', 'PETG', 'Rapid Black', '3f3f46', 650),
+	sp(9, 'Elegoo', 'PETG', 'Rapid Black', '#3F3F46', 60, 'CC1'),
+	sp(3, 'Elegoo', 'PLA', 'Red', 'ef4444', 0),
+	sp(5, 'Polymaker', 'PLA', 'PolyLite Blue', '3b82f6', 1000, 'Shelf A')
+];
+
+// The same grouping as _spoolGroups() in public/app-spools.js.
+describe('spool groups', () => {
+	it('stacks spools of one brand, material, name and colour, least left first', () => {
+		const g = spoolGroups(list);
+		const black = g.find((x) => x.label === 'Elegoo Rapid Black')!;
+		expect(black.spools.map((s) => s.id)).toEqual([9, 1, 4]);
+		expect(groupTotals(black)).toEqual({ remaining: 1290, total: 3000, pct: 43 });
+	});
+
+	it('puts empty stacks first, then low ones, then by name', () => {
+		const low = [sp(7, 'Acme', 'PLA', 'Low', 'fff', 50), sp(8, 'Zed', 'PLA', 'Fine', 'fff', 900), sp(2, 'Bee', 'PLA', 'Gone', 'fff', 0)];
+		expect(spoolGroups(low).map((g) => g.label)).toEqual(['Bee Gone', 'Acme Low', 'Zed Fine']);
+	});
+
+	it('calls a spool empty, low (under 10 %) or nothing', () => {
+		expect(spoolTag(list[3])).toBe('empty');
+		expect(spoolTag(list[2])).toBe('low');
+		expect(spoolTag(list[0])).toBeNull();
+		expect(isLow(list[2]) && isLow(list[3]) && !isLow(list[0])).toBe(true);
+		expect(lowCount(list)).toBe(2);
+	});
+});
+
+describe('the filters', () => {
+	it('searches brand, material, name and where it is, every word', () => {
+		const ids = (q: string) => list.filter((s) => spoolMatches(s, { q, material: '', low: false })).map((s) => s.id);
+		expect(ids('elegoo black')).toEqual([1, 4, 9]);
+		expect(ids('shelf')).toEqual([5]);
+		expect(ids('cc1')).toEqual([9]);
+	});
+
+	it('by material, and low or empty only', () => {
+		expect(list.filter((s) => spoolMatches(s, { q: '', material: 'PLA', low: false })).map((s) => s.id)).toEqual([3, 5]);
+		expect(list.filter((s) => spoolMatches(s, { q: '', material: '', low: true })).map((s) => s.id)).toEqual([9, 3]);
+	});
+});
+
+describe('where a spool is', () => {
+	it('names the Canvas slot when the spool is linked to one', () => {
+		const trayMap = { cc2: { '0': 1, '2': 7 } };
+		const printers = { cc2: { id: 'cc2', name: 'CC2' }, cc1: { id: 'cc1', name: 'CC1' } };
+		expect(spoolSlot(list[0], trayMap, printers)).toBe('CC2 · slot 1');
+		expect(spoolSlot(list[2], trayMap, printers)).toBe('CC1');
+		expect(spoolSlot(list[1], trayMap, printers)).toBeNull();
+		expect(spoolSlot(list[4], trayMap, printers)).toBe('Shelf A');
+	});
+});
+
+describe('deductions waiting for Spoolman', () => {
+	const now = 1_000_000;
+	it('says what happens next, like _ledgerStatusText()', () => {
+		expect(ledgerStatusText({ status: 'pending' }, now)).toBe('Waiting to be sent');
+		expect(ledgerStatusText({ status: 'sending' }, now)).toBe('Sending…');
+		expect(ledgerStatusText({ status: 'failed', next_try_at: null }, now)).toBe('Waiting for your decision');
+		expect(ledgerStatusText({ status: 'failed', attempts: 3, next_try_at: now + 240 }, now)).toBe('Failed 3× — will try again in 4 min');
+		expect(ledgerStatusText({ status: 'discarded', last_error: 'spool gone' }, now)).toBe('Not deducted — spool gone');
+	});
+});
