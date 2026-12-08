@@ -648,7 +648,7 @@ class PrinterConnection:
         ([], None) when Spooler never saw the file."""
         meta = self._file_meta(filename)
         pauses = [
-            {"layer": p["layer"], "z": p.get("z")}
+            {"layer": p["layer"], "z": p.get("z"), "pct": p.get("pct")}
             for p in (meta.get("pauses") or [])
             if isinstance(p, dict) and isinstance(p.get("layer"), int)
         ]
