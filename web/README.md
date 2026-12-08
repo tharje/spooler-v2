@@ -1,6 +1,6 @@
 # Spooler web (SvelteKit)
 
-The start of Spooler's new frontend, built with [SvelteKit](https://svelte.dev/docs/kit) and [shadcn-svelte](https://www.shadcn-svelte.com/). The plan and the decisions are in #143.
+The start of Spooler's new frontend, built with [SvelteKit](https://svelte.dev/docs/kit) and [shadcn-svelte](https://www.shadcn-svelte.com/). The plan and the decisions are in #143, and how it should look is in the [design guide](../docs/design.md).
 
 **Status: work in progress.** It has the printer page only. The page shows live data from Spooler: printers, progress, temperatures, the camera, Canvas slots with their Spoolman spools, and queue counts. Everything on the printer card works:
 
