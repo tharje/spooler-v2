@@ -24,6 +24,14 @@ export function boardDrag(node: HTMLElement, ondrop: (d: Drop) => void) {
 	type State = { card: HTMLElement; id: string; x: number; y: number; on: boolean; pointer: number; timer?: ReturnType<typeof setTimeout>; ghost?: HTMLElement; dx?: number; dy?: number; zone?: HTMLElement | null };
 	let drag: State | null = null;
 	let cb = ondrop;
+	// A drag ends with a click on what was dragged; that click must not open anything.
+	let justDragged = false;
+	const swallow = (ev: MouseEvent) => {
+		if (!justDragged) return;
+		justDragged = false;
+		ev.stopPropagation();
+		ev.preventDefault();
+	};
 
 	function begin() {
 		if (!drag || drag.on) return;
@@ -75,6 +83,8 @@ export function boardDrag(node: HTMLElement, ondrop: (d: Drop) => void) {
 		const d = drag;
 		drag = null;
 		if (!d.on) return;
+		justDragged = true;
+		setTimeout(() => (justDragged = false), 0);
 		d.ghost?.remove();
 		d.card.classList.remove('opacity-35');
 		node.querySelectorAll('.is-drop').forEach((e) => e.classList.remove('is-drop'));
@@ -88,6 +98,7 @@ export function boardDrag(node: HTMLElement, ondrop: (d: Drop) => void) {
 	const dragstart = (ev: DragEvent) => (ev.target as Element).closest?.('[data-drag]') && ev.preventDefault();
 
 	node.addEventListener('pointerdown', down);
+	node.addEventListener('click', swallow, true);
 	node.addEventListener('dragstart', dragstart);
 	document.addEventListener('pointermove', move);
 	document.addEventListener('pointerup', up);
@@ -99,6 +110,7 @@ export function boardDrag(node: HTMLElement, ondrop: (d: Drop) => void) {
 		},
 		destroy() {
 			node.removeEventListener('pointerdown', down);
+			node.removeEventListener('click', swallow, true);
 			node.removeEventListener('dragstart', dragstart);
 			document.removeEventListener('pointermove', move);
 			document.removeEventListener('pointerup', up);

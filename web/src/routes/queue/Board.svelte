@@ -6,6 +6,7 @@
 	// printer to start it there; a card dragged from Check it to Finished is
 	// marked OK. Every move also has a button on the card.
 	import { Badge } from '$lib/components/ui/badge/index.js';
+	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import { toast } from 'svelte-sonner';
 	import { live } from '$lib/spooler/live.svelte';
 	import JobCard from '$lib/spooler/JobCard.svelte';
@@ -40,6 +41,15 @@
 	const off = (id: string) => live.printers[id]?.connected === false || live.printers[id]?.state === 'offline';
 	const printingOn = (id: string) => jobs.filter((j) => j.status === 'printing' && j.assigned_printer_id === id);
 	const inboxCount = $derived(cols.inbox.length + reqs.length);
+	// The Inbox is a strip above the board, newest first: files from a slicer and requests together.
+	type InboxItem = { at: number; job?: QueueJob; req?: PrintRequest };
+	const time = (s?: string) => new Date(s ?? '').getTime() || 0;
+	// The strip shows a short line per item; tapping it opens the whole card.
+	let peek = $state<string | null>(null);
+	const when = (at: number) => (at ? new Date(at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+	const inboxItems = $derived<InboxItem[]>(
+		[...cols.inbox.map((job) => ({ at: time(job.added_at), job })), ...reqs.map((req) => ({ at: time(req.created_at), req }))].sort((a, b) => b.at - a.at)
+	);
 	const hint = $derived(
 		cols.inbox.length && !reqs.length ? 'Sent from a slicer: set what it needs, then drag it to Waiting or press To queue'
 			: reqs.length && !cols.inbox.length ? 'Requests: approve or decline, then add the g-code'
@@ -78,14 +88,40 @@
 
 {#snippet empty(text: string)}<p class="text-muted-foreground py-4 text-center text-sm">{text}</p>{/snippet}
 
-<div class="grid auto-cols-[minmax(17rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2" use:boardDrag={drop}>
-	{#if inboxCount}
-		{#snippet inboxBody()}
-			{#each reqs as r (r.id)}<RequestCard {r} jobs={linkable} onchange={onrequests} />{/each}
-			{#each cols.inbox as j (j.id)}<div data-drag={writable(j) ? '' : undefined} data-job={j.id}><JobCard job={j} {plan} compact {onstart} {onproject} /></div>{/each}
-		{/snippet}
-		{@render column('inbox', 'Inbox', inboxCount, hint, inboxBody)}
-	{/if}
+<div class="grid gap-3" use:boardDrag={drop}>
+{#if inboxCount}
+	<section class="bg-muted/40 rounded-xl border p-2.5" data-drop="inbox" aria-label="Inbox">
+		<header class="mb-2 flex items-baseline gap-2 px-1 text-sm font-semibold">
+			Inbox <Badge variant="secondary">{inboxCount}</Badge>
+			<span class="text-muted-foreground truncate text-xs font-normal">{hint}</span>
+		</header>
+		<div class="flex gap-1.5 overflow-x-auto pb-1">
+			{#each inboxItems as it (it.job?.id ?? it.req?.id)}
+				{@const id = it.job?.id ?? it.req?.id ?? ''}
+				<div
+					role="button"
+					tabindex="0"
+					class="bg-card hover:bg-accent flex max-w-72 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border py-1 pr-3 pl-1.5 text-xs"
+					data-drag={it.job && writable(it.job) ? '' : undefined}
+					data-job={it.job?.id}
+					title="Show more"
+					onclick={() => (peek = id)}
+					onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), (peek = id))}
+				>
+					{#if it.job}
+						<Badge class="bg-primary/15 text-primary">New</Badge>
+						<span class="truncate font-medium">{it.job.filename}</span>
+					{:else if it.req}
+						<Badge class={it.req.stage === 'new' ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'}>{it.req.stage === 'new' ? 'Request' : 'Approved'}</Badge>
+						<span class="truncate font-medium">{it.req.title}</span>
+					{/if}
+					<span class="text-muted-foreground shrink-0">{when(it.at)}</span>
+				</div>
+			{/each}
+		</div>
+	</section>
+{/if}
+<div class="grid auto-cols-[minmax(17rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2">
 
 	{#snippet waitingBody()}
 		{#each cols.waiting as j, i (j.id)}
@@ -117,3 +153,18 @@
 	{/snippet}
 	{@render column('finished', 'Finished', cols.finished.length, '', finishedBody)}
 </div>
+</div>
+
+{#each inboxItems as it (it.job?.id ?? it.req?.id)}
+	{@const id = it.job?.id ?? it.req?.id ?? ''}
+	<Dialog.Root open={peek === id} onOpenChange={(o) => !o && (peek = null)}>
+		<Dialog.Content class="sm:max-w-lg">
+			<Dialog.Header><Dialog.Title>Inbox</Dialog.Title></Dialog.Header>
+			{#if it.job}
+				<JobCard job={it.job} {plan} onstart={(j) => ((peek = null), onstart(j))} {onproject} />
+			{:else if it.req}
+				<RequestCard r={it.req} jobs={linkable} onchange={onrequests} />
+			{/if}
+		</Dialog.Content>
+	</Dialog.Root>
+{/each}
