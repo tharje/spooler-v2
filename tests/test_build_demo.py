@@ -15,3 +15,11 @@ def test_index_html_still_builds_into_the_demo():
     assert "/config.js" not in html and "serviceWorker" not in html and 'rel="manifest"' not in html
     # the shim must come before the app, which takes over fetch and opens the socket
     assert html.index("demo-shim.js") < html.index("app-core.js")
+
+
+def test_the_demo_versions_its_scripts_by_content():
+    """The demo has no server to stamp ?v=, so the build does it."""
+    import re
+    html = build_demo.index_html((ROOT / "public" / "index.html").read_text())
+    assert re.search(r'<script src="app-core\.js\?v=[0-9a-f]{10}"></script>', html)
+    assert re.search(r'href="style\.css\?v=[0-9a-f]{10}"', html)
