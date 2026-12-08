@@ -39,12 +39,15 @@
 	--danger: oklch(0.55 0.2 27);
 	--success: oklch(0.52 0.12 160);
 	--info: oklch(0.52 0.13 240);
-	/* Five colours for things a user names, such as queue projects: picked by name, never by meaning. */
+	/* Eight colours for things a user names, such as queue projects: picked by name, never by meaning. */
 	--chart-1: oklch(0.6 0.15 250);
 	--chart-2: oklch(0.58 0.13 160);
 	--chart-3: oklch(0.6 0.16 320);
 	--chart-4: oklch(0.6 0.14 85);
 	--chart-5: oklch(0.6 0.16 25);
+	--chart-6: oklch(0.6 0.11 200);
+	--chart-7: oklch(0.58 0.15 285);
+	--chart-8: oklch(0.6 0.15 350);
 }
 
 .dark {
@@ -76,6 +79,9 @@
 	--chart-3: oklch(0.76 0.13 320);
 	--chart-4: oklch(0.82 0.13 85);
 	--chart-5: oklch(0.74 0.14 25);
+	--chart-6: oklch(0.8 0.1 200);
+	--chart-7: oklch(0.76 0.12 285);
+	--chart-8: oklch(0.76 0.13 350);
 }
 
 @theme inline {
@@ -113,6 +119,9 @@
 	--color-chart-3: var(--chart-3);
 	--color-chart-4: var(--chart-4);
 	--color-chart-5: var(--chart-5);
+	--color-chart-6: var(--chart-6);
+	--color-chart-7: var(--chart-7);
+	--color-chart-8: var(--chart-8);
 }
 
 @layer base {

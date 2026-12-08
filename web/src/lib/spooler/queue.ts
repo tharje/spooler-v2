@@ -221,12 +221,30 @@ export function boardColumns(jobs: QueueJob[]) {
 
 // ── Colours and times ────────────────────────────────────────────────────────
 
-/** A project's colour: one of the theme's five chart colours (--chart-1 … 5),
- *  picked from the name, so the same project always looks the same. */
+export const CHART_COLOURS = 8;
+
+/** A project's own colour: one of the theme's chart colours (--chart-1 … 8),
+ *  picked from the name, so the same project tends to look the same. */
 export function projectChart(name: string): number {
 	let h = 0;
 	for (const ch of name.toLowerCase()) h = (h * 31 + ch.codePointAt(0)!) % 360;
-	return (h % 5) + 1;
+	return (h % CHART_COLOURS) + 1;
+}
+
+/** The colour of each project in use, all different while there are no more
+ *  projects than colours: each gets its own colour from the name, or the next
+ *  free one when that is taken. Names go in alphabetical order, so a project
+ *  keeps its colour when one later in the alphabet comes or goes. */
+export function projectColours(names: string[]): Record<string, number> {
+	const out: Record<string, number> = {};
+	const taken = new Set<number>();
+	for (const name of [...new Set(names)].sort((a, b) => a.localeCompare(b))) {
+		let c = projectChart(name);
+		for (let i = 0; i < CHART_COLOURS && taken.has(c); i++) c = (c % CHART_COLOURS) + 1;
+		taken.add(c);
+		out[name] = c;
+	}
+	return out;
 }
 
 /** "Done ~14:30", "Done tomorrow 02:10" or "Done Dec 9, 08:10" for a time in ms,

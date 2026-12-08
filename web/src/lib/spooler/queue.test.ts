@@ -12,6 +12,7 @@ import {
 	finishAt,
 	priorityLevel,
 	projectChart,
+	projectColours,
 	queueFiltered,
 	queueLength,
 	queueProjects,
@@ -170,9 +171,23 @@ describe('project colours and times', () => {
 	it('gives a project one of the five chart colours, the same every time', () => {
 		const c = projectChart('Drawer inserts');
 		expect(c).toBeGreaterThanOrEqual(1);
-		expect(c).toBeLessThanOrEqual(5);
+		expect(c).toBeLessThanOrEqual(8);
 		expect(projectChart('drawer inserts')).toBe(c);
 		expect(new Set(['A', 'B', 'C', 'Garden', 'Calibration', 'Drawer inserts'].map(projectChart)).size).toBeGreaterThan(1);
+	});
+
+	it('gives every project in use its own colour, up to eight', () => {
+		const names = ['Drawer inserts', 'Calibration', 'Garden', 'A', 'B', 'C', 'D', 'E'];
+		const c = projectColours(names);
+		expect(new Set(names.map((n) => c[n])).size).toBe(8);
+		for (const n of names) expect(c[n]).toBeGreaterThanOrEqual(1), expect(c[n]).toBeLessThanOrEqual(8);
+	});
+
+	it('keeps a project on its own colour when another project comes or goes', () => {
+		const before = projectColours(['Garden', 'Calibration']);
+		const after = projectColours(['Garden', 'Calibration', 'Zebra']);
+		expect(after.Garden).toBe(before.Garden);
+		expect(after.Calibration).toBe(before.Calibration);
 	});
 
 	it('says when it is done, like formatFinishAt()', () => {
