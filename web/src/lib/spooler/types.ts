@@ -106,7 +106,67 @@ export type Spool = {
 	};
 };
 
-export type QueueJob = { id: string; status: string; inbox?: boolean };
+// A queue job as /api/queue sends it (job_queue.py).
+export type QueueStatus = 'queued' | 'assigned' | 'printing' | 'done' | 'error' | 'stopped' | 'cancelled';
+export type QueueTool = { t?: number; color?: string; name?: string; g?: number | null };
+export type QueueJob = {
+	id: string;
+	status: QueueStatus | string;
+	inbox?: boolean;
+	source?: 'upload' | 'printer_file' | string;
+	filename?: string;
+	added_at?: string;
+	owner?: string | null;
+	printer_type?: string | null;
+	printer_id?: string | null;
+	assigned_printer_id?: string | null;
+	material?: string | null;
+	colour?: string | null;
+	quantity?: number;
+	priority?: number;
+	due?: number | null;
+	project?: string | null;
+	reference?: string | null;
+	note?: string | null;
+	result?: 'ok' | 'failed' | null;
+	error?: string | null;
+	filament_warning?: string | null;
+	thumbnail?: boolean | string | null;
+	history_id?: string | null;
+	run_of?: string | null;
+	gcode_filament_type?: string | null;
+	print_info?: {
+		print_time?: number | null;
+		filament_g?: number | null;
+		filament_m?: number | null;
+		layers?: number | null;
+		layer_height?: number | null;
+		color_map?: QueueTool[];
+	};
+};
+
+// A print request (print_requests.py), as /api/requests sends it.
+export type PrintRequest = {
+	id: string;
+	title: string;
+	stage: 'new' | 'approved' | 'queued' | 'printing' | 'done' | 'declined' | string;
+	created_at: string;
+	owner?: string | null;
+	name?: string;
+	email?: string;
+	link?: string;
+	note?: string;
+	colour?: string;
+	material?: string;
+	quantity?: number;
+	needed_by?: number | null;
+	files?: { name: string; size?: number }[];
+	reply?: string;
+	problem?: string;
+	job_id?: string | null;
+	job?: { id: string; filename?: string; status: string; printer_id?: string | null } | null;
+	estimate?: { start: number | null; end: number | null } | null;
+};
 
 // A webhook or power button (buttons.py), as this user may see it.
 export type SpoolerButton = {

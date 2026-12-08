@@ -30,7 +30,7 @@ export function navItems(): NavItem[] {
 	const on = (feature: string, x: NavItem) => (live.enabled(feature) ? [x] : []);
 	return [
 		item(LayoutGrid, 'Printers', resolve('/'), { tab: true }),
-		...on('job_queue', oldPage(ListOrdered, 'Queue', 'queue', { count: q.waiting + q.inbox, tab: true })),
+		...on('job_queue', item(ListOrdered, 'Queue', resolve('/queue'), { count: q.waiting + q.inbox, tab: true })),
 		// Requests also needs a permission to ask for prints or to handle them.
 		...(['print.request', 'requests.manage'].some((p) => live.perms.includes(p)) ? on('print_requests', oldPage(Heart, 'Requests', 'requests', { tab: true })) : []),
 		...on('spoolman', oldPage(Disc3, 'Spools', 'spools', { tab: true })),

@@ -35,6 +35,8 @@ class Live {
 	files = $state<{ list: PrinterFile[]; error: string | null; loading: boolean }>({ list: [], error: null, loading: false });
 	// The print dialog: a file on the printer the browser is open for.
 	printFile = $state<PrinterFile | null>(null);
+	// The same dialog for a queue job that is ready on its printer ("Plate clear – start").
+	printJob = $state<QueueJob | null>(null);
 	fileInfo = $state<FileInfo | null>(null);
 	features = $state<Record<string, Feature>>({});
 	buttons = $state<SpoolerButton[]>([]);
@@ -208,6 +210,10 @@ class Live {
 				break;
 			case 'ledger_update':
 				this.loadSpools();
+				break;
+			// A print was logged: a queued job may have finished, as app-core.js reloads it.
+			case 'history_entry':
+				if (this.enabled('job_queue')) this.loadQueue();
 				break;
 		}
 	}
