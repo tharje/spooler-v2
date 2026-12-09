@@ -2,6 +2,7 @@
 	import './layout.css';
 	import { asset } from '$app/paths';
 	import { onMount } from 'svelte';
+	import { registration } from '$lib/spooler/push';
 	import { page } from '$app/state';
 	import { Toaster } from '$lib/components/ui/sonner/index.js';
 	import { Badge } from '$lib/components/ui/badge/index.js';
@@ -24,6 +25,8 @@
 	// One connection to Spooler for every page.
 	onMount(() => {
 		if (!signIn) live.start();
+		// Chrome installs the app only with a service worker; it also shows push notifications.
+		registration();
 	});
 
 	// The menu counts new print requests for whoever handles them.

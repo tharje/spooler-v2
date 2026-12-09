@@ -19,6 +19,24 @@ export const STATE: Record<string, { label: string; tone: string; live: boolean 
 
 export const stateOf = (p: Printer) => STATE[p.state] ?? STATE.unknown;
 
+// Why a printer is unreachable, as printers/base.py classifies it. Short
+// enough for the camera placeholder at 360 px; unknown codes stay quiet.
+const OFFLINE_TEXT: Record<string, string> = {
+	refused: 'connection refused',
+	timeout: 'not answering',
+	unreachable: 'no route',
+	auth: 'access code refused',
+	silent: 'stopped reporting',
+	error: 'connection error'
+};
+
+/** "Printer offline — no route", or "" while connected. */
+export function offlineText(p: Printer): string {
+	if (p.connected) return '';
+	const why = p.offline_reason ? OFFLINE_TEXT[p.offline_reason] : '';
+	return why ? `Printer offline — ${why}` : 'Printer offline';
+}
+
 export const isPrinting = (p: Printer) => ['printing', 'preparing'].includes(p.state);
 export const isPaused = (p: Printer) => ['paused', 'pausing'].includes(p.state);
 
@@ -65,15 +83,30 @@ export function badgeText(p: Printer): string {
 	return stateOf(p).label;
 }
 
-/** The slicer's pauses, as fractions of the progress bar, and the next one with its ETA. */
+/** The slicer's pauses, as positions on the progress bar, and the next one with its ETA.
+ *  The bar is time-based, so a pause goes where the slicer's own time position
+ *  puts it (pct, from its M73 P lines, #168); without one, by its share of the
+ *  layers, which is only right when every layer takes the same time. */
 export function pauses(p: Printer) {
 	const total = p.total_layer || Number(p.gcode_layers) || 0;
 	const list = (p.gcode_pauses ?? []).filter((x) => Number.isInteger(x.layer) && x.layer > 0);
-	const ticks = total ? list.filter((x) => x.layer < total).map((x) => ({ at: (x.layer / total) * 100, layer: x.layer + 1 })) : [];
-	const next = list.filter((x) => x.layer > p.layer).sort((a, b) => a.layer - b.layer)[0];
+	const pos = (x: (typeof list)[number]) => (Number.isFinite(x.pct) ? (x.pct as number) : total ? (x.layer / total) * 100 : null);
+	const ticks = list
+		.map((x) => ({ at: pos(x), layer: x.layer + 1 }))
+		.filter((t): t is { at: number; layer: number } => t.at != null && t.at > 0 && t.at < 100);
+	const timed = list.filter((x) => Number.isFinite(x.pct));
+	const progress = p.progress;
+	const byTime = timed.length > 0 && progress != null && Number.isFinite(progress);
+	const next = byTime
+		? timed.filter((x) => (x.pct as number) > progress).sort((a, b) => (a.pct as number) - (b.pct as number))[0]
+		: list.filter((x) => x.layer > p.layer).sort((a, b) => a.layer - b.layer)[0];
 	if (!next) return { ticks, next: null };
-	// The time left, shared out evenly over the layers left.
-	const eta = p.time_remaining > 0 && total > p.layer ? Math.round((p.time_remaining * (next.layer - p.layer)) / (total - p.layer)) : null;
+	// The time left, shared out by time position, or else evenly over the layers left.
+	const eta = !(p.time_remaining > 0)
+		? null
+		: byTime
+			? progress < 100 ? Math.round((p.time_remaining * ((next.pct as number) - progress)) / (100 - progress)) : null
+			: total > p.layer ? Math.round((p.time_remaining * (next.layer - p.layer)) / (total - p.layer)) : null;
 	// gcode_pauses counts layers from 0; the printer and the slicer from 1.
 	return { ticks, next: { layer: next.layer + 1, eta, z: next.z ?? null } };
 }

@@ -7,7 +7,9 @@ Subclasses (CC1Connection, CC2Connection, …) must implement:
 """
 
 import asyncio
+import errno
 import logging
+import socket
 import time
 
 import gcode
@@ -15,7 +17,8 @@ import state
 from capabilities import CONTROL_CAPABILITIES
 from features import is_enabled
 from persistence import (
-    FILAMENT_DENSITY, append_history, filament_mm_to_grams, save_snapshot, update_history_entry,
+    FILAMENT_DENSITY, append_history, filament_mm_to_grams, load_history, save_snapshot,
+    update_history_entry,
 )
 from printers.protocol import decode_printinfo
 import notify as notifylib
@@ -90,6 +93,31 @@ def classify_print_transition(prev_status, cur_status) -> str | None:
     if cur_status in _END_STATUSES and prev_status in PRINTING_STATUSES | PAUSED_STATUSES:
         return "end"
     return None
+
+
+# Why a printer is unreachable, as a small code the state can carry. Deliberately
+# never the exception's message: that can contain the IP, access code or a serial,
+# and printer state is what browsers, Home Assistant and the external API see.
+OFFLINE_REASONS = frozenset({"refused", "timeout", "unreachable", "auth", "silent", "error"})
+
+
+def classify_offline_reason(exc: BaseException) -> str:
+    """The reason code for a failed connect or poll."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, ConnectionRefusedError):
+        return "refused"
+    if isinstance(exc, socket.gaierror):
+        return "unreachable"
+    # aiomqtt's MqttCodeError carries the MQTT reason code: 4/5 on paho 1.x,
+    # but paho 2.x maps CONNACK 4/5 to ReasonCode values 134/135.
+    rc = getattr(exc, "rc", None)
+    if getattr(rc, "value", rc) in (4, 5, 134, 135):
+        return "auth"
+    if isinstance(exc, OSError) and exc.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH,
+                                                  errno.EHOSTDOWN, errno.ENETDOWN):
+        return "unreachable"
+    return "error"
 
 
 # ── Normalized display state ─────────────────────────────────────────────────
@@ -312,6 +340,11 @@ class PrinterConnection:
         # after it knows the firmware, so capabilities are per connection.
         self.capabilities = frozenset(self.capabilities)
         self.connected    = False
+        # Why the last connection attempt failed, as a code (see
+        # classify_offline_reason); cleared by a successful connect. Exposed
+        # only while disconnected, and never the exception's message.
+        self.offline_reason: str | None = None
+        self.offline_since: float | None = None   # epoch seconds, start of this outage
         self.status: dict = {}
         self.attrs: dict  = {}
         self.camera_url: str | None = None
@@ -477,6 +510,8 @@ class PrinterConnection:
             "has_access_code": bool(self.access_code),
             "mainboard_id":    self.mainboard_id,
             "connected":       self.connected,
+            "offline_reason":  None if self.connected else self.offline_reason,
+            "offline_since":   None if self.connected else self.offline_since,
             "status":          status,
             "state":           display_state,
             "state_reason":    self.state_reason,
@@ -611,6 +646,20 @@ class PrinterConnection:
         if seen is None or now - seen >= _PLOG_HEARTBEAT_S:
             log.info(f"[Printer {self.name}] {msg}")
             self._plog_seen[msg] = now
+
+    def _mark_offline(self, reason: str) -> None:
+        """Record why the connection is down. Only the code goes into the state;
+        the exception's message stays out of it (it can name the address). The
+        outage start is kept for the whole outage, so retries do not move it."""
+        reason = reason if reason in OFFLINE_REASONS else "error"
+        if self.offline_since is None:
+            self.offline_since = time.time()
+        self.offline_reason = reason
+
+    def _mark_online(self) -> None:
+        """A connection succeeded: the previous outage's reason no longer applies."""
+        self.offline_reason = None
+        self.offline_since = None
 
     # ── Subclass contract ──────────────────────────────────────────────────────
 
@@ -829,14 +878,74 @@ class PrinterConnection:
                                 data={"end_state": end_state, "error": message,
                                       **self._print_ids(acct)})
 
-    async def _flush_orphaned_accounting(self, saved: PrintAccounting) -> None:
-        """Spooler was down when a print ended. Deduct what it had seen so far,
-        marked as such; there is no history entry to attach it to."""
+    async def _flush_orphaned_accounting(self, saved: PrintAccounting, end_state: str,
+                                         print_time: float = 0) -> None:
+        """Spooler was down when a print ended. Write the history entry it never
+        got (from what was saved, marked as last-seen) and deduct what it used.
+
+        `end_state` is what the printer shows now for that print ("complete",
+        "error" or "cancelled"); `print_time` is only passed when the printer
+        still reports that print's own figure."""
         per = saved.finish()
+        filament_mm = saved.total_mm()
         loop = asyncio.get_running_loop()
         density = await loop.run_in_executor(None, get_spool_density, self.id)
-        await self._record_deductions(saved, per, density, note="The print ended while Spooler was not running; "
+        entry: dict | None = None
+        if saved.filename or filament_mm > 0:
+            filament_g = filament_mm_to_grams(filament_mm, density)
+            reason = self.state_reason
+            # The printer's own duration plus the saved start is the closest we
+            # get to when it ended; without it, the moment Spooler noticed.
+            ended_at = (saved.started_at + print_time
+                        if saved.started_at and print_time > 0 else time.time())
+            entry = {
+                "id":           saved.print_id,
+                "timestamp":    time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ended_at)),
+                "printer_id":   self.id,
+                "printer_name": self.name,
+                "filename":     saved.filename,
+                "filament_mm":  round(filament_mm, 1),
+                "filament_g":   filament_g,
+                "print_time_s": int(print_time),
+                "completed":    end_state == "complete",
+                "end_state":    end_state,
+                "stop_reason":  reason["category"] if reason else None,
+                "error_code":   reason["code"] if reason and reason["kind"] == "error" and reason.get("code") else None,
+                "error_message": reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None,
+                "initiated_by": reason["initiated_by"] if reason else None,
+                "owner":        saved.owner,
+                "queue_job_id": saved.job_id,
+                "pauses":       [],
+                # These figures are the last ones Spooler saw, not a final
+                # measurement; the pages mark the entry so it reads as such.
+                "recovered":    True,
+                "started_at":   (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at))
+                                 if saved.started_at else None),
+            }
+            info = last_spool_info(self.id)
+            if info.get("material"):
+                entry["material"] = info["material"]
+            if info.get("vendor"):
+                entry["vendor"] = info["vendor"]
+            # A crash between the append and clear_active() leaves this entry in
+            # place; the retry must not append the same print twice.
+            if not any(e.get("id") == saved.print_id for e in load_history()):
+                # The queue labels it from its own job id, like any other entry.
+                await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
+                await loop.run_in_executor(None, append_history, entry)
+                state.publish("print_record_changed", printer_id=self.id,
+                              data={"print_id": entry["id"]})
+                await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
+            if print_time > 0:
+                # It was still a print: count it toward the maintenance intervals.
+                service.add_print_time(self.id, print_time)
+                self._announce_service_due()
+        used = await self._record_deductions(saved, per, density, note="The print ended while Spooler was not running; "
                                                               "this is the amount seen before it stopped.")
+        if entry is not None and used:
+            await loop.run_in_executor(None, update_history_entry, entry["id"], {"spools": used})
+            state.publish("print_record_changed", printer_id=self.id,
+                          data={"print_id": entry["id"]})
         clear_active(self.id)
         log.info(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
 
@@ -1412,7 +1521,9 @@ class PrinterConnection:
             # the last one we had time to save.
             if cur_status == 9 and pi.get("Filename") == saved.filename:
                 saved.observe(pi.get("TotalExtrusion", 0) or 0)
-            await self._flush_orphaned_accounting(saved)
+            end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
+            print_time = (pi.get("PrintTime", 0) or 0) if pi.get("Filename") == saved.filename else 0
+            await self._flush_orphaned_accounting(saved, end_state, print_time)
             await self._queue_print_ended(cur_status, saved)
             asyncio.create_task(self._auto_light(False))      # light-off is machine sequencing (end choreography), not a channel call
         elif first_status and now_active and self._pending_job_id is None and self._pending_owner is None:
@@ -1429,7 +1540,9 @@ class PrinterConnection:
             else:
                 if saved is not None:
                     # The saved print is a different one: it ended while Spooler was stopped.
-                    await self._flush_orphaned_accounting(saved)
+                    # Its end was not observed (a new print is already running), so it is
+                    # recorded as cancelled — the bucket history uses for "did not complete".
+                    await self._flush_orphaned_accounting(saved, "cancelled")
                 self._acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                              started_at=None)
                 self._print_start_time = None
@@ -1455,7 +1568,8 @@ class PrinterConnection:
             # The accounting (and its print id) exists before the event, so both
             # carry the same identity the history entry will use.
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
-                                   started_at=self._print_start_time, job_id=job_id)
+                                   started_at=self._print_start_time, job_id=job_id,
+                                   owner=self._current_print_owner)
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",

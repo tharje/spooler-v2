@@ -20,10 +20,10 @@ Development runs against a Spooler that is already running. The API is proxied t
 ```bash
 cd web
 npm ci
-npm run dev        # http://localhost:5173/new/, against Spooler on http://localhost:8080
+npm run dev        # http://localhost:5173/, against Spooler on http://localhost:8080
 npm run check      # type check (svelte-check)
 npm test           # unit tests (Vitest), e.g. src/lib/spooler/view.test.ts
-npm run build      # static files in web/build, which Spooler serves at /new/
+npm run build      # static files in web/build, which Spooler serves at / (the current frontend is at /old/)
 ```
 
 Sign in on Spooler (http://localhost:8080) first. The session cookie belongs to the host, not the port, so the dev page uses it too. Use `localhost` for both, not `127.0.0.1`. To use another Spooler, set `SPOOLER_URL=http://host:8080` for the API and `VITE_SPOOLER_WS=ws://host:8080/` for the WebSocket.

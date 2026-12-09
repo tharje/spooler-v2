@@ -24,7 +24,9 @@ PUBLIC = ROOT / "public"
 DEMO = ROOT / "docs" / "demo"
 # The demo's own files; everything else in docs/demo/ is a copy from public/.
 OWN = {"demo-shim.js", "demo.css", "demo-data.js", "data", "README.md"}
-COPY = ["style.css", "icon.svg", "icon-192.png", "icon-512.png", "changelog.json"]
+COPY = ["style.css", "icon.svg", "changelog.json"]
+WEB_STATIC = ROOT / "web" / "static"
+COPY_WEB = ["icon-192.png", "icon-512.png"]      # the installed app's icons live in web/ now
 
 
 def index_html(html: str) -> str:
@@ -55,6 +57,8 @@ def main() -> None:
         shutil.copy2(js, DEMO / js.name)
     for name in COPY:
         shutil.copy2(PUBLIC / name, DEMO / name)
+    for name in COPY_WEB:
+        shutil.copy2(WEB_STATIC / name, DEMO / name)
     (DEMO / "index.html").write_text(index_html((PUBLIC / "index.html").read_text()))
     print(f"build_demo: docs/demo/ updated from public/ ({len(list(PUBLIC.glob('app-*.js')))} scripts)")
 

@@ -7,6 +7,13 @@
 		<!-- In the page itself, so the tab shows the logo and title before the app has loaded. -->
 		<title>Spooler – Elegoo Centauri Carbon</title>
 		<link rel="icon" href="%sveltekit.assets%/icon.svg" type="image/svg+xml" />
+		<!-- Installable as an app (manifest + the service worker in /sw.js, which also shows push notifications). -->
+		<link rel="manifest" href="%sveltekit.assets%/manifest.json" />
+		<meta name="theme-color" content="#0d0e12" />
+		<meta name="apple-mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-title" content="Spooler" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+		<link rel="apple-touch-icon" href="%sveltekit.assets%/icon-192.png" />
 		<!-- Light or dark before the first paint (the stored choice, else the system's), so the page never flashes the other one. -->
 		<script>try { var t = localStorage.getItem("theme"); if (t === "light" || (t !== "dark" && matchMedia("(prefers-color-scheme: light)").matches)) document.documentElement.classList.remove("dark"); } catch (e) {}</script>
 		%sveltekit.head%

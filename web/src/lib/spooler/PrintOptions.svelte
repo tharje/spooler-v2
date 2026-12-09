@@ -190,10 +190,10 @@
 		{/if}
 
 		{#if stats.time || stats.grams != null || stats.mm != null || stats.layers != null}
-			<div class="text-muted-foreground grid grid-cols-3 gap-2 text-sm">
-				<span class="flex items-center gap-1.5"><Clock class="size-4" />{hms(stats.time)}</span>
-				<span class="flex items-center gap-1.5"><Package class="size-4" />{stats.grams != null ? `${Number(stats.grams).toFixed(2)}g` : stats.mm != null ? `${Math.round(stats.mm)}mm` : '--'}</span>
-				<span class="flex items-center gap-1.5"><Layers class="size-4" />{stats.layers ?? '--'}</span>
+			<div class="text-muted-foreground flex flex-wrap gap-x-5 gap-y-1 text-sm">
+				<span class="flex items-center gap-1.5"><Clock class="size-4 shrink-0" aria-hidden="true" />{hms(stats.time)}</span>
+				<span class="flex items-center gap-1.5"><Package class="size-4 shrink-0" aria-hidden="true" />{stats.grams != null ? `${Number(stats.grams).toFixed(2)}g` : stats.mm != null ? `${Math.round(stats.mm)}mm` : '--'}</span>
+				<span class="flex items-center gap-1.5"><Layers class="size-4 shrink-0" aria-hidden="true" />{stats.layers ?? '--'}</span>
 			</div>
 		{/if}
 
@@ -207,21 +207,22 @@
 							<span class="swatch size-3" style:--swatch={tool.color || null}></span>
 							<span class="text-muted-foreground">{tool.name}</span>
 						</div>
-						<div class="flex flex-wrap gap-1.5">
+						<div class="flex flex-wrap gap-1.5" role="group" aria-label="Slot for {noColours ? 'the filament' : `T${tool.t + 1}`}">
 							{#each trays as tr (tr.tray_id)}
 								{@const v = `${tr.canvas_id}:${tr.tray_id}`}
 								{@const wrong = !!(tool.name && tr.type && tool.name !== tr.type)}
-								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-warning/60' : ''}
+								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-warning/60' : ''} aria-pressed={choice[i] === v}
+									aria-label="Slot {tr.tray_id + 1}, {tr.type || 'unknown'}{tr.label ? `, ${tr.label}` : ''}{wrong ? `, not ${tool.name}` : ''}"
 									title="Slot {tr.tray_id + 1} · {tr.type || '?'}{tr.label ? ' · ' + tr.label : ''}" onclick={() => (choice[i] = v)}>
 									<span class="swatch grid size-4 place-items-center text-3xs text-black" style:--swatch={tr.color || null}>{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
 								</Button>
 							{/each}
-							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} title="Auto (printer decides)" onclick={() => (choice[i] = 'auto')}>Auto</Button>
+							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} aria-pressed={choice[i] === 'auto'} title="Auto (printer decides)" onclick={() => (choice[i] = 'auto')}>Auto</Button>
 						</div>
 					</div>
 				{/each}
 				{#if warnings.length}
-					<p class="flex gap-2 text-xs text-warning"><TriangleAlert class="size-4 shrink-0" />{warnings.join(' ')}</p>
+					<p class="flex gap-2 text-xs text-warning" role="status"><TriangleAlert class="size-4 shrink-0" aria-hidden="true" />{warnings.join(' ')}</p>
 				{/if}
 			</div>
 		{/if}
@@ -229,9 +230,9 @@
 		{#if !httpPrinter}
 			<div class="space-y-2">
 				<div class="text-muted-foreground text-xs font-medium uppercase tracking-wider">Build plate</div>
-				<div class="grid grid-cols-2 gap-2">
-					<Button variant={!smooth ? 'default' : 'secondary'} onclick={() => (smooth = false)}>Textured (Side A)</Button>
-					<Button variant={smooth ? 'default' : 'secondary'} onclick={() => (smooth = true)}>Smooth (Side B)</Button>
+				<div class="grid grid-cols-2 gap-2" role="group" aria-label="Build plate">
+					<Button variant={!smooth ? 'default' : 'secondary'} aria-pressed={!smooth} onclick={() => (smooth = false)}>Textured (Side A)</Button>
+					<Button variant={smooth ? 'default' : 'secondary'} aria-pressed={smooth} onclick={() => (smooth = true)}>Smooth (Side B)</Button>
 				</div>
 			</div>
 			<div class="space-y-3">

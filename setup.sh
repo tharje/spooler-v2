@@ -20,6 +20,9 @@ echo "Installing dependencies…"
 # push), so those features quietly don't work without Docker.
 "$VENV/bin/pip" install --quiet -r "$DIR/requirements.txt"
 
+# The new pages at /new/: a release's ready build, or npm, or neither.
+"$DIR/scripts/install-web.sh"
+
 echo ""
 echo "=== Starting Spooler ==="
 echo "Open http://localhost:8080 in your browser"

@@ -145,16 +145,19 @@
 			{:else}
 				<ul class="divide-y">
 					{#each live.files.list as f (f.path)}
-						<li class="flex items-center gap-3 py-2.5">
+						<!-- On a phone the buttons go under the name, so the name can be read. -->
+						<li class="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 sm:flex-nowrap">
 							{#if f.is_dir}<Folder class="text-muted-foreground size-4 shrink-0" />{:else}<FileText class="text-muted-foreground size-4 shrink-0" />{/if}
-							<div class="min-w-0 flex-1">
+							<div class="min-w-0 flex-1 basis-[calc(100%-1.75rem)] sm:basis-auto">
 								<div class="truncate text-sm" title={f.path}>{fileName(f)}</div>
 								{#if !f.is_dir}<div class="text-muted-foreground text-xs">{size(f.size)}</div>{/if}
 							</div>
 							{#if !f.is_dir}
-								<Button size="sm" onclick={() => (live.printFile = f)}>Print</Button>
-								{#if queueOn}<Button size="sm" variant="secondary" title="Add to the print queue instead of starting it now" onclick={() => queueNext(f)}>Queue next</Button>{/if}
-								<Button size="sm" variant="ghost" class="text-danger hover:text-danger/80" onclick={() => remove(f)}>Delete</Button>
+								<div class="ml-7 flex items-center gap-2 sm:ml-0">
+									<Button size="sm" aria-label="Print {fileName(f)}" onclick={() => (live.printFile = f)}>Print</Button>
+									{#if queueOn}<Button size="sm" variant="secondary" aria-label="Queue next: {fileName(f)}" title="Add to the print queue instead of starting it now" onclick={() => queueNext(f)}>Queue next</Button>{/if}
+									<Button size="sm" variant="ghost" class="text-danger hover:text-danger/80" aria-label="Delete {fileName(f)}" onclick={() => remove(f)}>Delete</Button>
+								</div>
 							{/if}
 						</li>
 					{/each}

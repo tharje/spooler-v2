@@ -24,9 +24,9 @@ export default defineConfig({
 			},
 
 			adapter: adapter(),
-			// Spooler serves the build at /new/ next to the current frontend (http_handler.py).
+			// Spooler serves the build at / (http_handler.py; the current frontend is at /old/).
 			// Absolute asset paths, so the index.html fallback for app routes finds them.
-			paths: { base: '/new', relative: false },
+			paths: { base: '', relative: false },
 			alias: { '$lib': 'src/lib' }
 		})
 	]

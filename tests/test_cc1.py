@@ -212,6 +212,105 @@ async def _run_poller(printer, seconds, keep_talking=False):
         pass
 
 
+async def test_a_failed_connect_records_why_offline_and_a_good_one_clears_it(printer, monkeypatch):
+    import printers.cc1 as cc1_mod
+
+    async def no_broadcast():
+        pass
+
+    async def refuse(url, **kw):
+        raise ConnectionRefusedError("refused")
+
+    printer.connected = False
+    monkeypatch.setattr(cc1_mod, "ws_connect", refuse)
+    monkeypatch.setattr(printer, "_broadcast_state", no_broadcast)
+    await printer.connect()
+
+    d = printer.to_dict()
+    assert d["offline_reason"] == "refused" and d["offline_since"] is not None
+
+    class _Ws(_FakeWs):
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await asyncio.sleep(3600)      # stay connected until the task is cancelled
+
+    async def ok(url, **kw):
+        return _Ws()
+
+    monkeypatch.setattr(cc1_mod, "ws_connect", ok)
+    monkeypatch.setattr(printer, "_sync_spoolman_locations", lambda: None)
+    connecting = asyncio.create_task(printer.connect())
+    for _ in range(50):
+        if printer.connected:
+            break
+        await asyncio.sleep(0.01)
+
+    assert printer.connected
+    assert printer.to_dict()["offline_reason"] is None
+    assert printer.to_dict()["offline_since"] is None
+    connecting.cancel()
+    try:
+        await connecting
+    except asyncio.CancelledError:
+        pass
+
+
+async def test_a_cc1_that_drops_mid_stream_records_the_outage(printer, monkeypatch):
+    import printers.cc1 as cc1_mod
+
+    class _Ws(_FakeWs):
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise ConnectionResetError("reset by peer")
+
+    async def ok(url, **kw):
+        return _Ws()
+
+    async def no_broadcast():
+        pass
+
+    monkeypatch.setattr(cc1_mod, "ws_connect", ok)
+    monkeypatch.setattr(printer, "_broadcast_state", no_broadcast)
+    monkeypatch.setattr(printer, "_sync_spoolman_locations", lambda: None)
+    printer.connected = False
+    await printer.connect()
+
+    d = printer.to_dict()
+    assert d["offline_reason"] == "error" and d["offline_since"] is not None
+
+
+async def test_a_silent_cc1_keeps_its_reason_when_the_socket_finally_closes(printer, monkeypatch):
+    """The liveness watchdog marks "silent" and closes the socket; the connect
+    loop's own close must not overwrite that with a generic error."""
+    import printers.cc1 as cc1_mod
+
+    class _Ws(_FakeWs):
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            printer._mark_offline("silent")
+            raise StopAsyncIteration
+
+    async def ok(url, **kw):
+        return _Ws()
+
+    async def no_broadcast():
+        pass
+
+    monkeypatch.setattr(cc1_mod, "ws_connect", ok)
+    monkeypatch.setattr(printer, "_broadcast_state", no_broadcast)
+    monkeypatch.setattr(printer, "_sync_spoolman_locations", lambda: None)
+    printer.connected = False
+    await printer.connect()
+
+    assert printer.to_dict()["offline_reason"] == "silent"
+
+
 async def test_a_silent_cc1_is_marked_disconnected_and_its_socket_closed(printer, monkeypatch):
     import time
     broadcasts = _fast_liveness(monkeypatch, printer)
@@ -222,6 +321,7 @@ async def test_a_silent_cc1_is_marked_disconnected_and_its_socket_closed(printer
 
     assert printer.connected is False
     assert broadcasts == [False]
+    assert printer.to_dict()["offline_reason"] == "silent"
     assert ws.closed, "the dead socket must be closed so the reconnect loop takes over"
 
 

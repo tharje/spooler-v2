@@ -45,7 +45,7 @@ pinned="$(sed -n 's/^websockets==\(.*\)$/\1/p' requirements.txt)"
 actual="$(docker exec "$name" python3 -c "import websockets; print(websockets.__version__)")"
 [ "$pinned" = "$actual" ] || fail "websockets is $actual in the image but requirements.txt pins $pinned"
 
-# The new frontend is built into the image (served at /new/ after login).
+# The new frontend is built into the image (served at / after login).
 docker exec "$name" test -f web/build/index.html || fail "web/build/index.html is missing: the web stage did not build"
 
 echo "Smoke test passed: $image answers /api/health, version $expected, websockets $actual, and has the new frontend"
