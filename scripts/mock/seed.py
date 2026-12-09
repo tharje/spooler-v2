@@ -25,6 +25,8 @@ USERS = {"boss": "admin", "emma": "family"}
 PRINTERS = [
     {"id": "mock-cc1", "ip": "127.0.0.1", "name": "Mock CC1", "printer_type": "cc1",
      "access_code": "", "auto_light": False},
+    {"id": "mock-cc2", "ip": "127.0.0.1", "name": "Mock CC2", "printer_type": "cc2",
+     "access_code": "", "auto_light": False},
 ]
 FEATURES = {"job_queue": True, "print_requests": True, "advanced_control": True,
             "spoolman": False, "update_check": False}
