@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run Spooler against made-up printers, to try its buttons without a printer.
 
-    python3 scripts/mock_spooler.py            # http://127.0.0.1:8090/new/
+    python3 scripts/mock_spooler.py            # http://127.0.0.1:8090/
     python3 scripts/mock_spooler.py --minutes 1 --data /tmp/my-mock
 
 It fills a data folder with made-up printers, users, history and service
@@ -85,8 +85,8 @@ async def run(args: argparse.Namespace) -> int:
         env={**env, **{k: str(v) for k, v in ports.items()},
              "AUTH_ENABLED": "true", "HTTPS_ENABLED": "false"})
     web = Path(os.environ.get("SPOOLER_WEB_DIR") or ROOT / "web" / "build")
-    page = f"http://127.0.0.1:{args.port}/new/" if (web / "index.html").exists() else (
-        f"http://127.0.0.1:{args.port}/  (the new pages at /new/ need a build first: "
+    page = f"http://127.0.0.1:{args.port}/" if (web / "index.html").exists() else (
+        f"http://127.0.0.1:{args.port}/  (the previous pages: the new ones need a build first, "
         f"cd web && npm ci && npm run build)")
     print(f"\n  Spooler with made-up printers: {page}"
           f"\n  Sign in as boss (admin) or emma (family), password {seed.PASSWORD}"
