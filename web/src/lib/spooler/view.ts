@@ -116,6 +116,11 @@ export function reasonText(r: Reason) {
 	return { title: REASON_KIND[r.kind ?? ''] ?? 'Notice', by, detail };
 }
 
+/** The label for a stop or pause category ("filament_runout" -> "Filament runout"), or undefined. */
+export const categoryLabel = (c: string | null | undefined): string | undefined => (c ? REASON_CATEGORY[c] : undefined);
+/** Who paused or stopped it, as the card words it ("printer" -> "reported by printer"), or undefined. */
+export const initiatorLabel = (who: string | null | undefined): string | undefined => (who ? REASON_BY[who] : undefined);
+
 export function faultText(f: Omit<Reason, 'kind' | 'initiated_by'>): string {
 	return f.message || REASON_CATEGORY[f.category ?? 'unknown'] || REASON_CATEGORY.unknown;
 }
