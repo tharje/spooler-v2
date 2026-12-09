@@ -11,22 +11,16 @@
 	import { Label } from '$lib/components/ui/label/index.js';
 	import { Textarea } from '$lib/components/ui/textarea/index.js';
 	import { toast } from 'svelte-sonner';
-	import { ExternalLink, FileUp } from '@lucide/svelte';
+	import { FileUp } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import { queueCall } from './queue-api';
-	import { IMAGE, requestDates, requestHost, requestWhen, requestWho } from './requests';
+	import RequestDetails from './RequestDetails.svelte';
+	import { requestWhen, requestWho } from './requests';
 	import type { PrintRequest, QueueJob } from './types';
-	import { viewer } from './viewer.svelte';
 
 	let { r, jobs, onchange }: { r: PrintRequest; jobs: QueueJob[]; onchange: () => void } = $props();
 
 	const path = $derived(`/api/requests/${encodeURIComponent(r.id)}`);
-	const fileUrl = (name: string) => `${path}/files/${encodeURIComponent(name)}`;
-	const chips = $derived([r.colour, r.material, (r.quantity ?? 1) > 1 ? `×${r.quantity}` : ''].filter(Boolean));
-	const pics = $derived((r.files ?? []).filter((f) => IMAGE.test(f.name)));
-	const others = $derived((r.files ?? []).filter((f) => !IMAGE.test(f.name)));
-	const link = $derived(/^https?:\/\//i.test(r.link ?? '') ? r.link! : '');
-	const dates = $derived(requestDates(r, live.now * 1000));
 	const queueOn = $derived(live.enabled('job_queue'));
 
 	async function act(action: string, reply = '') {
@@ -90,24 +84,7 @@
 		<div class="text-muted-foreground text-xs">
 			From {requestWho(r)} · {requestWhen(r.created_at)}{#if r.email} · <a class="hover:text-foreground underline-offset-2 hover:underline" href="mailto:{r.email}">{r.email}</a>{/if}
 		</div>
-		{#if dates.length}
-			<div class="text-xs">{#each dates as d, i (i)}{i ? ' · ' : ''}<span class={d.late ? 'text-danger' : 'text-muted-foreground'}>{d.text}</span>{/each}</div>
-		{/if}
-		{#if link}<a class="text-primary flex w-fit items-center gap-1 text-xs hover:underline" href={link} target="_blank" rel="noopener noreferrer">{requestHost(link)}<ExternalLink class="size-3" /></a>{/if}
-		{#if chips.length}<div class="flex flex-wrap gap-1">{#each chips as c (c)}<Badge variant="outline">{c}</Badge>{/each}</div>{/if}
-		{#if r.note}<div class="bg-muted rounded-md px-2 py-1.5 text-sm whitespace-pre-wrap">{r.note}</div>{/if}
-		{#if pics.length}
-			<div class="flex flex-wrap gap-1.5">
-				{#each pics as f, i (f.name)}
-					<button type="button" aria-label="Show {f.name}" onclick={() => viewer.open(pics.map((x) => ({ src: fileUrl(x.name), alt: x.name })), i)}>
-						<img src={fileUrl(f.name)} alt={f.name} loading="lazy" class="bg-muted size-16 rounded-md object-cover" />
-					</button>
-				{/each}
-			</div>
-		{/if}
-		{#if others.length}<div class="flex flex-wrap gap-x-3 text-xs">{#each others as f (f.name)}<a class="text-primary hover:underline" href={fileUrl(f.name)} download>{f.name}</a>{/each}</div>{/if}
-		{#if r.reply}<div class="text-muted-foreground text-xs italic">“{r.reply}”</div>{/if}
-		{#if r.problem}<div class="text-danger text-xs">{r.problem}</div>{/if}
+		<RequestDetails {r} />
 		{#if r.stage === 'approved'}<div class="text-muted-foreground text-xs">Slice it and add the g-code: it goes into the queue</div>{/if}
 
 		<div class="mt-1.5 flex flex-wrap gap-1.5">

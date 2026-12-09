@@ -3,6 +3,7 @@ idle printer, and confirm_plate_cleared's upload+start."""
 
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -551,6 +552,34 @@ def test_confirm_plate_cleared_leaves_job_assigned_when_start_fails(tmp_path):
         run(job_queue.confirm_plate_cleared("p1"))
     job = job_queue.list_jobs()[0]
     assert job["status"] == "assigned" and job["error"]
+    assert printer._pending_job_id is None and printer._pending_owner is None
+
+
+def test_confirm_clears_the_pending_ids_on_an_unexpected_error(tmp_path):
+    printer = FakePrinter("p1")
+    state.printers["p1"] = printer
+    job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
+    job_queue.assign_ready_jobs()
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    printer.upload_file = boom
+    with pytest.raises(RuntimeError):
+        run(job_queue.confirm_plate_cleared("p1"))
+    assert printer._pending_job_id is None and printer._pending_owner is None
+
+
+def test_expire_clears_the_pending_ids_of_a_print_that_never_started(tmp_path):
+    _printing_on_p1(tmp_path)
+    printer = state.printers["p1"]
+    job = job_queue.list_jobs()[0]
+    assert printer._pending_job_id == job["id"]
+
+    job_queue.expire_unstarted(now=time.time() + job_queue.START_TIMEOUT_S + 1)
+
+    assert job_queue.list_jobs()[0]["status"] == "error"
+    assert printer._pending_job_id is None and printer._pending_owner is None
 
 
 def test_queued_file_keeps_its_print_info_for_the_start_dialog(tmp_path):

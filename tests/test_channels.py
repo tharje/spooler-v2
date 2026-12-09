@@ -13,6 +13,8 @@ import pytest
 import channels
 import dataset
 import features
+import persistence
+import prints
 import state
 
 
@@ -110,6 +112,17 @@ def _queued_printing_job(tmp_path, printer_id="p1"):
     return confirm_plate_cleared(printer_id)      # awaited by the caller
 
 
+async def test_a_print_event_notifies_the_print_registry():
+    import prints
+    seen = []
+    unsubscribe = prints.subscribe(seen.append)
+    state.publish("print_started", printer_id="p1",
+                  data={"filename": "a.gcode", "print_id": "h1"})
+    await _wait_for(lambda: seen)
+    assert seen == [{"printer_id": "p1", "print_id": "h1"}]
+    unsubscribe()
+
+
 async def test_print_started_marks_the_queued_job_as_printing(tmp_path):
     import job_queue
     features.set_enabled("job_queue", True)
@@ -142,9 +155,9 @@ async def test_a_queued_print_takes_its_reference_project_and_note_into_the_hist
     await _queued_printing_job(tmp_path)
     job_id = job_queue.list_jobs()[0]["id"]
     job_queue.update_job(job_id, {"reference": "ORD-1042", "project": "Garmin", "note": "tree support"})
-    state.publish("print_started", printer_id="p1", data={"filename": "a.gcode"})
+    state.publish("print_started", printer_id="p1", data={"filename": "a.gcode", "job_id": job_id})
     await state.publish_now("print_ended", printer_id="p1", data={"end_state": "complete", "error": None})
-    entry = {"id": "h1", "filename": "a.gcode"}
+    entry = {"id": "h1", "filename": "a.gcode", "queue_job_id": job_id}
     await state.publish_now("print_logging", printer_id="p1", data={"entry": entry})
     assert entry == {"id": "h1", "filename": "a.gcode", "queue_job_id": job_id,
                      "reference": "ORD-1042", "project": "Garmin", "note": "tree support"}
@@ -155,6 +168,51 @@ async def test_a_queued_print_takes_its_reference_project_and_note_into_the_hist
     assert saved["reference"] == "ORD-1043" and saved["project"] == "Garmin"
     job_queue.update_job(job_id, {"result": "failed"})               # the person's own verdict goes along too
     assert next(e for e in persistence.load_history() if e["id"] == "h1")["verdict"] == "failed"
+
+
+async def test_the_entry_base_builds_is_labeled_and_announced(tmp_path, monkeypatch):
+    """The entry base.py writes itself carries the job id, the queue labels it, and
+    the finished record is announced only after the append (so a re-read finds it)."""
+    import job_queue
+    from printers.base import PrinterConnection
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    features.set_enabled("spoolman", False)
+    await _queued_printing_job(tmp_path)
+    job_id = job_queue.list_jobs()[0]["id"]
+    job_queue.update_job(job_id, {"reference": "ORD-1042"})
+
+    monkeypatch.setattr("printers.base.get_spool_density", lambda printer_id: 1.24)
+    seen = []
+    off = prints.subscribe(lambda payload: seen.append(
+        (payload["print_id"], [e["id"] for e in persistence.load_history()])))
+
+    p = PrinterConnection("p1", "192.0.2.5", "Bench")
+    p._pending_job_id = job_id
+    p.status = {"PrintInfo": {"Status": 2, "Filename": "a.gcode"}}
+    await p._check_print_transition()
+    p.status = {"PrintInfo": {"Status": 9, "Filename": "a.gcode",
+                              "TotalExtrusion": 1000, "PrintTime": 60}}
+    await p._check_print_transition()
+    # The announcement is a fire-and-forget event; let its handler run before
+    # checking what the re-read saw.
+    await _wait_for(lambda: seen and seen[-1][0] in seen[-1][1])
+    off()
+
+    entry = persistence.load_history()[0]
+    assert entry["queue_job_id"] == job_id
+    assert entry["reference"] == "ORD-1042"
+    assert job_queue.list_jobs()[0]["history_id"] == entry["id"]
+    assert seen[-1][0] == entry["id"] and entry["id"] in seen[-1][1]
+
+
+async def test_a_runout_notifies_the_print_registry():
+    seen = []
+    off = prints.subscribe(seen.append)
+    state.publish("filament_runout", printer_id="p1", data={"print_id": "h1", "reason": {}})
+    await _wait_for(lambda: seen)
+    assert seen[-1] == {"printer_id": "p1", "print_id": "h1"}
+    off()
 
 
 async def test_a_print_not_from_the_queue_gets_no_labels(tmp_path):
@@ -171,7 +229,8 @@ async def test_a_print_not_from_the_queue_gets_no_labels(tmp_path):
 async def test_print_started_turns_the_auto_light_on(monkeypatch):
     from printers.base import PrinterConnection
     p = PrinterConnection("p1", "192.0.2.5", "Light")
-    p.auto_light, p.supports_light, p.connected = True, True, True
+    p.auto_light, p.connected = True, True
+    p.capabilities = frozenset({"light"})
     light_calls = []
 
     async def set_light(on):
@@ -186,7 +245,8 @@ async def test_print_started_turns_the_auto_light_on(monkeypatch):
 async def test_print_started_leaves_the_light_alone_when_auto_light_is_off(monkeypatch):
     from printers.base import PrinterConnection
     p = PrinterConnection("p1", "192.0.2.5", "Light")
-    p.auto_light, p.supports_light, p.connected = False, True, True
+    p.auto_light, p.connected = False, True
+    p.capabilities = frozenset({"light"})
     light_calls = []
 
     async def set_light(on):

@@ -3,6 +3,11 @@
 
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
+import { controlAvailable as controlPanelAvailable } from './control';
+import { service } from './service.svelte';
+import { history } from './history.svelte';
+import type { HistoryMessage } from './stats';
+import type { LedgerItem } from './spools';
 import type { PowerMessage, Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
 
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
@@ -23,6 +28,9 @@ class Live {
 	printers = $state<Record<string, Printer>>({});
 	spools = $state<Spool[]>([]);
 	queue = $state<QueueJob[]>([]);
+	// Filament deductions Spoolman hasn't taken yet (spoolman_ledger.py), and how many need a person.
+	ledger = $state<LedgerItem[]>([]);
+	ledgerAttention = $state(0);
 	user = $state<string | null>(null);
 	perms = $state<string[]>([]);
 	// The advanced-control dialog: the printer it is open for.
@@ -55,10 +63,6 @@ class Live {
 	// printer message: last_seen is server time. And a tick for "x ago" and staleness.
 	clockOffset = $state(0);
 	now = $state(Date.now() / 1000);
-	// Printers with a service reminder that is due (service_log), for the card notice.
-	serviceDue = $state<Set<string>>(new Set());
-	// The error code dialog: a code reported by a printer, from its card.
-	errorCode = $state<{ printerId: string; code: string } | null>(null);
 	// A light press shows the new state at once. The printer confirms a moment later.
 	lightPending = $state<Record<string, { on: boolean; until: number }>>({});
 	needsLogin = $state(false);
@@ -119,6 +123,9 @@ class Live {
 		if (this.enabled('webhook_buttons')) this.send({ action: 'list_buttons' });
 		this.loadSpools();
 		this.loadQueue();
+		this.loadLedger();
+		if (history.loaded) history.load();
+		this.loadService();
 	}
 
 	handle(msg: { type: string; [k: string]: unknown }) {
@@ -210,10 +217,20 @@ class Live {
 				break;
 			case 'ledger_update':
 				this.loadSpools();
+				if (typeof msg.attention === 'number') this.ledgerAttention = msg.attention;
+				this.loadLedger();
 				break;
 			// A print was logged: a queued job may have finished, as app-core.js reloads it.
 			case 'history_entry':
 				if (this.enabled('job_queue')) this.loadQueue();
+				// The print hours grew, so a reminder may have come due.
+				this.loadService();
+				history.apply(msg as unknown as HistoryMessage);
+				break;
+			// A reference was edited, or the end-of-print picture arrived.
+			case 'history_update':
+			case 'history_snapshot':
+				history.apply(msg as unknown as HistoryMessage);
 				break;
 		}
 	}
@@ -259,12 +276,8 @@ class Live {
 		return this.now + this.clockOffset;
 	}
 
-	async loadService() {
-		if (!this.enabled('service_log')) return;
-		const r = await fetch('/api/service').catch(() => null);
-		if (!r?.ok) return;
-		const d = await r.json();
-		this.serviceDue = new Set((d.tasks ?? []).filter((t: { due?: boolean }) => t.due).map((t: { printer_id: string }) => t.printer_id));
+	loadService() {
+		if (this.enabled('service_log')) service.load();
 	}
 
 	// The picture collection: the person's own verdict on the picture just taken.
@@ -303,9 +316,8 @@ class Live {
 		this.send({ action: 'list_files', printer_id: this.filesFor });
 	}
 
-	// The same check as controlAvailable() in public/app-control.js.
 	controlAvailable(p: Printer): boolean {
-		return !!this.features.advanced_control?.enabled && this.perms.includes('printer.advanced') && (p.capabilities ?? []).length > 0;
+		return controlPanelAvailable(p, !!this.features.advanced_control?.enabled, this.perms);
 	}
 
 	lightOn(p: Printer): boolean {
@@ -355,6 +367,19 @@ class Live {
 	async loadSpools() {
 		const r = await fetch('/api/spoolman/api/v1/spool').catch(() => null);
 		if (r?.ok) this.spools = await r.json();
+	}
+
+	async loadLedger() {
+		if (!this.enabled('spoolman')) {
+			this.ledger = [];
+			this.ledgerAttention = 0;
+			return;
+		}
+		const r = await fetch('/api/spoolman-ledger').catch(() => null);
+		if (!r?.ok) return;
+		const d = await r.json();
+		this.ledger = d.items ?? [];
+		this.ledgerAttention = d.summary?.attention ?? 0;
 	}
 
 	async loadQueue() {

@@ -185,11 +185,11 @@ def test_supports_upload_flags():
     from printers.cc2 import CC2Connection
     from printers.moonraker import MoonrakerConnection
     from printers.prusa import PrusaConnection
-    assert CC1Connection.supports_upload and MoonrakerConnection.supports_upload
-    assert PrusaConnection.supports_upload
-    assert CC2Connection.supports_upload  # follows Elegoo's SDK; unverified on hardware
+    assert "upload" in CC1Connection.capabilities and "upload" in MoonrakerConnection.capabilities
+    assert "upload" in PrusaConnection.capabilities
+    assert "upload" in CC2Connection.capabilities  # follows Elegoo's SDK; unverified on hardware
     from printers.base import PrinterConnection
-    assert not PrinterConnection.supports_upload
+    assert "upload" not in PrinterConnection.capabilities
     assert CC2Connection("id", "1.2.3.4", "n").to_dict()["supports_upload"] is True
 
 

@@ -12,6 +12,7 @@ import time
 
 import gcode
 import state
+from capabilities import CONTROL_CAPABILITIES
 from features import is_enabled
 from persistence import (
     FILAMENT_DENSITY, append_history, filament_mm_to_grams, save_snapshot, update_history_entry,
@@ -246,19 +247,22 @@ class PrinterConnection:
     # rather than a counter: a stopped print then keeps only what was seen while
     # it ran, not the closing figure.
     estimated_filament: bool = False
-    # Subclasses that implement upload_file() set this True; the UI disables
-    # the upload button for printers where it stays False.
-    supports_upload: bool = False
-    # Subclasses that can switch the chamber light from Spooler set this True
-    # and implement set_light(); the auto-light option is only offered then.
-    supports_light: bool = False
+    # Read-only aliases for the "upload" and "light" capabilities, kept for
+    # 2.x consumers until 3.0. The capability set is the only declaration.
+    @property
+    def supports_upload(self) -> bool:
+        return "upload" in self.capabilities
+
+    @property
+    def supports_light(self) -> bool:
+        return "light" in self.capabilities
     # Filament slots in the printer's tray unit (Canvas/AMS); 0 when it has
     # none. The adapters that do override it — consumers read the canonical
     # key instead of checking the printer brand.
     tray_slots: int = 0
     # Advanced control (T12). Empty until the protocol commands are verified on
     # a real printer; see control.py for how they are checked.
-    capabilities: frozenset = frozenset()   # temp_nozzle, temp_bed, temp_chamber, fan_part, fan_aux, fan_chamber, move, home, home_axes (per-axis homing)
+    capabilities: frozenset = frozenset()   # names in capabilities.py; see that registry for the meaning of each
     limits: dict = {}                       # {"nozzle": {"max": 300, "assumed": True}, ...}
     controls_verified: bool = False
 
@@ -304,6 +308,9 @@ class PrinterConnection:
         self.mainboard_id = mainboard_id
         self.printer_type = printer_type
         self.access_code  = access_code
+        # The class set is the default; a connection may narrow or extend it
+        # after it knows the firmware, so capabilities are per connection.
+        self.capabilities = frozenset(self.capabilities)
         self.connected    = False
         self.status: dict = {}
         self.attrs: dict  = {}
@@ -374,6 +381,7 @@ class PrinterConnection:
         # Set by the start action just before the printer reports the print, then
         # captured when the "print started" event fires.
         self._pending_owner: str | None = None
+        self._pending_job_id: str | None = None   # the queue job starting this print, if any
         self._current_print_owner: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
@@ -445,7 +453,11 @@ class PrinterConnection:
     def to_dict(self) -> dict:
         pi = self._decoded_printinfo()
         filament_mm = pi.get("TotalExtrusion", 0) or 0
-        filename = pi.get("Filename") or (self._acct.filename if self._acct is not None else "") or ""
+        filename = self._filename_for(pi)
+        display_state = classify_display_state(self.connected, pi.get("Status"), self._is_busy_between_prints())
+        estimated_mm = self._live_estimate_mm(pi, filename, display_state)
+        if estimated_mm > 0:
+            filament_mm = estimated_mm
         pauses, pause_layers = self._pauses(filename)
         # Replace raw PrintInfo (may have hex-encoded SDCP keys) with decoded version
         # so the browser can read plain field names like Filename directly.
@@ -466,8 +478,7 @@ class PrinterConnection:
             "mainboard_id":    self.mainboard_id,
             "connected":       self.connected,
             "status":          status,
-            "state":           classify_display_state(
-                                   self.connected, pi.get("Status"), self._is_busy_between_prints()),
+            "state":           display_state,
             "state_reason":    self.state_reason,
             "standalone_fault": self.standalone_fault,
             "phase":           self.phase if self.connected else "",   # stale once the printer is gone
@@ -485,6 +496,7 @@ class PrinterConnection:
             "supports_light":  self.supports_light,
             "auto_light":      self.auto_light and self.supports_light,
             "capabilities":    sorted(self.capabilities),
+            "control_available": bool(self.capabilities & CONTROL_CAPABILITIES),
             "limits":          self.limits,
             "controls_verified": self.controls_verified,
             "upload_unsupported_reason": None if self.supports_upload else self.upload_unsupported_reason,
@@ -492,6 +504,9 @@ class PrinterConnection:
             "dataset":         dataset.status_for(self.id),
             "filament_mm":     round(filament_mm, 1),
             "filament_g":      filament_mm_to_grams(filament_mm, self.filament_density),
+            # True when filament_mm/filament_g are the slicer's estimate scaled to the
+            # layers printed, because the printer reports no extrusion counter.
+            "filament_estimated": estimated_mm > 0,
             # The file on the bed and what the slicer says it needs in total
             # (None when Spooler never saw it, e.g. a slicer-direct print).
             "filename":           filename,
@@ -532,6 +547,29 @@ class PrinterConnection:
             # by spoolman.rebuild_tray_spools). A memory read: the printer
             # layer never talks to Spoolman. [] when no tray is linked.
             "tray_spools":     list(state.tray_spools.get(self.id) or []),
+        }
+
+    def print_context(self) -> dict:
+        """The running print's session facts, for the print registry.
+
+        Public on purpose: the registry reads this instead of the printer's
+        private fields. The layer counts are None when the printer has not
+        reported them and 0 when it reported 0 (#190)."""
+        acct = self._acct
+        pi = self._decoded_printinfo()
+        current = pi.get("CurrentLayer")
+        total = pi.get("TotalLayer")
+        started = acct.started_at if acct is not None else None
+        if started is None:
+            started = self._print_start_time
+        return {
+            "print_id": acct.print_id if acct is not None else None,
+            "job_id": acct.job_id if acct is not None else None,
+            "owner": self._current_print_owner,
+            "started_at": started,
+            "current_layer": current if isinstance(current, (int, float)) and not isinstance(current, bool) else None,
+            "total_layers": total if isinstance(total, (int, float)) and not isinstance(total, bool) else None,
+            "pauses": [dict(p) for p in self._current_print_pauses],
         }
 
     def save_accounting_now(self) -> None:
@@ -656,6 +694,25 @@ class PrinterConnection:
         layers = int(layers) if isinstance(layers, (int, float)) else None
         return pauses, layers
 
+    def _filename_for(self, pi: dict) -> str:
+        """The file on the bed: what the printer reports, else the accounting's
+        filename (a slicer-direct print the printer doesn't name)."""
+        return pi.get("Filename") or (self._acct.filename if self._acct is not None else "") or ""
+
+    def _pause_matches_the_file(self) -> bool:
+        """True when the file planned a pause at the printer's current layer.
+
+        A slicer's M600 (after ``;PAUSE_PRINT``) has no Spooler command and no
+        printer hint behind it, so without this it reads as "unknown". The
+        file's pauses are the same `gcode_pauses` the card draws."""
+        pi = self._decoded_printinfo()
+        layer = pi.get("CurrentLayer")
+        filename = self._filename_for(pi)
+        if not isinstance(layer, int) or not filename:
+            return False
+        pauses, _ = self._pauses(filename)
+        return any(p.get("layer") == layer for p in pauses)
+
     # A printer revising its time-left estimate by five minutes or more in one
     # update looks like a UI bug ("1 min left" then "22 min left"), so it is
     # logged where the jump happened instead of being guessed about later.
@@ -697,21 +754,41 @@ class PrinterConnection:
                 grams = filament_mm_to_grams(float(mm), self.filament_density)
         return round(float(grams), 1) if grams and float(grams) > 0 else None
 
-    def _estimated_file_mm(self, filename: str, completed: bool) -> float:
-        """The slicer's filament estimate for `filename` in mm (0 if Spooler never
-        saw the file), scaled to the layers printed when the print didn't finish."""
+    @staticmethod
+    def _file_mm(filename: str) -> float:
+        """The slicer's filament estimate for the whole of `filename` in mm, or 0
+        when Spooler never saw the file."""
         meta = gcode.cached_meta(filename)
         mm = meta.get("filament_used_mm") or 0
         if not mm and meta.get("filament_used_g"):
             density = meta.get("filament_density") or FILAMENT_DENSITY
             mm = meta["filament_used_g"] / filament_mm_to_grams(1000, density) * 1000
+        return float(mm or 0)
+
+    def _estimated_file_mm(self, filename: str, completed: bool) -> float:
+        """The slicer's filament estimate for `filename` in mm (0 if Spooler never
+        saw the file), scaled to the layers printed when the print didn't finish."""
+        mm = self._file_mm(filename)
         if not mm:
             return 0.0
         if completed:
-            return float(mm)
+            return mm
         if self._max_total_layer > 0:
-            return float(mm) * min(1.0, self._max_current_layer / self._max_total_layer)
+            return mm * min(1.0, self._max_current_layer / self._max_total_layer)
         return 0.0
+
+    def _live_estimate_mm(self, pi: dict, filename: str, state: str) -> float:
+        """Filament used so far, for a printer that reports no extrusion counter
+        (the CC1 on its 1.4.x firmware): the same estimate the history books
+        when the print ends, the file's total scaled to the layers printed.
+        0 when the printer has a counter, nothing is printing, or the file is unknown."""
+        if "TotalExtrusion" in pi or not filename or state not in ("printing", "pausing", "paused"):
+            return 0.0
+        total = max(pi.get("TotalLayer", 0) or 0, self._max_total_layer)
+        if total <= 0:
+            return 0.0
+        layer = max(pi.get("CurrentLayer", 0) or 0, self._max_current_layer)
+        return self._file_mm(filename) * min(1.0, layer / total)
 
     def _save_accounting(self, force: bool = False) -> None:
         a = self._acct
@@ -736,16 +813,21 @@ class PrinterConnection:
             acct.start_spool = info.get("spool_id")
             self._save_accounting(force=True)
 
-    async def _queue_print_ended(self, cur_status: int | None) -> None:
+    async def _queue_print_ended(self, cur_status: int | None,
+                                 acct: PrintAccounting | None = None) -> None:
         """Tell the print queue the print here is over, via the bus. Awaited
         (publish_now): the queue must be updated before the history entry
         goes out — the browsers reload the queue when it arrives, and must
-        see the already-closed job (the awaited dispatch mode)."""
+        see the already-closed job (the awaited dispatch mode).
+
+        `acct` lets the orphan path (the print ended while Spooler was down)
+        carry the saved accounting's ids; it has no live one."""
         end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
         reason = self.state_reason
         message = reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None
         await state.publish_now("print_ended", printer_id=self.id,
-                                data={"end_state": end_state, "error": message})
+                                data={"end_state": end_state, "error": message,
+                                      **self._print_ids(acct)})
 
     async def _flush_orphaned_accounting(self, saved: PrintAccounting) -> None:
         """Spooler was down when a print ended. Deduct what it had seen so far,
@@ -947,6 +1029,13 @@ class PrinterConnection:
         except Exception as e:
             log.warning(f"[Printer {self.name}] Service reminder skipped: {type(e).__name__}")
 
+    def _print_ids(self, acct: PrintAccounting | None = None) -> dict:
+        """The running print's identity, for the lifecycle payloads."""
+        if acct is None:
+            acct = self._acct
+        return {"print_id": acct.print_id if acct is not None else None,
+                "job_id": acct.job_id if acct is not None else None}
+
     def _notify_reason(self, reason: dict) -> None:
         """A new pause/error reason was just recorded: publish it, with the
         cause as facts. Pauses started from Spooler itself aren't news."""
@@ -954,11 +1043,14 @@ class PrinterConnection:
         if kind == "pause" and reason.get("initiated_by") == "spooler":
             return
         if cat == "filament_runout" and kind in ("pause", "error"):
-            state.publish("filament_runout", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "high"})
+            state.publish("filament_runout", printer_id=self.id, printer=self.to_dict(),
+                          data={"reason": reason, "priority": "high", **self._print_ids()})
         elif kind == "error":
-            state.publish("print_error", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "urgent"})
+            state.publish("print_error", printer_id=self.id, printer=self.to_dict(),
+                          data={"reason": reason, "priority": "urgent", **self._print_ids()})
         elif kind == "pause":
-            state.publish("print_paused", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "high"})
+            state.publish("print_paused", printer_id=self.id, printer=self.to_dict(),
+                          data={"reason": reason, "priority": "high", **self._print_ids()})
 
     def _track_connection_for_notifications(self) -> None:
         """Delayed 'printer offline' and 'printer back online' notices."""
@@ -1029,9 +1121,11 @@ class PrinterConnection:
                               and time.time() - self._last_spooler_cmd_at <= 15)
                 state.publish("print_cancelled", printer_id=self.id, printer=self.to_dict(),
                               data={"filename": fname,
-                                    "initiated_by": "spooler" if recent_cmd else "printer"})
+                                    "initiated_by": "spooler" if recent_cmd else "printer",
+                                    **self._print_ids()})
             else:
-                state.publish("print_complete", printer_id=self.id, printer=self.to_dict(), data={"filename": fname})
+                state.publish("print_complete", printer_id=self.id, printer=self.to_dict(),
+                              data={"filename": fname, **self._print_ids()})
 
         # Idle for the hot-nozzle warning: no print, the machine itself idle too,
         # and that for a while (a print starting passes through "no print").
@@ -1213,6 +1307,8 @@ class PrinterConnection:
                 initiated_by = "spooler"
             elif hint.get("message") or hint.get("code"):
                 initiated_by = "printer"
+            elif kind == "pause" and self._pause_matches_the_file():
+                initiated_by = "gcode"
             else:
                 initiated_by = "unknown"
             self.state_reason = {
@@ -1234,6 +1330,16 @@ class PrinterConnection:
                     "initiated_by": initiated_by,
                     "category":     self.state_reason["category"],
                 })
+        elif (kind == "pause" and self.state_reason.get("initiated_by") == "unknown"
+              and self._pause_matches_the_file()):
+            # The frame that first says "pausing" still reports the layer it is
+            # leaving; once the planned layer arrives, the exact match lands.
+            # Upgrade only — a Spooler/printer attribution is never replaced.
+            self.state_reason["initiated_by"] = "gcode"
+            for p in reversed(self._current_print_pauses):
+                if p["until"] is None:
+                    p["initiated_by"] = "gcode"
+                    break
 
     def _check_standalone_fault(self, display_state: str) -> None:
         """A fault code can appear while the printer is doing something that
@@ -1307,11 +1413,13 @@ class PrinterConnection:
             if cur_status == 9 and pi.get("Filename") == saved.filename:
                 saved.observe(pi.get("TotalExtrusion", 0) or 0)
             await self._flush_orphaned_accounting(saved)
-            await self._queue_print_ended(cur_status)
+            await self._queue_print_ended(cur_status, saved)
             asyncio.create_task(self._auto_light(False))      # light-off is machine sequencing (end choreography), not a channel call
-        elif first_status and now_active:
+        elif first_status and now_active and self._pending_job_id is None and self._pending_owner is None:
             # First thing seen after (re)start is a print in progress: carry on
-            # where we left off instead of treating it as a new print.
+            # where we left off instead of treating it as a new print. A pending
+            # job/owner cannot come from before a restart (it is in memory only),
+            # so it is a print the queue just started and that poll saw first.
             if saved is not None and (not saved.filename or not pi.get("Filename")
                                       or saved.filename == pi.get("Filename")):
                 self._acct = saved
@@ -1333,6 +1441,8 @@ class PrinterConnection:
             self._current_print_pauses = []
             self._current_print_owner = self._pending_owner
             self._pending_owner = None
+            job_id = self._pending_job_id
+            self._pending_job_id = None
             self._print_start_time = time.time()
             self._max_total_layer   = pi.get("TotalLayer", 0) or 0
             self._max_current_layer = pi.get("CurrentLayer", 0) or 0
@@ -1342,12 +1452,16 @@ class PrinterConnection:
             # transition, so adapters whose counters reset there would otherwise
             # debit the previous print's figure to this one.
             self._reset_per_print_extrusion()
+            # The accounting (and its print id) exists before the event, so both
+            # carry the same identity the history entry will use.
+            acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
+                                   started_at=self._print_start_time, job_id=job_id)
+            self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
-                          data={"filename": pi.get("Filename") or ""})
-            self._acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
-                                         started_at=self._print_start_time)
+                          data={"filename": pi.get("Filename") or "",
+                                "print_id": acct.print_id, "job_id": job_id})
             self._save_accounting(force=True)
-            asyncio.create_task(self._capture_start_spool(self._acct))
+            asyncio.create_task(self._capture_start_spool(acct))
         elif self._acct is not None and now_active:
             self._observe_extrusion()
 
@@ -1417,6 +1531,7 @@ class PrinterConnection:
                     "error_message": reason["message"] if reason and reason["kind"] == "error" and reason["message"] else None,
                     "initiated_by":  reason["initiated_by"] if reason else None,
                     "owner":         self._current_print_owner,
+                    "queue_job_id":  acct.job_id,
                     "pauses":        list(self._current_print_pauses),
                     "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))
                                       if self._print_start_time else None),
@@ -1434,6 +1549,10 @@ class PrinterConnection:
                 # Last word before it's saved: a queue job adds its reference, project and note.
                 await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
                 await loop.run_in_executor(None, append_history, entry)
+                # The record is readable now; announce it after the write, not
+                # at print_ended (where it is still the running one).
+                state.publish("print_record_changed", printer_id=self.id,
+                              data={"print_id": entry["id"]})
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()
                 label = {"complete": "Completed", "error": "Error"}.get(end_state, "Cancelled")
@@ -1446,7 +1565,9 @@ class PrinterConnection:
                     per = acct.finish()
                     used = await self._record_deductions(acct, per, density)
                     if used:
-                        loop.run_in_executor(None, update_history_entry, entry["id"], {"spools": used})
+                        await loop.run_in_executor(None, update_history_entry, entry["id"], {"spools": used})
+                        state.publish("print_record_changed", printer_id=self.id,
+                                      data={"print_id": entry["id"]})
                     clear_active(self.id)
             self._acct = None
             self._current_print_owner = None

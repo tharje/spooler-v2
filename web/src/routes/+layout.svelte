@@ -12,6 +12,7 @@
 	import Footer from '$lib/spooler/Footer.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { navItems } from '$lib/spooler/nav.svelte';
+	import { requests } from '$lib/spooler/requests.svelte';
 	import { Menu, WifiOff } from '@lucide/svelte';
 	import type { LayoutProps } from './$types';
 
@@ -23,6 +24,11 @@
 	// One connection to Spooler for every page.
 	onMount(() => {
 		if (!signIn) live.start();
+	});
+
+	// The menu counts new print requests for whoever handles them.
+	$effect(() => {
+		if (requests.allowed) requests.load();
 	});
 
 	const tabs = $derived(navItems().filter((n) => n.tab));
@@ -68,7 +74,7 @@
 				<a href={n.href} data-sveltekit-reload={n.old ? '' : undefined} aria-current={n.active ? 'page' : undefined}
 					class="relative flex flex-col items-center gap-1 py-2 text-2xs {n.active ? 'text-primary' : 'text-muted-foreground'}">
 					<n.icon class="size-5" />{n.label}
-					{#if n.count}<Badge class="absolute left-1/2 top-1 ml-2 h-4 min-w-4 justify-center px-1 text-3xs">{n.count}</Badge>{/if}
+					{#if n.count}<Badge class="absolute left-1/2 top-1 ml-2 h-4 min-w-4 justify-center px-1 py-0 text-3xs leading-none">{n.count}</Badge>{/if}
 				</a>
 			{/each}
 		</nav>

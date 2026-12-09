@@ -9,6 +9,8 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
+	import { service } from './service.svelte';
+	import { resolve } from '$app/paths';
 	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, isActive, isPaused, isPrinting, isStale, model, pauses, reasonText, singleSpool, slots, stateOf } from './view';
 
 	let { p, spools }: { p: Printer; spools: Spool[] } = $props();
@@ -46,6 +48,8 @@
 		{ label: 'Bed', now: p.bed_temp, target: p.bed_target, tone: 'text-warning' },
 		{ label: 'Chamber', now: p.chamber_temp, target: p.chamber_target, tone: 'text-info' }
 	]);
+	// The printer's error code panel on the Service page, opened at this code.
+	const codeHref = (code: string | number) => `${resolve('/service/printer')}?id=${encodeURIComponent(p.id)}&code=${encodeURIComponent(String(code))}`;
 </script>
 
 <Card.Root size="sm" class="gap-0 py-0">
@@ -62,8 +66,8 @@
 					<a href="https://github.com/tharje/spooler-v2/issues" target="_blank" rel="noopener" class="text-warning hover:underline"
 						title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">⚠ untested firmware</a>
 				{/if}
-				{#if live.enabled('service_log') && live.serviceDue.has(p.id)}
-					<span class="flex items-center gap-1 text-warning" title="A service reminder is due. See the service logbook."><Wrench class="size-3" />service due</span>
+				{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
+					<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="flex items-center gap-1 text-warning hover:underline" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
 				{/if}
 			</Card.Description>
 		</div>
@@ -77,7 +81,7 @@
 			{#if p.state_reason.action}<div class="text-muted-foreground mt-1">{p.state_reason.action}</div>{/if}
 			{#if p.state_reason.code != null}
 				{#if live.enabled('service_log')}
-					<button class="text-muted-foreground hover:text-foreground mt-1 underline-offset-2 hover:underline" title="What this code means" onclick={() => (live.errorCode = { printerId: p.id, code: String(p.state_reason?.code) })}>Code: {p.state_reason.code} ›</button>
+					<a class="text-muted-foreground hover:text-foreground mt-1 block underline-offset-2 hover:underline" title="What this code means" href={codeHref(p.state_reason.code)}>Code: {p.state_reason.code} ›</a>
 				{:else}<div class="text-muted-foreground mt-1">Code: {p.state_reason.code}</div>{/if}
 			{/if}
 		</div>
@@ -87,7 +91,7 @@
 			{#if p.standalone_fault.action}<div class="text-muted-foreground mt-1">{p.standalone_fault.action}</div>{/if}
 			{#if p.standalone_fault.code != null}
 				{#if live.enabled('service_log')}
-					<button class="text-muted-foreground hover:text-foreground mt-1 underline-offset-2 hover:underline" title="What this code means" onclick={() => (live.errorCode = { printerId: p.id, code: String(p.standalone_fault?.code) })}>Code: {p.standalone_fault.code} ›</button>
+					<a class="text-muted-foreground hover:text-foreground mt-1 block underline-offset-2 hover:underline" title="What this code means" href={codeHref(p.standalone_fault.code)}>Code: {p.standalone_fault.code} ›</a>
 				{:else}<div class="text-muted-foreground mt-1">Code: {p.standalone_fault.code}</div>{/if}
 			{/if}
 		</div>

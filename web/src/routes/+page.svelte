@@ -10,7 +10,6 @@
 	import FileBrowser from '$lib/spooler/FileBrowser.svelte';
 	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
 	import AddPrinterDialog from '$lib/spooler/AddPrinterDialog.svelte';
-	import ErrorCodeDialog from '$lib/spooler/ErrorCodeDialog.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { queueCounts } from '$lib/spooler/nav.svelte';
 	import { isActive } from '$lib/spooler/view';
@@ -91,4 +90,4 @@
 <FileBrowser />
 <PrintOptions />
 <AddPrinterDialog />
-<ErrorCodeDialog />
+

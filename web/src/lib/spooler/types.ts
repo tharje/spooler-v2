@@ -62,6 +62,7 @@ export type Printer = {
 	upload_unsupported_reason?: string | null;
 	// Advanced control (control.py): what this printer can do, and its limits.
 	capabilities?: string[];
+	control_available?: boolean;
 	limits?: Record<string, { max?: number; assumed?: boolean; idle_only?: boolean }>;
 	controls_verified?: boolean;
 	supports_light?: boolean;
@@ -78,6 +79,8 @@ export type Printer = {
 	server_time: number;
 	filament_g: number;
 	filament_planned_g: number | null;
+	// True when filament_g/filament_mm are the slicer's estimate (no extrusion counter on the printer).
+	filament_estimated?: boolean;
 	gcode_pauses: { layer: number; z?: number | string }[];
 	nozzle_temp: number;
 	nozzle_target: number;
@@ -163,6 +166,7 @@ export type PrintRequest = {
 	files?: { name: string; size?: number }[];
 	reply?: string;
 	problem?: string;
+	notify?: boolean;
 	job_id?: string | null;
 	job?: { id: string; filename?: string; status: string; printer_id?: string | null } | null;
 	estimate?: { start: number | null; end: number | null } | null;
@@ -222,7 +226,7 @@ export type FileInfo = {
 
 export type Reason = {
 	kind?: 'pause' | 'stop' | 'error';
-	initiated_by?: 'spooler' | 'printer' | 'unknown';
+	initiated_by?: 'spooler' | 'printer' | 'gcode' | 'unknown';
 	category?: string;
 	message?: string;
 	action?: string;

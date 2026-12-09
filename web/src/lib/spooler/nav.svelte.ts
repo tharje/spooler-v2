@@ -6,6 +6,9 @@ import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, C
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { live } from './live.svelte';
+import { requestsBadge } from './requests';
+import { requests } from './requests.svelte';
+import { service } from './service.svelte';
 
 export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; old: boolean; active: boolean; count?: number; tab?: boolean };
 
@@ -32,10 +35,12 @@ export function navItems(): NavItem[] {
 		item(LayoutGrid, 'Printers', resolve('/'), { tab: true }),
 		...on('job_queue', item(ListOrdered, 'Queue', resolve('/queue'), { count: q.waiting + q.inbox, tab: true })),
 		// Requests also needs a permission to ask for prints or to handle them.
-		...(['print.request', 'requests.manage'].some((p) => live.perms.includes(p)) ? on('print_requests', oldPage(Heart, 'Requests', 'requests', { tab: true })) : []),
-		...on('spoolman', oldPage(Disc3, 'Spools', 'spools', { tab: true })),
-		...on('statistics', oldPage(ChartColumn, 'Stats', 'stats')),
-		...on('service_log', oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined })),
+		...(['print.request', 'requests.manage'].some((p) => live.perms.includes(p))
+			? on('print_requests', item(Heart, 'Requests', resolve('/requests'), { tab: true, count: requestsBadge(requests.list, requests.manage) || undefined }))
+			: []),
+		...on('spoolman', item(Disc3, 'Spools', resolve('/spools'), { tab: true, count: live.ledgerAttention || undefined })),
+		...on('statistics', item(ChartColumn, 'Stats', resolve('/stats'))),
+		...on('service_log', item(Wrench, 'Service', resolve('/service'), { count: service.dueTotal || undefined })),
 		item(Settings, 'Settings', resolve('/settings'))
 	];
 }
