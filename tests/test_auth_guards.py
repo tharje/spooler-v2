@@ -178,6 +178,7 @@ def test_external_printer_list_exposes_state_only(monkeypatch):
     status, body = _call("GET", "/api/external/v1/printers", key)
     item = json.loads(body)["items"][0]
     assert status == 200 and set(item) == {"id", "name", "type", "connected", "state",
+                                          "offline_reason", "offline_since",
                                           "gcode_pauses", "gcode_layers", "trays"}
     assert b"s3cret" not in body and b"10.9.9.9" not in body
 

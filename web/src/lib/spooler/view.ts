@@ -19,6 +19,24 @@ export const STATE: Record<string, { label: string; tone: string; live: boolean 
 
 export const stateOf = (p: Printer) => STATE[p.state] ?? STATE.unknown;
 
+// Why a printer is unreachable, as printers/base.py classifies it. Short
+// enough for the camera placeholder at 360 px; unknown codes stay quiet.
+const OFFLINE_TEXT: Record<string, string> = {
+	refused: 'connection refused',
+	timeout: 'not answering',
+	unreachable: 'no route',
+	auth: 'access code refused',
+	silent: 'stopped reporting',
+	error: 'connection error'
+};
+
+/** "Printer offline — no route", or "" while connected. */
+export function offlineText(p: Printer): string {
+	if (p.connected) return '';
+	const why = p.offline_reason ? OFFLINE_TEXT[p.offline_reason] : '';
+	return why ? `Printer offline — ${why}` : 'Printer offline';
+}
+
 export const isPrinting = (p: Printer) => ['printing', 'preparing'].includes(p.state);
 export const isPaused = (p: Printer) => ['paused', 'pausing'].includes(p.state);
 

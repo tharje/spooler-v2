@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 import state
-from printers.base import PrinterConnection
+from printers.base import PrinterConnection, classify_offline_reason
 from uploads import UploadError, forward_timeout, put_file
 from printers.protocol import CMD_PAUSE, CMD_RESUME, CMD_STOP
 
@@ -80,6 +80,7 @@ class PrusaConnection(PrinterConnection):
                 fail_streak = 0
                 if not self.connected:
                     self.connected = True
+                    self._mark_online()
                     log.info(f"[Printer {self.name}] Connected!")
                     self._track_connection_for_notifications()
                     await self._fetch_version()
@@ -91,6 +92,7 @@ class PrusaConnection(PrinterConnection):
                 fail_streak += 1
                 if self.connected or fail_streak == 1:
                     log.warning(f"[Printer {self.name}] Error: {e}")
+                self._mark_offline(classify_offline_reason(e))
                 if self.connected:
                     self.connected = False
                     await self._broadcast_state()

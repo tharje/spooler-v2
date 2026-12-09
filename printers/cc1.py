@@ -11,7 +11,7 @@ from typing import Any
 
 import state
 from persistence import dump_raw_message
-from printers.base import PrinterConnection
+from printers.base import PrinterConnection, classify_offline_reason
 from uploads import CC1_UPLOAD_CHUNK, UploadError, forward_timeout, post_multipart_chunked
 from printers.protocol import (
     CMD_ATTRS, CMD_CAMERA, CMD_CANVAS, CMD_HOME_AXIS, CMD_LIGHT, CMD_LIST_FILES, CMD_MOVE_AXIS, CMD_SET_STATUS,
@@ -127,6 +127,7 @@ class CC1Connection(PrinterConnection):
             self.ws = await ws_connect(url, ping_interval=None)
             self._mark_seen()       # the handshake is the printer talking
             self.connected = True
+            self._mark_online()
             self._warned_slots = False
             log.info(f"[Printer {self.name}] Connected!")
             await self._broadcast_state()
@@ -138,6 +139,7 @@ class CC1Connection(PrinterConnection):
             loop.run_in_executor(None, self._sync_spoolman_locations)
         except Exception as e:
             self._plog(f"Connection failed: {e}")
+            self._mark_offline(classify_offline_reason(e))
             if " 500" in str(e):
                 # The CC1 accepts at most 5 WebSocket clients and answers the
                 # 6th with HTTP 500 "too many client" (reported by pycentauri).
@@ -226,6 +228,7 @@ class CC1Connection(PrinterConnection):
         reconnect loop in `start()` takes over and finds it when it is back."""
         log.info(f"[Printer {self.name}] No answer for {STATUS_SILENCE_S} s — marking disconnected")
         self.connected = False
+        self._mark_offline("silent")
         await self._broadcast_state()
         ws = self.ws
         if ws is not None:

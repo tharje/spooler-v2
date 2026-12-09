@@ -7,7 +7,9 @@ Subclasses (CC1Connection, CC2Connection, …) must implement:
 """
 
 import asyncio
+import errno
 import logging
+import socket
 import time
 
 import gcode
@@ -90,6 +92,30 @@ def classify_print_transition(prev_status, cur_status) -> str | None:
     if cur_status in _END_STATUSES and prev_status in PRINTING_STATUSES | PAUSED_STATUSES:
         return "end"
     return None
+
+
+# Why a printer is unreachable, as a small code the state can carry. Deliberately
+# never the exception's message: that can contain the IP, access code or a serial,
+# and printer state is what browsers, Home Assistant and the external API see.
+OFFLINE_REASONS = frozenset({"refused", "timeout", "unreachable", "auth", "silent", "error"})
+
+
+def classify_offline_reason(exc: BaseException) -> str:
+    """The reason code for a failed connect or poll."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, ConnectionRefusedError):
+        return "refused"
+    if isinstance(exc, socket.gaierror):
+        return "unreachable"
+    # aiomqtt's MqttCodeError carries the MQTT reason code: 4/5 mean the
+    # user name, password or authorisation was refused.
+    if getattr(exc, "rc", None) in (4, 5):
+        return "auth"
+    if isinstance(exc, OSError) and exc.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH,
+                                                  errno.EHOSTDOWN, errno.ENETDOWN):
+        return "unreachable"
+    return "error"
 
 
 # ── Normalized display state ─────────────────────────────────────────────────
@@ -312,6 +338,11 @@ class PrinterConnection:
         # after it knows the firmware, so capabilities are per connection.
         self.capabilities = frozenset(self.capabilities)
         self.connected    = False
+        # Why the last connection attempt failed, as a code (see
+        # classify_offline_reason); cleared by a successful connect. Exposed
+        # only while disconnected, and never the exception's message.
+        self.offline_reason: str | None = None
+        self.offline_since: float | None = None   # epoch seconds, start of this outage
         self.status: dict = {}
         self.attrs: dict  = {}
         self.camera_url: str | None = None
@@ -477,6 +508,8 @@ class PrinterConnection:
             "has_access_code": bool(self.access_code),
             "mainboard_id":    self.mainboard_id,
             "connected":       self.connected,
+            "offline_reason":  None if self.connected else self.offline_reason,
+            "offline_since":   None if self.connected else self.offline_since,
             "status":          status,
             "state":           display_state,
             "state_reason":    self.state_reason,
@@ -611,6 +644,20 @@ class PrinterConnection:
         if seen is None or now - seen >= _PLOG_HEARTBEAT_S:
             log.info(f"[Printer {self.name}] {msg}")
             self._plog_seen[msg] = now
+
+    def _mark_offline(self, reason: str) -> None:
+        """Record why the connection is down. Only the code goes into the state;
+        the exception's message stays out of it (it can name the address). The
+        outage start is kept for the whole outage, so retries do not move it."""
+        reason = reason if reason in OFFLINE_REASONS else "error"
+        if self.offline_since is None:
+            self.offline_since = time.time()
+        self.offline_reason = reason
+
+    def _mark_online(self) -> None:
+        """A connection succeeded: the previous outage's reason no longer applies."""
+        self.offline_reason = None
+        self.offline_since = None
 
     # ── Subclass contract ──────────────────────────────────────────────────────
 

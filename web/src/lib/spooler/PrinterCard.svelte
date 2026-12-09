@@ -11,7 +11,7 @@
 	import { live } from './live.svelte';
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
-	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, isActive, isPaused, isPrinting, isStale, model, pauses, reasonText, singleSpool, slots, stateOf } from './view';
+	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, isActive, isPaused, isPrinting, isStale, model, offlineText, pauses, reasonText, singleSpool, slots, stateOf } from './view';
 
 	let { p, spools }: { p: Printer; spools: Spool[] } = $props();
 
@@ -113,7 +113,7 @@
 			<div class="text-muted-foreground grid size-full place-items-center p-4 text-center text-sm">
 				<div class="flex flex-col items-center gap-2">
 					<VideoOff class="size-6" />
-					{#if !p.connected}Printer offline
+					{#if !p.connected}{offlineText(p)}
 					{:else if p.camera_connected === false}Camera not connected on printer
 					{:else if camFailed}No camera feed. If it stays dark, the printer's camera service may have stopped: power cycle the printer.
 					{:else}No camera feed{/if}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, reasonText, singleSpool, slots, speed, stateOf } from './view';
+import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, offlineText, reasonText, singleSpool, slots, speed, stateOf } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -49,6 +49,18 @@ describe('state', () => {
 	it('labels a known state, and falls back to Unknown', () => {
 		expect(stateOf(printer({ state: 'printing' })).label).toBe('Printing');
 		expect(stateOf(printer({ state: 'something-new' })).label).toBe('Unknown');
+	});
+
+	it('says why a printer is offline, and falls back to plain offline', () => {
+		expect(offlineText(printer({ connected: false, offline_reason: 'refused' }))).toBe(
+			'Printer offline — connection refused'
+		);
+		expect(offlineText(printer({ connected: false, offline_reason: 'silent' }))).toBe(
+			'Printer offline — stopped reporting'
+		);
+		expect(offlineText(printer({ connected: false, offline_reason: 'something-new' }))).toBe('Printer offline');
+		expect(offlineText(printer({ connected: false }))).toBe('Printer offline');
+		expect(offlineText(printer({ connected: true, offline_reason: 'refused' }))).toBe('');
 	});
 
 	it('counts a pause as an active print, but not as printing', () => {

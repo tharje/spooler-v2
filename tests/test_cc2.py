@@ -402,6 +402,7 @@ async def test_a_silent_printer_is_marked_disconnected_without_the_socket(printe
         pass
 
     assert printer.connected is False and broadcasts == [False]
+    assert printer.to_dict()["offline_reason"] == "silent"
 
 
 async def test_a_printer_that_talks_again_is_marked_connected(printer, monkeypatch):
@@ -855,6 +856,7 @@ async def test_cc2_outage_lines_log_once_while_the_printer_is_off(monkeypatch, c
     out = capsys.readouterr().out
     assert out.count("Connecting via MQTT") == 1, out
     assert out.count("MQTT failed") == 1, out
+    assert p.to_dict()["offline_reason"] == "refused" and p.to_dict()["offline_since"] is not None
 
 
 def test_a_large_time_left_revision_is_logged_with_its_layer(printer, caplog):
