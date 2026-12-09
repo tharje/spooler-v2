@@ -104,6 +104,16 @@ def test_classify_offline_reason(exc, expected):
     assert classify_offline_reason(exc) == expected
 
 
+@pytest.mark.parametrize("connack_rc", [4, 5])
+def test_classify_offline_reason_from_paho_auth_errors(connack_rc):
+    """paho-mqtt 2.x turns CONNACK 4/5 into ReasonCode values 134/135, not 4/5;
+    the check must follow the library, not the old raw numbers."""
+    from paho.mqtt.client import convert_connack_rc_to_reason_code
+    from aiomqtt.exceptions import MqttConnectError
+    assert classify_offline_reason(
+        MqttConnectError(convert_connack_rc_to_reason_code(connack_rc))) == "auth"
+
+
 # ── _check_print_transition (integration of the above into PrinterConnection) ─
 
 @pytest.fixture

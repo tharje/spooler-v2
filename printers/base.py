@@ -108,9 +108,10 @@ def classify_offline_reason(exc: BaseException) -> str:
         return "refused"
     if isinstance(exc, socket.gaierror):
         return "unreachable"
-    # aiomqtt's MqttCodeError carries the MQTT reason code: 4/5 mean the
-    # user name, password or authorisation was refused.
-    if getattr(exc, "rc", None) in (4, 5):
+    # aiomqtt's MqttCodeError carries the MQTT reason code: 4/5 on paho 1.x,
+    # but paho 2.x maps CONNACK 4/5 to ReasonCode values 134/135.
+    rc = getattr(exc, "rc", None)
+    if getattr(rc, "value", rc) in (4, 5, 134, 135):
         return "auth"
     if isinstance(exc, OSError) and exc.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH,
                                                   errno.EHOSTDOWN, errno.ENETDOWN):

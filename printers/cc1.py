@@ -158,10 +158,12 @@ class CC1Connection(PrinterConnection):
             return
 
         self._canvas_poll_task = asyncio.create_task(self._keepalive_poller())
+        dropped: Exception | None = None
         try:
             async for raw in self.ws:
                 await self._handle_message(raw)
         except Exception as e:
+            dropped = e
             log.info(f"[Printer {self.name}] Disconnected: {e}")
         finally:
             if self._canvas_poll_task:
@@ -171,6 +173,11 @@ class CC1Connection(PrinterConnection):
                 except asyncio.CancelledError:
                     pass
             self.connected = False
+            # The outage starts now, not at the next failed connect. The liveness
+            # watchdog may already have marked it "silent" before closing the
+            # socket, so a reason that is already set wins.
+            if self.offline_reason is None:
+                self._mark_offline(classify_offline_reason(dropped) if dropped else "error")
             self.ws = None
             await self._broadcast_state()
 
