@@ -3,6 +3,7 @@
 
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
+import { controlAvailable as controlPanelAvailable } from './control';
 import type { LedgerItem } from './spools';
 import type { PowerMessage, Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
 
@@ -310,9 +311,8 @@ class Live {
 		this.send({ action: 'list_files', printer_id: this.filesFor });
 	}
 
-	// The same check as controlAvailable() in public/app-control.js.
 	controlAvailable(p: Printer): boolean {
-		return !!this.features.advanced_control?.enabled && this.perms.includes('printer.advanced') && (p.capabilities ?? []).length > 0;
+		return controlPanelAvailable(p, !!this.features.advanced_control?.enabled, this.perms);
 	}
 
 	lightOn(p: Printer): boolean {

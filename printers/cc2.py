@@ -156,7 +156,8 @@ class CC2Connection(PrinterConnection):
     # (1028 temperatures, 1030 fans, 1026 home, 1027 move, 1032 leveling,
     # 1034 PID, 1033 resonance test). Limits are assumed, not taken from Elegoo.
     controls_verified = True
-    capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper"})
+    capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper",
+                              "upload", "light", "layer"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True},
               # Firmware refuses box_fan (error 1009) while printing
@@ -669,9 +670,6 @@ class CC2Connection(PrinterConnection):
     # Verified on a real CC2 (fw 02.01.00.00) by the owner, 2026-10-08. Follows what
     # Elegoo's own elegoo-link SDK (the library ElegooSlicer uses) does -- chunked
     # PUT /upload on port 80, see uploads.put_file_chunked and spooler-cc2-research.md.
-    supports_upload = True
-    supports_light = True
-
     async def set_light(self, on: bool) -> bool:
         return await self.send_cmd(CMD_LIGHT, {"LightStatus": {"SecondLight": bool(on)}})
 

@@ -102,7 +102,7 @@ class CC1Connection(PrinterConnection):
     # Leveling, PID and the resonance test exist in the firmware but have no
     # SDCP command. Limits are assumed (printer.cfg allows more).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber",
-                              "move", "home", "home_axes"})
+                              "move", "home", "home_axes", "upload", "light", "layer"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True}}
 
@@ -233,9 +233,6 @@ class CC1Connection(PrinterConnection):
                 await ws.close()
             except Exception as e:
                 log.debug("[Printer %s] closing the silent socket: %s", self.name, e)
-
-    supports_upload = True
-    supports_light = True
 
     async def set_light(self, on: bool) -> bool:
         return await self.send_cmd(CMD_LIGHT, {"LightStatus": {"SecondLight": bool(on), "RgbLight": [0, 0, 0]}})

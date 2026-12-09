@@ -62,6 +62,7 @@ export type Printer = {
 	upload_unsupported_reason?: string | null;
 	// Advanced control (control.py): what this printer can do, and its limits.
 	capabilities?: string[];
+	control_available?: boolean;
 	limits?: Record<string, { max?: number; assumed?: boolean; idle_only?: boolean }>;
 	controls_verified?: boolean;
 	supports_light?: boolean;
