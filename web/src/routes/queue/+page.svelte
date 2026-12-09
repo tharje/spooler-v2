@@ -4,30 +4,30 @@
 	// done with its share, filter, and act on each job.
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
-	import * as Select from '$lib/components/ui/select/index.js';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Progress } from '$lib/components/ui/progress/index.js';
-	import { Textarea } from '$lib/components/ui/textarea/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Progress } from '#lib/components/ui/progress/index.js';
+	import { Textarea } from '#lib/components/ui/textarea/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ChevronDown, Upload } from '@lucide/svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { queueUi } from '$lib/spooler/queue-ui.svelte';
-	import JobCard from '$lib/spooler/JobCard.svelte';
-	import ProjectChip from '$lib/spooler/ProjectChip.svelte';
-	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
-	import RequestCard from '$lib/spooler/RequestCard.svelte';
-	import * as ToggleGroup from '$lib/components/ui/toggle-group/index.js';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { queueUi } from '#lib/spooler/queue-ui.svelte.js';
+	import JobCard from '#lib/spooler/JobCard.svelte';
+	import ProjectChip from '#lib/spooler/ProjectChip.svelte';
+	import PrintOptions from '#lib/spooler/PrintOptions.svelte';
+	import RequestCard from '#lib/spooler/RequestCard.svelte';
+	import * as ToggleGroup from '#lib/components/ui/toggle-group/index.js';
 	import Board from './Board.svelte';
-	import { inboxRequests, inboxWhat, linkableJobs } from '$lib/spooler/requests';
+	import { inboxRequests, inboxWhat, linkableJobs } from '#lib/spooler/requests.js';
 	import {
 		PRIORITIES, dueFromInput, projectsByState, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
-	} from '$lib/spooler/queue';
-	import type { PrintRequest, QueueJob } from '$lib/spooler/types';
+	} from '#lib/spooler/queue.js';
+	import type { PrintRequest, QueueJob } from '#lib/spooler/types.js';
 
 	// Print requests waiting for a decision or their g-code, for whoever handles
 	// them. New ones show up while the page is open, as in app-requests.js.

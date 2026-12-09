@@ -3,8 +3,8 @@
 	// public/app-spools.js, with html5-qrcode (loaded only when it opens). The
 	// live camera needs HTTPS; without it, or without a camera, a photo of the
 	// barcode is read instead.
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Camera, CircleAlert } from '@lucide/svelte';
 

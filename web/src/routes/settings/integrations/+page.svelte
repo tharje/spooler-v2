@@ -4,15 +4,15 @@
 	// picture collection, where each value comes from, Test connection, Save,
 	// and the server setup that only .env can change.
 	import { onMount } from 'svelte';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Switch } from '$lib/components/ui/switch/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ChevronRight, LoaderCircle } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
 
 	type Field = { key: string; label: string; type: string; value?: string | number | boolean; set?: boolean; locked?: boolean; source?: 'env' | 'ui' | 'default' };
 	type Test = { ok: boolean; message: string } | null;

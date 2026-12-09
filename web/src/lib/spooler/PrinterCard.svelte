@@ -1,12 +1,12 @@
 <script lang="ts">
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Progress } from '$lib/components/ui/progress/index.js';
-	import { Separator } from '$lib/components/ui/separator/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Progress } from '#lib/components/ui/progress/index.js';
+	import { Separator } from '#lib/components/ui/separator/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
 	import { Clock, Layers, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb } from '@lucide/svelte';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
 	import { service } from './service.svelte';

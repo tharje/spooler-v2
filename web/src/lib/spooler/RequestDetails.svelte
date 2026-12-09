@@ -4,7 +4,7 @@
 	// and number, the note, pictures and files, the queue job, the reply and a
 	// problem. Shared by the queue's Inbox card and the Requests page; compact
 	// (on the board) counts the pictures and leaves the note out.
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Clock, Download, ExternalLink, Image, Printer, TriangleAlert } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import { IMAGE, requestDates, requestHost } from './requests';

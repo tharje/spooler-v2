@@ -4,10 +4,10 @@
 	// searchable by number. A code asked for (from the printer card) is opened,
 	// marked and scrolled to.
 	import { untrack } from 'svelte';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
 	import { ChevronRight, CircleAlert, Search } from '@lucide/svelte';
 	import { categoryName, codeIssueUrl, filterCodes, type ErrorCode, type ErrorEntry } from './service';
 

@@ -2,11 +2,11 @@
 	// Adding a spool to Spoolman, like the Add Spool modal in public/app-spools.js:
 	// scan or type its barcode (EAN) to fill in what the database knows, or pick
 	// brand and material; then brand, filament and spool are made in Spoolman.
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import * as Select from '$lib/components/ui/select/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ScanBarcode } from '@lucide/svelte';
 	import { live } from './live.svelte';

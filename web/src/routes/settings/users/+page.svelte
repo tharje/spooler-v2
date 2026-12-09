@@ -2,19 +2,19 @@
 	// Users and roles, as public/app-users.js. Shown to users.manage; every
 	// write goes through /api/users and /api/roles, which the server guards too.
 	import { onMount } from 'svelte';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Tabs from '$lib/components/ui/tabs/index.js';
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Tabs from '#lib/components/ui/tabs/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 	import { toast } from 'svelte-sonner';
 	import { UserPlus, Plus, LoaderCircle } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
-	import PrinterPicker from '$lib/spooler/PrinterPicker.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import PrinterPicker from '#lib/spooler/PrinterPicker.svelte';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
 
 	type User = { username: string; role: string; printers: string[] | '*' | null };
 	type Role = { name: string; label?: string; permissions: string[]; all?: boolean; printers: string[] | '*'; all_printers?: boolean; builtin?: boolean; protected?: boolean; in_use?: number };

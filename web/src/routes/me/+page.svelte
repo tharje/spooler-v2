@@ -4,15 +4,15 @@
 	// my queue jobs and commands, and the account.
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Progress } from '$lib/components/ui/progress/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Progress } from '#lib/components/ui/progress/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Star, Timer, Spool, Handshake, LoaderCircle } from '@lucide/svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
-	import { signOut } from '$lib/spooler/account';
-	import { theme } from '$lib/spooler/theme.svelte';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
+	import { signOut } from '#lib/spooler/account.js';
+	import { theme } from '#lib/spooler/theme.svelte.js';
 
 	type Me = {
 		user: string | null;

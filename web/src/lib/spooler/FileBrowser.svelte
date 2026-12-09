@@ -1,11 +1,11 @@
 <script lang="ts">
 	// The files on a printer: print one (with options), queue it, delete it, or
 	// upload a new one. Like the file browser in public/app-files.js.
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Progress } from '$lib/components/ui/progress/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Progress } from '#lib/components/ui/progress/index.js';
 	import { toast } from 'svelte-sonner';
 	import { FileText, Folder, RefreshCw, Upload, LoaderCircle } from '@lucide/svelte';
 	import { live } from './live.svelte';

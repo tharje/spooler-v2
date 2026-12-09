@@ -6,21 +6,21 @@
 	// &code=<code> (from the printer card) opens the error codes at that code.
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import * as Select from '$lib/components/ui/select/index.js';
-	import * as Tabs from '$lib/components/ui/tabs/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
+	import * as Tabs from '#lib/components/ui/tabs/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ChevronLeft, Plus, Trash2 } from '@lucide/svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { service } from '$lib/spooler/service.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
-	import { PRESETS, kindLabel, printerErrors, printerParts, serviceTab, type Part, type ServiceTab } from '$lib/spooler/service';
-	import ServicePart from '$lib/spooler/ServicePart.svelte';
-	import ErrorCodes from '$lib/spooler/ErrorCodes.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { service } from '#lib/spooler/service.svelte.js';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
+	import { PRESETS, kindLabel, printerErrors, printerParts, serviceTab, type Part, type ServiceTab } from '#lib/spooler/service.js';
+	import ServicePart from '#lib/spooler/ServicePart.svelte';
+	import ErrorCodes from '#lib/spooler/ErrorCodes.svelte';
 
 	const on = $derived(live.enabled('service_log'));
 	$effect(() => {
