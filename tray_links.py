@@ -5,6 +5,10 @@ here, so a link made either way saves the same, tells the same listeners and
 moves the spool's Spoolman location the same way. It also keeps the open
 questions ("several spools match this slot: which one?"), which any link to
 that slot answers.
+
+Every change goes through one lock. Auto-link holds it from its decision to
+its last question, so a link made by hand in between waits and answers the
+new question instead of being overwritten by it.
 """
 
 import asyncio
@@ -12,6 +16,20 @@ import asyncio
 import state
 from persistence import save_tray_map
 from spoolman import spoolman_release, spoolman_set_location
+
+
+lock = asyncio.Lock()
+
+
+def reset() -> None:
+    """A fresh lock (tests run each case in its own event loop)."""
+    global lock
+    lock = asyncio.Lock()
+
+
+def tray_link(printer_id: str, tray_id):
+    """The spool linked to the tray, or None."""
+    return (state.tray_map.get(printer_id) or {}).get(str(tray_id))
 
 
 async def set_tray_link(printer_id: str, tray_id, spool_id, *,
@@ -22,6 +40,14 @@ async def set_tray_link(printer_id: str, tray_id, spool_id, *,
     release_previous=False keeps the previous spool's Spoolman location: for a
     spool that is being linked to another tray at the same time, whose new
     location must not race with a release of the old one."""
+    async with lock:
+        return await set_tray_link_held(printer_id, tray_id, spool_id,
+                                        release_previous=release_previous)
+
+
+async def set_tray_link_held(printer_id: str, tray_id, spool_id, *,
+                             release_previous: bool = True):
+    """set_tray_link for a caller that already holds `lock`."""
     loop = asyncio.get_running_loop()
     key = str(tray_id)
     links = state.tray_map.setdefault(printer_id, {})

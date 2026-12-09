@@ -72,12 +72,12 @@ def env(monkeypatch):
         return index
     monkeypatch.setattr(canvas_autolink.spoolman, "fetch_spool_index", fetch)
 
-    real = tray_links.set_tray_link
+    real = tray_links.set_tray_link_held
 
     async def recording(pid, tray_id, spool_id, **kw):
         calls["links"].append((pid, str(tray_id), spool_id, kw.get("release_previous", True)))
         return await real(pid, tray_id, spool_id, **kw)
-    monkeypatch.setattr(canvas_autolink, "set_tray_link", recording)
+    monkeypatch.setattr(canvas_autolink, "set_tray_link_held", recording)
     return calls
 
 
@@ -232,6 +232,29 @@ async def test_linking_the_slot_by_hand_answers_the_question(env):
     await tray_links.set_tray_link("p", 0, 22)
     assert state.tray_choices == {} and state.tray_map == {"p": {"0": 22}}
     assert {"type": "printer_update", "printer": {"id": "p", "tray_choices": {}}} in env["sent"]
+
+
+async def test_a_hand_link_made_while_auto_link_works_stays_answered(env, monkeypatch):
+    # Auto-link pauses inside its first link (slot 2 gets spool 5); a Link
+    # Spool for slot 1 arrives then. Auto-link's question for slot 1 must not
+    # come back after the person has answered it.
+    await canvas_autolink.on_status(_payload("p", RAPID_RED, RAINBOW))
+    paused, go = asyncio.Event(), asyncio.Event()
+
+    async def slow_first(*a, **k):
+        if not paused.is_set():
+            paused.set()
+            await go.wait()
+    monkeypatch.setattr(state, "publish_now", slow_first)
+    auto = asyncio.create_task(canvas_autolink.on_status(_payload("p", BLACK_PETG, GRAY_PLA)))
+    await paused.wait()
+    by_hand = asyncio.create_task(tray_links.set_tray_link("p", 0, 22))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    go.set()
+    await asyncio.gather(auto, by_hand)
+    assert state.tray_map == {"p": {"0": 22, "1": 5}}
+    assert state.tray_choices == {}
 
 
 async def test_unlinking_the_slot_by_hand_answers_it_too(env):

@@ -31,7 +31,8 @@ from collections import Counter
 import features
 import spoolman
 import state
-from tray_links import broadcast_printer, set_tray_choices, set_tray_link
+import tray_links
+from tray_links import broadcast_printer, set_tray_choices, set_tray_link_held, tray_link
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ def reset() -> None:
     _emptied.clear()
     state.tray_choices.clear()
     _lock = asyncio.Lock()
+    tray_links.reset()
 
 
 def norm_color(value) -> str | None:
@@ -71,7 +73,7 @@ def norm_color(value) -> str | None:
 
 
 def _slot(key) -> str:
-    """A tray key as the slot number people see (key '3' is slot 4)."""
+    """A tray id or key as the slot number people see (3 or '3' is slot 4)."""
     try:
         return str(int(key) + 1)
     except (TypeError, ValueError):
@@ -189,7 +191,7 @@ async def on_status(payload: dict) -> None:
         try:
             index = await asyncio.to_thread(spoolman.fetch_spool_index)
         except Exception as e:
-            slots = ", ".join(str(tid + 1) for tid in changed)
+            slots = ", ".join(_slot(tid) for tid in changed)
             log.warning(f"[Canvas auto-link] {pid} slot {slots} changed, but Spoolman "
                         f"is unreachable ({e}): link it with Link Spool")
             return
@@ -197,10 +199,17 @@ async def on_status(payload: dict) -> None:
 
 
 async def _apply(pid: str, changed: dict, index: dict, pulled: set) -> None:
+    # Held from the decision to the last question: a Link Spool made meanwhile
+    # waits, then answers the question instead of being undone by it.
+    async with tray_links.lock:
+        await _apply_held(pid, changed, index, pulled)
+
+
+async def _apply_held(pid: str, changed: dict, index: dict, pulled: set) -> None:
     plan, ask, clear = {}, {}, set()
     for tid, tray in changed.items():
         found = candidates(tray, index)
-        current = (state.tray_map.get(pid) or {}).get(str(tid))
+        current = tray_link(pid, tid)
         what = f"{tray.get('material')} {norm_color(tray.get('color'))}"
         if current is not None and current not in found:
             spool = index.get(current)
@@ -210,17 +219,17 @@ async def _apply(pid: str, changed: dict, index: dict, pulled: set) -> None:
             else:
                 # Only the color differs, and colors are loose: keep the link and ask.
                 ask[tid] = sorted({current, *found})
-                log.info(f"[Canvas auto-link] {pid} slot {tid + 1} is now {what}: linked "
+                log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)} is now {what}: linked "
                          f"spool {current} has another color, asking which one")
                 continue
         if len(found) == 1:
             plan[tid] = found[0]
         elif found:
             ask[tid] = found
-            log.info(f"[Canvas auto-link] {pid} slot {tid + 1} is now {what}: "
+            log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)} is now {what}: "
                      f"spools {', '.join(map(str, found))} match, asking which one")
         else:
-            log.info(f"[Canvas auto-link] {pid} slot {tid + 1} is now {what}: no spool matches")
+            log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)} is now {what}: no spool matches")
 
     # Two slots that changed together and match the same one spool: ask both.
     counts = Counter(plan.values())
@@ -233,23 +242,23 @@ async def _apply(pid: str, changed: dict, index: dict, pulled: set) -> None:
     # race with setting its new location.
     moving = set(plan.values())
     for tid in clear - plan.keys():
-        current = (state.tray_map.get(pid) or {}).get(str(tid))
-        await set_tray_link(pid, tid, None, release_previous=current not in moving)
-        log.info(f"[Canvas auto-link] {pid} slot {tid + 1}: unlinked spool {current}, "
+        current = tray_link(pid, tid)
+        await set_tray_link_held(pid, tid, None, release_previous=current not in moving)
+        log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: unlinked spool {current}, "
                  f"which was pulled out or has another material")
     for tid, sid in plan.items():
         key = str(tid)
-        current = (state.tray_map.get(pid) or {}).get(key)
+        current = tray_link(pid, key)
         if current != sid:
-            await set_tray_link(pid, tid, sid, release_previous=current not in moving)
-            log.info(f"[Canvas auto-link] {pid} slot {tid + 1}: linked spool {sid}")
+            await set_tray_link_held(pid, tid, sid, release_previous=current not in moving)
+            log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: linked spool {sid}")
         # The spool is in this slot now, so no other slot holds it, on any printer.
         for other_pid, links in list(state.tray_map.items()):
             for other_key, other_sid in list(links.items()):
                 if other_sid == sid and (other_pid, other_key) != (pid, key):
-                    await set_tray_link(other_pid, other_key, None, release_previous=False)
+                    await set_tray_link_held(other_pid, other_key, None, release_previous=False)
                     log.info(f"[Canvas auto-link] {other_pid} slot {_slot(other_key)}: "
-                             f"unlinked spool {sid} (now in {pid} slot {tid + 1})")
+                             f"unlinked spool {sid} (now in {pid} slot {_slot(tid)})")
 
     # Last, because a link above answers (drops) the slot's question.
     shown = False

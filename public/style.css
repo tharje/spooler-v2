@@ -501,7 +501,7 @@ main {
   font-style: italic;
 }
 /* A slot that needs a look: Canvas auto-link asks which spool, or none is linked. */
-.canvas-tray-warn { border-color: rgba(234,179,8,.6); background: rgba(234,179,8,.08); }
+.canvas-tray-warn { border-color: color-mix(in srgb, var(--yellow) 60%, transparent); background: color-mix(in srgb, var(--yellow) 8%, transparent); }
 .canvas-tray-warn-text { color: var(--text); font-weight: 600; }
 .canvas-offline .canvas-tray-offline { opacity: .75; }
 .canvas-offline .canvas-tray-count { font-style: italic; }
