@@ -20,7 +20,7 @@ venv/bin/ruff check .
 venv/bin/pytest
 ```
 
-To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript in `public/`, with no build step, and a SvelteKit + shadcn-svelte app in `web/` that Docker builds for you (so running Spooler still needs no Node).
+To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is a SvelteKit + shadcn-svelte app in `web/`, served at `/`; Docker builds it for you, so running Spooler still needs no Node. The previous frontend, plain HTML, CSS and JavaScript in `public/`, is at `/old/` for one release, and at `/` when `web/` isn't built.
 
 ## Optional tooling
 

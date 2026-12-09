@@ -36,7 +36,7 @@ jobs:
       - name: Run tests
         run: pytest
 
-  # The new frontend (web/): type check and build. Spooler serves the build at /new/.
+  # The new frontend (web/): type check and build. Spooler serves the build at /.
   web:
     runs-on: ubuntu-latest
     defaults:
