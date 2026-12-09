@@ -84,7 +84,8 @@ export type Printer = {
 	filament_planned_g: number | null;
 	// True when filament_g/filament_mm are the slicer's estimate (no extrusion counter on the printer).
 	filament_estimated?: boolean;
-	gcode_pauses: { layer: number; z?: number | string }[];
+	// pct: the slicer's time position of the pause (0–100), when its M73 lines give one.
+	gcode_pauses: { layer: number; z?: number | string | null; pct?: number | null }[];
 	nozzle_temp: number;
 	nozzle_target: number;
 	bed_temp: number;

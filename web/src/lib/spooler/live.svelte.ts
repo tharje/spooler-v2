@@ -74,7 +74,8 @@ class Live {
 	start() {
 		this.connect();
 		this.loadUser();
-		this.loadFeatures().then(() => this.loadService());
+		// Spools and the ledger wait for the features: with Spoolman off its routes answer 403.
+		this.loadFeatures().then(() => this.loadOptional());
 		setInterval(() => (this.now = Date.now() / 1000), 5000);
 		document.addEventListener('visibilitychange', () => {
 			if (document.visibilityState !== 'visible') return;
@@ -192,6 +193,7 @@ class Live {
 			}
 			case 'features_changed':
 				this.applyFeatures(msg.features as Feature[]);
+				this.loadOptional();
 				break;
 			case 'cc2_discovered':
 				// A CC2 needs its access code before it can be added: offer to.
@@ -280,6 +282,19 @@ class Live {
 		if (this.enabled('service_log')) service.load();
 	}
 
+	// What depends on a feature switch, once the switches are known.
+	loadOptional() {
+		this.loadService();
+		this.loadSpools();
+		this.loadLedger();
+	}
+
+	// Spoolman is optional, and "not known yet" counts as off here: unlike a
+	// hidden button, asking it costs a request the server refuses.
+	#spoolmanOn(): boolean {
+		return this.features.spoolman?.enabled === true;
+	}
+
 	// The picture collection: the person's own verdict on the picture just taken.
 	async markPicture(printerId: string, label: 'ok' | 'failed') {
 		const r = await fetch('/api/dataset/label', {
@@ -365,12 +380,16 @@ class Live {
 	}
 
 	async loadSpools() {
+		if (!this.#spoolmanOn()) {
+			this.spools = [];
+			return;
+		}
 		const r = await fetch('/api/spoolman/api/v1/spool').catch(() => null);
 		if (r?.ok) this.spools = await r.json();
 	}
 
 	async loadLedger() {
-		if (!this.enabled('spoolman')) {
+		if (!this.#spoolmanOn()) {
 			this.ledger = [];
 			this.ledgerAttention = 0;
 			return;

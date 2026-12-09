@@ -141,6 +141,8 @@ cd spooler-v2
 ./setup.sh
 ```
 
+Check out a release (`git checkout v2.4.2`) to get its pages without Node: `setup.sh` downloads that release's ready build and checks it. Between releases it builds them with `npm` if Node is installed, and otherwise starts with the previous pages at `/`.
+
 Spoolman needs to run separately — see [Spoolman docs](https://github.com/Donkie/Spoolman).
 
 ---

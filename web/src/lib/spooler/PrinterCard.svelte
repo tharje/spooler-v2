@@ -79,7 +79,7 @@
 		<div class="mx-3 mb-3 rounded-lg border p-2.5 text-xs {p.state_reason.kind === 'error' ? 'border-danger/40 bg-danger/10' : 'border-warning/40 bg-warning/10'}">
 			<div><strong>{reason.title}</strong> {reason.by}{reason.detail ? ` — ${reason.detail}` : ''}</div>
 			{#if p.state_reason.action}<div class="text-muted-foreground mt-1">{p.state_reason.action}</div>{/if}
-			{#if p.state_reason.code != null}
+			{#if p.state_reason.code}
 				{#if live.enabled('service_log')}
 					<a class="text-muted-foreground hover:text-foreground mt-1 block underline-offset-2 hover:underline" title="What this code means" href={codeHref(p.state_reason.code)}>Code: {p.state_reason.code} ›</a>
 				{:else}<div class="text-muted-foreground mt-1">Code: {p.state_reason.code}</div>{/if}
@@ -89,7 +89,7 @@
 		<div class="mx-3 mb-3 rounded-lg border border-danger/40 bg-danger/10 p-2.5 text-xs">
 			<div><strong>Fault</strong> reported by printer — {faultText(p.standalone_fault)}</div>
 			{#if p.standalone_fault.action}<div class="text-muted-foreground mt-1">{p.standalone_fault.action}</div>{/if}
-			{#if p.standalone_fault.code != null}
+			{#if p.standalone_fault.code}
 				{#if live.enabled('service_log')}
 					<a class="text-muted-foreground hover:text-foreground mt-1 block underline-offset-2 hover:underline" title="What this code means" href={codeHref(p.standalone_fault.code)}>Code: {p.standalone_fault.code} ›</a>
 				{:else}<div class="text-muted-foreground mt-1">Code: {p.standalone_fault.code}</div>{/if}
