@@ -23,10 +23,12 @@ export default defineConfig({
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
 
-			adapter: adapter(),
+			// SPOOLER_WEB_OUT: where scripts/build_demo.py builds the demo; else web/build.
+			adapter: adapter(process.env.SPOOLER_WEB_OUT ? { pages: process.env.SPOOLER_WEB_OUT, assets: process.env.SPOOLER_WEB_OUT } : undefined),
 			// Spooler serves the build at / (http_handler.py; the current frontend is at /old/).
 			// Absolute asset paths, so the index.html fallback for app routes finds them.
-			paths: { base: '', relative: false },
+			// SPOOLER_BASE: the demo on GitHub Pages lives at /spooler-v2/demo (scripts/build_demo.py).
+			paths: { base: (process.env.SPOOLER_BASE ?? '') as '' | `/${string}`, relative: false },
 			alias: { '$lib': 'src/lib' }
 		})
 	]
