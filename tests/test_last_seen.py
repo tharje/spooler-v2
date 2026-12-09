@@ -113,26 +113,22 @@ async def test_moonraker_and_prusa_mark_seen_on_a_successful_poll(monkeypatch):
 
 # ── history migration ───────────────────────────────────────────────────────
 
-def test_migration_reads_and_writes_under_one_lock(monkeypatch):
+def test_legacy_history_is_imported_and_the_file_is_left_alone():
     persistence.HISTORY_FILE.write_text(json.dumps([{"filename": "a"}, {"id": "x" * 32}]))
-    held = []
-    real = persistence.load_history
+    before = persistence.HISTORY_FILE.read_text()
 
-    def spying_load():
-        held.append(persistence._HISTORY_LOCK.locked())
-        return real()
-    monkeypatch.setattr(persistence, "load_history", spying_load)
     persistence.migrate_history_ids()
-    assert held == [True]
-    h = real()
+
+    h = persistence.load_history()
     assert len(h[0]["id"]) == 32 and h[1]["id"] == "x" * 32
+    assert persistence.HISTORY_FILE.read_text() == before
 
 
 def test_migration_is_a_noop_when_every_entry_has_an_id():
     persistence.append_history({"id": "a" * 32})
-    before = persistence.HISTORY_FILE.read_text()
+    before = persistence.load_history()
     persistence.migrate_history_ids()
-    assert persistence.HISTORY_FILE.read_text() == before
+    assert persistence.load_history() == before
 
 
 # ── the browser's clock (runs the real frontend code under node) ────────────

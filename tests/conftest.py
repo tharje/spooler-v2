@@ -21,6 +21,7 @@ import push
 import service
 import spoolman
 import state
+import store
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +38,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(persistence, "DATA_DIR", tmp_path)
     monkeypatch.setattr(persistence, "PRINTERS_FILE", tmp_path / "printers.json")
     monkeypatch.setattr(persistence, "HISTORY_FILE", tmp_path / "history.json")
+    monkeypatch.setattr(persistence, "STORE_FILE", tmp_path / "spooler.db")
     monkeypatch.setattr(persistence, "TRAY_MAP_FILE", tmp_path / "tray_map.json")
     monkeypatch.setattr(backup, "DATA_DIR", tmp_path)
     monkeypatch.setattr(backup, "BACKUP_DIR", tmp_path / "backups")
@@ -81,6 +83,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "_subscriptions", {})
     channels.wire()
     yield tmp_path
+    store.close()
 
 
 @pytest.fixture(autouse=True)

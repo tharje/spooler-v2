@@ -1,6 +1,7 @@
 """Service logbook: entries, print-hour reminders announced once, backup."""
 
 import json
+import sqlite3
 
 import pytest
 
@@ -10,8 +11,16 @@ import service
 
 
 def hist(*hours, printer="p1"):
-    persistence.HISTORY_FILE.write_text(json.dumps(
-        [{"id": f"h{i}", "printer_id": printer, "print_time_s": int(h * 3600)} for i, h in enumerate(hours)]))
+    """Replace the stored history (the JSON file is only a one-time import now)."""
+    entries = [{"id": f"h{i}", "printer_id": printer, "print_time_s": int(h * 3600)}
+               for i, h in enumerate(hours)]
+    persistence.load_history()                    # creates the store and schema
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        conn.execute("DELETE FROM prints")
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('history_imported', '1')")
+        for entry in entries:
+            conn.execute("INSERT INTO prints(id, data) VALUES (?, ?)",
+                         (entry["id"], json.dumps(entry)))
 
 
 def test_print_hours_come_from_the_history():

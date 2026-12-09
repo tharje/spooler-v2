@@ -10,13 +10,15 @@ import os
 import tempfile
 import threading
 import time
-import uuid
 from pathlib import Path
+
+import store
 
 DATA_DIR      = Path(os.getenv("DATA_DIR", Path(__file__).parent))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PRINTERS_FILE = DATA_DIR / "printers.json"
 HISTORY_FILE  = DATA_DIR / "history.json"
+STORE_FILE    = DATA_DIR / "spooler.db"
 TRAY_MAP_FILE = DATA_DIR / "tray_map.json"
 RAW_DIR       = DATA_DIR / "raw"
 
@@ -127,12 +129,8 @@ def load_printers() -> list:
 
 
 def load_history() -> list:
-    if not HISTORY_FILE.exists():
-        return []
-    try:
-        return json.loads(HISTORY_FILE.read_text())
-    except Exception:
-        return []
+    """The finished prints, oldest first, from the SQLite store."""
+    return store.load_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES)
 
 
 def load_tray_map() -> dict:
@@ -148,16 +146,10 @@ def save_tray_map(tray_map: dict) -> None:
 
 
 def append_history(entry: dict) -> None:
-    dropped = []
+    # The store trims to HISTORY_MAX_ENTRIES in the same transaction and hands
+    # back what fell off, so their pictures can go with them.
     with _HISTORY_LOCK:
-        history = load_history()
-        history.append(entry)
-        if len(history) > HISTORY_MAX_ENTRIES:
-            dropped = history[:-HISTORY_MAX_ENTRIES]
-            history = history[-HISTORY_MAX_ENTRIES:]
-        _atomic_write(HISTORY_FILE, json.dumps(history, indent=2))
-    # The pictures of entries that just fell off the end go with them, so
-    # snapshots/ can't grow past what the history itself holds.
+        dropped = store.append_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, entry)
     delete_snapshots([e.get("id") for e in dropped if e.get("snapshot")])
 
 
@@ -165,13 +157,8 @@ def update_history_entry(entry_id: str, fields: dict) -> bool:
     """Merge `fields` into the history entry with this id. False if it's gone
     (e.g. trimmed in the meantime)."""
     with _HISTORY_LOCK:
-        history = load_history()
-        for e in history:
-            if e.get("id") == entry_id:
-                e.update(fields)
-                _atomic_write(HISTORY_FILE, json.dumps(history, indent=2))
-                return True
-    return False
+        return store.update_history_entry(
+            STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, entry_id, fields)
 
 
 # ── Print snapshots (one picture per finished print, T13) ────────────────────
@@ -226,21 +213,12 @@ def cleanup_orphan_snapshots() -> int:
 
 def migrate_history_ids() -> None:
     """One-time startup migration: backfill a uuid4 "id" on any history entry
-    that predates it (added alongside end_state/stop_reason/etc.). Safe to
-    call on every startup — a no-op once every entry already has one.
+    that predates it. The JSON import already does this for history.json, so on
+    a normal start this only catches a hand-edited store and is a no-op.
 
-    The read and the write happen under one hold of _HISTORY_LOCK so no
-    append can slip in between them and be overwritten. load_history() does
-    not take the lock itself, so calling it while holding it is fine; just
-    don't call this from code that already holds _HISTORY_LOCK (the lock isn't
-    reentrant).
+    The old mechanism rewrote history.json under _HISTORY_LOCK; now the store
+    owns the rows and serializes them itself. Kept as a named startup step so
+    the call order in server.py stays readable.
     """
     with _HISTORY_LOCK:
-        history = load_history()
-        changed = False
-        for entry in history:
-            if "id" not in entry:
-                entry["id"] = uuid.uuid4().hex
-                changed = True
-        if changed:
-            _atomic_write(HISTORY_FILE, json.dumps(history, indent=2))
+        store.backfill_ids(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES)
