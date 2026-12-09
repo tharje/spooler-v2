@@ -404,11 +404,13 @@ def add_ledger_entry(db_path: Path, entry: dict) -> bool:
 
 
 def save_ledger_entry(db_path: Path, entry: dict) -> None:
+    updates = ", ".join(f"{field} = excluded.{field}" for field in _LEDGER_FIELDS if field != "id")
     with _db_lock:
         conn = _open(db_path)
         conn.execute(
-            "INSERT OR REPLACE INTO ledger(" + ", ".join(_LEDGER_FIELDS) + ") "
-            "VALUES (" + ", ".join("?" for _ in _LEDGER_FIELDS) + ")",
+            "INSERT INTO ledger(" + ", ".join(_LEDGER_FIELDS) + ") "
+            "VALUES (" + ", ".join("?" for _ in _LEDGER_FIELDS) + ") "
+            "ON CONFLICT(id) DO UPDATE SET " + updates,
             tuple(entry.get(field, 0 if field == "attempts" else None) for field in _LEDGER_FIELDS))
         conn.commit()
 

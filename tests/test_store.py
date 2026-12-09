@@ -274,3 +274,13 @@ def test_legacy_ledger_json_is_imported_once_and_left_alone():
 
     persistence.LEDGER_FILE.write_text("[]")
     assert ledger.all_entries() == [old]
+
+
+def test_updating_a_ledger_entry_keeps_its_place():
+    first = "a" * 32
+    second = "b" * 32
+    ledger.add(first, "p1", 7, 1.0, 30.0)
+    ledger.add(second, "p1", 7, 2.0, 60.0)
+    ledger.mark_sending(first + ":7")
+    ledger.mark_failed(first + ":7", "no", retry=False)
+    assert [e["id"] for e in ledger.all_entries()] == [first + ":7", second + ":7"]
