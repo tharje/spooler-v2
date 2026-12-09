@@ -2,7 +2,7 @@
 	// One print in the Stats page's list: its picture, name, reference and
 	// project, when and where, and how it ended. The whole row opens the print.
 	import { resolve } from '$app/paths';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { duration } from './view';
 	import ProjectChip from './ProjectChip.svelte';
 	import ResultBadge from './ResultBadge.svelte';

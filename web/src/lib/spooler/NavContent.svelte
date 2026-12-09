@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { asset } from '$app/paths';
 	import { goto } from '$app/navigation';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import { CircleUser, Zap, LogOut, ChevronsUpDown } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import { meItem, navItems } from './nav.svelte';

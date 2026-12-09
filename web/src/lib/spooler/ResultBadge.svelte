@@ -1,7 +1,7 @@
 <script lang="ts">
 	// How a print ended, as a badge with an icon and a word, never colour alone.
 	// `compact` shows only the icon (a narrow list); the word stays for screen readers.
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Check, Minus, TriangleAlert } from '@lucide/svelte';
 	import type { EndState } from './stats';
 

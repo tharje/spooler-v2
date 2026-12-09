@@ -3,23 +3,23 @@
 	// a chart per day, week or month, filament by material and printer, how
 	// prints ended and why they stopped) and the list of every print in it.
 	// The numbers come from /api/stats; the list is /api/history, filtered here.
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Select from '$lib/components/ui/select/index.js';
-	import * as Tabs from '$lib/components/ui/tabs/index.js';
-	import * as ToggleGroup from '$lib/components/ui/toggle-group/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
+	import * as Tabs from '#lib/components/ui/tabs/index.js';
+	import * as ToggleGroup from '#lib/components/ui/toggle-group/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { ChartColumn, Download, Search } from '@lucide/svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { history } from '$lib/spooler/history.svelte';
-	import { stats } from '$lib/spooler/stats.svelte';
-	import { categoryLabel, duration } from '$lib/spooler/view';
-	import BarChart from '$lib/spooler/BarChart.svelte';
-	import BarList from '$lib/spooler/BarList.svelte';
-	import PrintRow from '$lib/spooler/PrintRow.svelte';
-	import ResultBadge from '$lib/spooler/ResultBadge.svelte';
-	import { bucketTitle, filterPrints, num, printsSummary, weight, type EndState, type Metric, type Range } from '$lib/spooler/stats';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { history } from '#lib/spooler/history.svelte.js';
+	import { stats } from '#lib/spooler/stats.svelte.js';
+	import { categoryLabel, duration } from '#lib/spooler/view.js';
+	import BarChart from '#lib/spooler/BarChart.svelte';
+	import BarList from '#lib/spooler/BarList.svelte';
+	import PrintRow from '#lib/spooler/PrintRow.svelte';
+	import ResultBadge from '#lib/spooler/ResultBadge.svelte';
+	import { bucketTitle, filterPrints, num, printsSummary, weight, type EndState, type Metric, type Range } from '#lib/spooler/stats.js';
 
 	// The short label is for a phone, where five long ones don't fit in a row.
 	const RANGES: [Range, string, string][] = [['7', '7 days', '7 d'], ['30', '30 days', '30 d'], ['365', '12 months', '12 mo'], ['all', 'All', 'All'], ['custom', 'Custom', 'Custom']];

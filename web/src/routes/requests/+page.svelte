@@ -7,27 +7,27 @@
 	// declined and marked done.
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Progress } from '$lib/components/ui/progress/index.js';
-	import { Switch } from '$lib/components/ui/switch/index.js';
-	import { Textarea } from '$lib/components/ui/textarea/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Progress } from '#lib/components/ui/progress/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { Textarea } from '#lib/components/ui/textarea/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Check, ChevronDown, Inbox, Link2Off, RotateCcw, Trash2, Upload } from '@lucide/svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
-	import RequestDetails from '$lib/spooler/RequestDetails.svelte';
-	import RequestSteps from '$lib/spooler/RequestSteps.svelte';
-	import { requests } from '$lib/spooler/requests.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
+	import RequestDetails from '#lib/spooler/RequestDetails.svelte';
+	import RequestSteps from '#lib/spooler/RequestSteps.svelte';
+	import { requests } from '#lib/spooler/requests.svelte.js';
 	import {
 		askBody, askProblem, formStartsOpen, requestActions, requestBoard, requestWhen, requestWho, type AskForm, type RequestAction
-	} from '$lib/spooler/requests';
-	import type { PrintRequest } from '$lib/spooler/types';
+	} from '#lib/spooler/requests.js';
+	import type { PrintRequest } from '#lib/spooler/types.js';
 
 	const FILE_TYPES = '.stl,.3mf,.step,.stp,.obj,.zip,.png,.jpg,.jpeg,.webp';
 

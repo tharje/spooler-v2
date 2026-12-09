@@ -5,16 +5,16 @@
 	// Finished. A waiting card can be dragged to another place, or onto a
 	// printer to start it there; a card dragged from Check it to Finished is
 	// marked OK. Every move also has a button on the card.
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { toast } from 'svelte-sonner';
-	import { live } from '$lib/spooler/live.svelte';
-	import JobCard from '$lib/spooler/JobCard.svelte';
-	import RequestCard from '$lib/spooler/RequestCard.svelte';
-	import { boardDrag, type Drop } from '$lib/spooler/drag';
-	import { patchJob, startOn } from '$lib/spooler/queue-api';
-	import { FINISHED, boardColumns, canWriteNote, printerName, type Schedule } from '$lib/spooler/queue';
-	import type { PrintRequest, QueueJob } from '$lib/spooler/types';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import JobCard from '#lib/spooler/JobCard.svelte';
+	import RequestCard from '#lib/spooler/RequestCard.svelte';
+	import { boardDrag, type Drop } from '#lib/spooler/drag.js';
+	import { patchJob, startOn } from '#lib/spooler/queue-api.js';
+	import { FINISHED, boardColumns, canWriteNote, printerName, type Schedule } from '#lib/spooler/queue.js';
+	import type { PrintRequest, QueueJob } from '#lib/spooler/types.js';
 
 	let {
 		jobs,

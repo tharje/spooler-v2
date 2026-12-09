@@ -2,15 +2,15 @@
 	// Backup, as the current settings page (public/app-settings.js): download
 	// one, restore from a file, and the automatic backups with their interval.
 	import { onMount } from 'svelte';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Download, Upload, TriangleAlert, LoaderCircle } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
 
 	let secrets = $state(false);
 	let files = $state(false);

@@ -2,7 +2,7 @@
 	// Where a request is on its way to done, like _reqStepsHtml() in
 	// public/app-requests.js: the stages passed (with a tick), the one it is at,
 	// and those still to come. A declined request shows only that.
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Check, ChevronRight } from '@lucide/svelte';
 	import { requestSteps } from './requests';
 

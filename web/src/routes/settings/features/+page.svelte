@@ -2,14 +2,14 @@
 	// Features: switch Spooler's optional parts on and off, grouped as the current
 	// settings page does (public/app-integrations.js). Enforced on the server.
 	import { onMount } from 'svelte';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Switch } from '$lib/components/ui/switch/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ChevronRight, TriangleAlert } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
 
 	type F = { key: string; name: string; description: string; enabled: boolean; locked?: boolean; lock_reason?: string | null; missing?: boolean; risky?: boolean };
 	const GROUPS = [

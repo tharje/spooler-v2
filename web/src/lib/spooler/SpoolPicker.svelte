@@ -3,8 +3,8 @@
 	// Assign the spool on a printer without a Canvas, or link one to a Canvas
 	// slot. The material comes first, then the spools of that material (#94).
 	// A slot Canvas auto-link asks about shows only the spools that match it.
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Check, ChevronLeft, ChevronRight, CircleOff } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import type { Printer, Spool } from './types';

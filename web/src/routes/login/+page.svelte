@@ -5,12 +5,12 @@
 	import { onMount } from 'svelte';
 	import { asset } from '$app/paths';
 	import { page } from '$app/state';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { Eye, EyeOff } from '@lucide/svelte';
-	import { safeNext } from '$lib/spooler/account';
+	import { safeNext } from '#lib/spooler/account.js';
 
 	let setup = $state(false);
 	let username = $state('');
