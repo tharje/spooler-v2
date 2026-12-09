@@ -829,14 +829,64 @@ class PrinterConnection:
                                 data={"end_state": end_state, "error": message,
                                       **self._print_ids(acct)})
 
-    async def _flush_orphaned_accounting(self, saved: PrintAccounting) -> None:
-        """Spooler was down when a print ended. Deduct what it had seen so far,
-        marked as such; there is no history entry to attach it to."""
+    async def _flush_orphaned_accounting(self, saved: PrintAccounting, end_state: str,
+                                         print_time: float = 0) -> None:
+        """Spooler was down when a print ended. Write the history entry it never
+        got (from what was saved, marked as last-seen) and deduct what it used.
+
+        `end_state` is what the printer shows now for that print ("complete",
+        "error" or "cancelled"); `print_time` is only passed when the printer
+        still reports that print's own figure."""
         per = saved.finish()
+        filament_mm = saved.total_mm()
         loop = asyncio.get_running_loop()
         density = await loop.run_in_executor(None, get_spool_density, self.id)
-        await self._record_deductions(saved, per, density, note="The print ended while Spooler was not running; "
+        entry: dict | None = None
+        if saved.filename or filament_mm > 0:
+            filament_g = filament_mm_to_grams(filament_mm, density)
+            reason = self.state_reason
+            # The printer's own duration plus the saved start is the closest we
+            # get to when it ended; without it, the moment Spooler noticed.
+            ended_at = (saved.started_at + print_time
+                        if saved.started_at and print_time > 0 else time.time())
+            entry = {
+                "id":           saved.print_id,
+                "timestamp":    time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ended_at)),
+                "printer_id":   self.id,
+                "printer_name": self.name,
+                "filename":     saved.filename,
+                "filament_mm":  round(filament_mm, 1),
+                "filament_g":   filament_g,
+                "print_time_s": int(print_time),
+                "completed":    end_state == "complete",
+                "end_state":    end_state,
+                "stop_reason":  reason["category"] if reason else None,
+                "error_code":   reason["code"] if reason and reason["kind"] == "error" and reason.get("code") else None,
+                "error_message": reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None,
+                "initiated_by": reason["initiated_by"] if reason else None,
+                "owner":        None,
+                "queue_job_id": saved.job_id,
+                "pauses":       [],
+                "started_at":   (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at))
+                                 if saved.started_at else None),
+            }
+            info = last_spool_info(self.id)
+            if info.get("material"):
+                entry["material"] = info["material"]
+            if info.get("vendor"):
+                entry["vendor"] = info["vendor"]
+            # The queue labels it from its own job id, like any other entry.
+            await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
+            await loop.run_in_executor(None, append_history, entry)
+            state.publish("print_record_changed", printer_id=self.id,
+                          data={"print_id": entry["id"]})
+            await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
+        used = await self._record_deductions(saved, per, density, note="The print ended while Spooler was not running; "
                                                               "this is the amount seen before it stopped.")
+        if entry is not None and used:
+            await loop.run_in_executor(None, update_history_entry, entry["id"], {"spools": used})
+            state.publish("print_record_changed", printer_id=self.id,
+                          data={"print_id": entry["id"]})
         clear_active(self.id)
         log.info(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
 
@@ -1412,7 +1462,9 @@ class PrinterConnection:
             # the last one we had time to save.
             if cur_status == 9 and pi.get("Filename") == saved.filename:
                 saved.observe(pi.get("TotalExtrusion", 0) or 0)
-            await self._flush_orphaned_accounting(saved)
+            end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
+            print_time = (pi.get("PrintTime", 0) or 0) if pi.get("Filename") == saved.filename else 0
+            await self._flush_orphaned_accounting(saved, end_state, print_time)
             await self._queue_print_ended(cur_status, saved)
             asyncio.create_task(self._auto_light(False))      # light-off is machine sequencing (end choreography), not a channel call
         elif first_status and now_active and self._pending_job_id is None and self._pending_owner is None:
@@ -1429,7 +1481,9 @@ class PrinterConnection:
             else:
                 if saved is not None:
                     # The saved print is a different one: it ended while Spooler was stopped.
-                    await self._flush_orphaned_accounting(saved)
+                    # Its end was not observed (a new print is already running), so it is
+                    # recorded as cancelled — the bucket history uses for "did not complete".
+                    await self._flush_orphaned_accounting(saved, "cancelled")
                 self._acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                              started_at=None)
                 self._print_start_time = None

@@ -445,6 +445,10 @@ async def test_print_that_ended_while_spooler_was_off_is_not_lost(make_printer):
     [e] = ledger.all_entries()
     assert e["spool_id"] == 1 and e["mm"] == 500 and "not running" in e["note"]
     assert printaccount.load_active("pid1") is None
+    # It also gets the history entry it never had, with the deduction attached.
+    h = persistence.load_history()[0]
+    assert h["id"] == a.print_id and h["filament_mm"] == 500
+    assert h["spools"][0]["id"] == 1
 
 
 @pytest.mark.asyncio

@@ -589,11 +589,59 @@ async def test_the_queue_job_on_the_printer_follows_the_print(printer, end_code,
 async def test_a_print_that_ended_while_spooler_was_off_still_finishes_the_queue_job(printer):
     from printaccount import save_active
     job_queue = _queue_job_printing_on("pid1")
-    save_active("pid1", PrintAccounting(filename="a.gcode", started_at=time.time() - 600))
+    save_active("pid1", PrintAccounting(filename="a.gcode", started_at=time.time() - 600, job_id="q1"))
     printer._last_print_status = None        # Spooler just started
     _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode")
     await printer._check_print_transition()   # publish_now inside: no drain needed
-    assert job_queue._load()[0]["status"] == "done"
+    job = job_queue._load()[0]
+    assert job["status"] == "done"
+    # The entry the orphan path wrote is the one the job points at.
+    entry = persistence.load_history()[0]
+    assert entry["queue_job_id"] == "q1" and job["history_id"] == entry["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_print_that_ended_while_spooler_was_off_gets_a_history_entry(printer):
+    from printaccount import save_active
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600, job_id="job-7")
+    saved.observe(250)
+    save_active("pid1", saved)
+    printer._last_print_status = None        # Spooler just started
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=300)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["id"] == saved.print_id
+    assert entry["printer_id"] == "pid1"
+    assert entry["filename"] == "a.gcode"
+    assert entry["queue_job_id"] == "job-7"
+    assert entry["end_state"] == "complete"
+    assert entry["filament_mm"] == 400.0
+    assert entry["print_time_s"] == 300
+    assert entry["started_at"] is not None
+    assert entry["timestamp"] == time.strftime(
+        "%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at + 300))
+
+    # The next poll sees the same end status: the saved session is gone, so no second entry.
+    await printer._check_print_transition()
+    assert len(persistence.load_history()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_print_that_ended_before_another_started_still_gets_an_entry(printer):
+    from printaccount import save_active
+    saved = PrintAccounting(filename="old.gcode", started_at=time.time() - 900, job_id="job-9")
+    saved.observe(120)
+    save_active("pid1", saved)
+    printer._last_print_status = None        # Spooler just started
+    _set_status(printer, 2, Filename="new.gcode")   # a different print is already running
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["id"] == saved.print_id and entry["filename"] == "old.gcode"
+    assert entry["queue_job_id"] == "job-9" and entry["filament_mm"] == 120.0
+    assert printer._acct is not None and printer._acct.filename == "new.gcode"
+    assert printer._acct.print_id != saved.print_id
 
 
 # ── machinery edges: progress clamp, control stubs, teardown ─────────────────
