@@ -702,6 +702,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._handle_stats()
         elif self.path.split("?")[0] == "/api/history.csv":
             self._handle_history_csv()
+        elif self.path.split("?")[0] == "/api/history/export":
+            self._handle_history_export()
         elif self.path.startswith("/api/thumbnail/"):
             self._proxy_thumbnail()
         elif self.path == "/api/printers":

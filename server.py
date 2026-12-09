@@ -355,6 +355,10 @@ if __name__ == "__main__":
         print(_bcrypt.hashpw(pw.encode(), _bcrypt.gensalt()).decode())
         sys.exit(0)
 
+    if "--export-history" in sys.argv:
+        from export import export_history
+        sys.exit(export_history(sys.argv))
+
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

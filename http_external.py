@@ -9,6 +9,7 @@ import logging
 from http_common import HandlerBase
 import api_tokens
 import asyncio
+import export
 import job_queue
 import slicer_upload
 import uploads
@@ -376,6 +377,17 @@ class ExternalRoutesMixin(HandlerBase):
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-history.csv"')
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle_history_export(self):
+        """The whole history as the 2.x history.json (the documented downgrade path)."""
+        data = export.history_json().encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="history.json"')
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

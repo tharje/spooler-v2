@@ -242,6 +242,15 @@ Settings → **Backup** lets you download a zip of what Spooler keeps, and resto
 - Spooler **restarts immediately** after a successful restore to apply it everywhere — your browser will reconnect on its own after a few seconds.
 - Automatic backups are taken daily and before version upgrades, kept in `DATA_DIR/backups/` (last 7 by default — see `.env.example` for `SPOOLER_AUTO_BACKUP_DAILY` / `SPOOLER_BACKUP_KEEP`), and listed in the same Settings page for download.
 
+### Downgrading to 2.x
+
+3.0 keeps the history in `DATA_DIR/spooler.db`. Before running a 2.x image on the same data, export it as the old `history.json`:
+
+- download `GET /api/history/export`, or in the container run `docker compose exec spooler python3 server.py --export-history history.json`;
+- put the file at `DATA_DIR/history.json`, next to `spooler.db`. 2.x reads that file and ignores the database.
+
+Prints recorded after the export exist only in the database.
+
 ---
 
 ## File upload
