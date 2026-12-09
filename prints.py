@@ -1,9 +1,9 @@
 """The print registry seam.
 
 One record per print: the running one assembled from the live printer and its
-accounting, the finished ones from the history. The interface is deliberately
-small so the storage behind it can change (JSON today, SQLite in 3.x) without
-touching callers.
+accounting (or, before the printer reports after a restart, the stored running
+row), and the finished ones from the history. The interface is deliberately
+small so the storage behind it can change without touching callers.
 
 Every record carries the same keys. `print_id` identifies the run (it is the
 history id) and `job_id` is the queue job that started it, when there is one;
@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 
 import persistence
+import printaccount
 import state
 
 ACTIVE_STATES = frozenset({"preparing", "printing", "pausing", "paused", "stopping"})
@@ -85,6 +86,36 @@ def _running(printer) -> dict | None:
     }
 
 
+def _stored_running(printer_id: str, acct) -> dict:
+    """The running print from the store: what it was when Spooler last saved it.
+
+    Used before the printer reports again (restart, still offline). Live values
+    win whenever the printer is there, so this only fills the gap; the layer
+    counts and state are unknown here, not zero.
+    """
+    printer = state.printers.get(printer_id)
+    mm = acct.total_mm()
+    return {
+        "print_id": acct.print_id,
+        "job_id": acct.job_id,
+        "printer_id": printer_id,
+        "printer_name": printer.name if printer is not None else None,
+        "filename": acct.filename or "",
+        "owner": acct.owner,
+        "state": None,
+        "end_state": None,
+        "started_at": _iso(acct.started_at),
+        "ended_at": None,
+        "current_layer": None,
+        "total_layers": None,
+        "filament_mm": mm,
+        "filament_g": persistence.filament_mm_to_grams(mm),
+        "pauses": [],
+        "reason": None,
+        "spools": [],
+    }
+
+
 def _finished(entry: dict) -> dict:
     reason = None
     if any(entry.get(k) for k in ("stop_reason", "error_code", "error_message", "initiated_by")):
@@ -116,9 +147,18 @@ def _finished(entry: dict) -> dict:
 
 
 def current(printer_id: str) -> dict | None:
-    """The print running on this printer, or None."""
+    """The print running on this printer, or None.
+
+    Live state wins. Before the printer has reported since a restart, the
+    stored running row is the last known state of that print.
+    """
     printer = state.printers.get(printer_id)
-    return _running(printer) if printer is not None else None
+    if printer is not None:
+        record = _running(printer)
+        if record is not None:
+            return record
+    acct = printaccount.load_active(printer_id)
+    return _stored_running(printer_id, acct) if acct is not None else None
 
 
 def get(print_id: str) -> dict | None:
@@ -127,6 +167,9 @@ def get(print_id: str) -> dict | None:
         record = _running(printer)
         if record is not None and record["print_id"] == print_id:
             return record
+    stored = printaccount.load_active_by_id(print_id)
+    if stored is not None:
+        return _stored_running(*stored)
     for entry in reversed(persistence.load_history()):
         if entry.get("id") == print_id:
             return _finished(entry)

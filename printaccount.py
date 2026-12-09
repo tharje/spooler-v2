@@ -11,14 +11,14 @@ things that used to lose or double-count filament:
   feeding at the time),
 * Spooler restarting mid-print (the state is saved to disk and picked up again).
 
-Pure logic plus a tiny state file; nothing here talks to a printer or Spoolman.
+Pure logic plus one row in the store; nothing here talks to a printer or Spoolman.
 """
 
-import json
-import threading
+import sqlite3
 import uuid
 
 import persistence
+import store
 
 # A counter reset starts again from (near) zero: the figure falls below half of
 # what it was, and by more than NOISE_MM. A smaller drop is an estimate being
@@ -26,8 +26,6 @@ import persistence
 # revises), not a new segment, so the higher figure is kept (#61, #62).
 NOISE_MM = 5.0
 RESET_FRACTION = 0.5
-
-_lock = threading.Lock()
 
 
 class PrintAccounting:
@@ -120,39 +118,43 @@ class PrintAccounting:
         return a
 
 
-# ── the state file: one entry per printer with a print in progress ──────────
-
-def _file():
-    return persistence.DATA_DIR / "active_prints.json"
-
-
-def _load_all() -> dict:
-    try:
-        data = json.loads(_file().read_text())
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
+# ── the running print, as a row in the store ────────────────────────────────
 
 def save_active(printer_id: str, acct: PrintAccounting) -> None:
-    with _lock:
-        data = _load_all()
-        data[printer_id] = acct.to_dict()
-        persistence._atomic_write(_file(), json.dumps(data))
+    try:
+        store.save_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                           persistence.HISTORY_MAX_ENTRIES, printer_id, acct.to_dict())
+    except sqlite3.Error as e:
+        # The printer loop treats a save failure like a disk error: log and
+        # carry on, the print itself is still running.
+        raise OSError(f"could not save the running print: {e}") from e
 
 
 def load_active(printer_id: str) -> PrintAccounting | None:
-    d = _load_all().get(printer_id)
-    if not isinstance(d, dict):
+    data = store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, printer_id)
+    return _from_dict(data)
+
+
+def load_active_by_id(print_id: str) -> tuple[str, PrintAccounting] | None:
+    found = store.load_running_by_id(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                                     persistence.HISTORY_MAX_ENTRIES, print_id)
+    if found is None:
         return None
-    try:
-        return PrintAccounting.from_dict(d)
-    except Exception:
-        return None
+    printer_id, data = found
+    acct = _from_dict(data)
+    return None if acct is None else (printer_id, acct)
 
 
 def clear_active(printer_id: str) -> None:
-    with _lock:
-        data = _load_all()
-        if data.pop(printer_id, None) is not None:
-            persistence._atomic_write(_file(), json.dumps(data))
+    store.clear_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                        persistence.HISTORY_MAX_ENTRIES, printer_id)
+
+
+def _from_dict(data) -> PrintAccounting | None:
+    if not isinstance(data, dict):
+        return None
+    try:
+        return PrintAccounting.from_dict(data)
+    except Exception:
+        return None
