@@ -28,6 +28,9 @@ export type Printer = {
 	name: string;
 	printer_type: string;
 	connected: boolean;
+	// Why the printer is unreachable (printers/base.py) and when the outage began.
+	offline_reason?: string | null;
+	offline_since?: number | null;
 	state: string;
 	// Why a print paused, stopped or failed (printers/base.py), and a fault outside a print.
 	state_reason?: Reason | null;

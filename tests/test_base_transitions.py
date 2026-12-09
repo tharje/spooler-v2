@@ -7,6 +7,8 @@ abstract methods raising NotImplementedError never matters here.
 """
 
 import asyncio
+import errno
+import socket
 import time
 
 import pytest
@@ -15,7 +17,7 @@ import gcode
 import persistence
 import printers.base as base_mod
 from printaccount import PrintAccounting
-from printers.base import PrinterConnection, classify_display_state, classify_print_transition
+from printers.base import PrinterConnection, classify_display_state, classify_offline_reason, classify_print_transition
 
 
 # ── classify_print_transition (pure function) ───────────────────────────────
@@ -79,6 +81,37 @@ def test_classify_display_state_logs_unknown_code_only_once(capsys):
     classify_display_state(True, 99)
     out = capsys.readouterr().out
     assert out.count("99") == 1
+
+
+# ── classify_offline_reason (pure function) ──────────────────────────────────
+
+class _AuthError(Exception):
+    rc = 5
+
+
+@pytest.mark.parametrize("exc,expected", [
+    (ConnectionRefusedError("refused"), "refused"),
+    (TimeoutError("slow"), "timeout"),
+    (OSError(errno.EHOSTUNREACH, "no route"), "unreachable"),
+    (OSError(errno.ENETUNREACH, "no network"), "unreachable"),
+    (socket.gaierror(-2, "name or service not known"), "unreachable"),
+    (_AuthError("bad user name or password"), "auth"),
+    (RuntimeError("something broke"), "error"),
+])
+def test_classify_offline_reason(exc, expected):
+    """A code, never the message: the message can carry the address, and the
+    state is what the browser and the external API see."""
+    assert classify_offline_reason(exc) == expected
+
+
+@pytest.mark.parametrize("connack_rc", [4, 5])
+def test_classify_offline_reason_from_paho_auth_errors(connack_rc):
+    """paho-mqtt 2.x turns CONNACK 4/5 into ReasonCode values 134/135, not 4/5;
+    the check must follow the library, not the old raw numbers."""
+    from paho.mqtt.client import convert_connack_rc_to_reason_code
+    from aiomqtt.exceptions import MqttConnectError
+    assert classify_offline_reason(
+        MqttConnectError(convert_connack_rc_to_reason_code(connack_rc))) == "auth"
 
 
 # ── _check_print_transition (integration of the above into PrinterConnection) ─

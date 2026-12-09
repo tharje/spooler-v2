@@ -336,6 +336,24 @@ def test_printers_carry_the_tray_spool_inventory(history, monkeypatch):
     assert tray["status"] == "ok"
 
 
+def test_printers_carry_the_offline_reason(history, monkeypatch):
+    enable()
+    from printers.cc1 import CC1Connection
+    p = CC1Connection("pid1", "10.9.9.9", "Bench")
+    p.offline_reason = "refused"
+    p.offline_since = 1_760_000_000.0
+    p.connected = True
+    monkeypatch.setattr(http_handler.state, "printers", {"pid1": p})
+    key, _ = api_tokens.create("x", "read")
+
+    item = jcall("GET", "/api/external/v1/printers", key)[1]["items"][0]
+    assert item["offline_reason"] is None and item["offline_since"] is None
+
+    p.connected = False
+    item = jcall("GET", "/api/external/v1/printers", key)[1]["items"][0]
+    assert item["offline_reason"] == "refused" and item["offline_since"] == 1_760_000_000.0
+
+
 def test_printers_carry_the_slicers_pauses(history, monkeypatch):
     enable()
     from printers.cc1 import CC1Connection

@@ -1,6 +1,23 @@
 /* Spooler frontend: Printer cards and user actions. Plain scripts sharing one global scope; load order is in index.html. */
 "use strict";
 
+// Why a printer is unreachable, as printers/base.py classifies it. Short
+// enough for the camera placeholder at 360 px; unknown codes stay quiet.
+const OFFLINE_TEXT = {
+  refused:   "connection refused",
+  timeout:   "not answering",
+  unreachable: "no route",
+  auth:      "access code refused",
+  silent:    "stopped reporting",
+  error:     "connection error",
+};
+
+function offlineNotice(printer) {
+  if (printer.connected) return "";
+  const why = OFFLINE_TEXT[printer.offline_reason];
+  return why ? `Printer offline — ${why}` : "Printer offline";
+}
+
 // ─── Rendering ─────────────────────────────────────────────────────────────────
 function renderPrinter(printer) {
   const grid = document.getElementById("printer-grid");
@@ -113,7 +130,7 @@ function renderPrinter(printer) {
           <path d="M23 7l-7 5 7 5V7z"/>
           <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
         </svg>
-        <span>${!connected ? "Printer offline" : printer.camera_connected === false ? "Camera not connected on printer" : "No camera feed"}</span>
+        <span>${!connected ? offlineNotice(printer) : printer.camera_connected === false ? "Camera not connected on printer" : "No camera feed"}</span>
       </div>
     </div>
 

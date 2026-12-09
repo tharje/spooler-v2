@@ -317,6 +317,8 @@ class ExternalRoutesMixin(HandlerBase):
                 items.append({
                     "id": p.id, "name": p.name, "type": p.printer_type,
                     "connected": p.connected, "state": d.get("state"),
+                    "offline_reason": d.get("offline_reason"),
+                    "offline_since": d.get("offline_since"),
                     "gcode_pauses": d.get("gcode_pauses") or [],
                     "gcode_layers": d.get("gcode_layers"),
                     "trays": [{

@@ -14,7 +14,7 @@ from typing import Any
 
 import state
 from persistence import dump_raw_message
-from printers.base import PrinterConnection
+from printers.base import PrinterConnection, classify_offline_reason
 from printers.error_codes import is_api_result_code, lookup as lookup_error_code
 from spoolman import spoolman_set_location
 from printers.protocol import (
@@ -250,6 +250,7 @@ class CC2Connection(PrinterConnection):
             raise
         except Exception as e:
             self._plog(f"MQTT failed: {e}")
+            self._mark_offline(classify_offline_reason(e))
         finally:
             self._mqtt_client     = None
             self._mqtt_registered = False
@@ -312,9 +313,11 @@ class CC2Connection(PrinterConnection):
         if silent and self.connected:
             log.info(f"[Printer {self.name}] No status for {STATUS_SILENCE_S} s — marking disconnected")
             self.connected = False
+            self._mark_offline("silent")
             await self._broadcast_state()
         elif not silent and not self.connected:
             self.connected = True
+            self._mark_online()
             await self._broadcast_state()
 
     async def _mqtt_status_poller(self) -> None:
@@ -371,6 +374,7 @@ class CC2Connection(PrinterConnection):
                 if p.get("error") == "ok":
                     self._mqtt_registered = True
                     self.connected = True
+                    self._mark_online()
                     log.info(f"[Printer {self.name}] CC2 registered OK — ready")
                     await self._broadcast_state()
                     await self.send_cmd(1001)  # device attributes (model/firmware/sn)
