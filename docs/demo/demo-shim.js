@@ -2,10 +2,14 @@
 // as plain files (GitHub Pages). Everything comes from demo-data.js, recorded
 // from a demo setup with made-up printers, spools, jobs and users. Nothing is
 // sent anywhere and nothing can be changed. Loaded before the app's scripts by
-// the index.html that scripts/build_demo.py writes.
+// every page that scripts/build_demo.py writes.
 (function () {
   "use strict";
   const D = window.DEMO;
+  // The demo's folder (…/spooler-v2/demo/): the pages sit at different depths,
+  // so the data's own files are found from here, not from the page.
+  const HERE = new URL(".", document.currentScript.src).href;
+  const own = (p) => new URL(p, HERE).href;
   window.SPOOLER_WS_PORT = 8765;
   window.SPOOLER_WSS_PORT = 8766;
   window.SPOOLER_WS_HOST = "";
@@ -62,7 +66,7 @@
   function answer(path) {
     const v = path.startsWith("/api/stats") ? stats(path) : (API[path] ?? API[path.split("?")[0]]);
     if (v === undefined) return json({ error: "Not part of the demo." }, 404);
-    if (v && v.__file) return realFetch(v.__file);
+    if (v && v.__file) return realFetch(own(v.__file));
     if (v && v.__text !== undefined) return new Response(v.__text, { headers: { "Content-Type": v.__ct } });
     return json(v);
   }
@@ -72,8 +76,8 @@
     const path = u.origin === location.origin && u.pathname.includes("/api/")
       ? u.pathname.slice(u.pathname.indexOf("/api/")) + u.search : null;
     if (!path) {
-      // the app asks for its changelog at the site root; here it sits next to the page
-      if (u.origin === location.origin && u.pathname === "/changelog.json") return realFetch("changelog.json" + u.search);
+      // the app asks for its changelog at the site root; here it sits in the demo's folder
+      if (u.origin === location.origin && u.pathname === "/changelog.json") return realFetch(own("changelog.json") + u.search);
       return realFetch(input, init);
     }
     const method = ((init && init.method) || (typeof input === "object" && input.method) || "GET").toUpperCase();
@@ -92,10 +96,10 @@
     const cam = m[1].match(/^camera\/([^/?]+)/);
     if (cam) {
       const frames = D.camera[decodeURIComponent(cam[1])] || [];
-      return frames.length ? frames[tick % frames.length] : src;
+      return frames.length ? own(frames[tick % frames.length]) : src;
     }
     const v = API["/api/" + m[1].split("?")[0]];
-    return v && v.__file ? v.__file : src;
+    return v && v.__file ? own(v.__file) : src;
   }
   const srcProp = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
   Object.defineProperty(HTMLImageElement.prototype, "src", {
@@ -158,6 +162,27 @@
   DemoSocket.CONNECTING = 0; DemoSocket.OPEN = 1; DemoSocket.CLOSING = 2; DemoSocket.CLOSED = 3;
   window.WebSocket = DemoSocket;
 
+  // No server, so no installed app and no push: the page carries on without a service worker.
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.register = () => Promise.reject(new Error(NOT_HERE));
+    navigator.serviceWorker.getRegistration = () => Promise.resolve(undefined);
+  }
+
+  // ── Downloads (the stats CSV): a link, so not through fetch ────────────────
+  document.addEventListener("click", async (e) => {
+    const a = e.target.closest && e.target.closest("a[href]");
+    if (!a) return;
+    const u = new URL(a.getAttribute("href"), location.href);
+    if (u.origin !== location.origin || !u.pathname.includes("/api/")) return;
+    e.preventDefault();
+    const r = await answer(u.pathname.slice(u.pathname.indexOf("/api/")) + u.search);
+    const save = document.createElement("a");
+    save.href = URL.createObjectURL(await r.blob());
+    save.download = a.getAttribute("download") || u.pathname.split("/").pop();
+    save.click();
+    setTimeout(() => URL.revokeObjectURL(save.href), 1000);
+  }, true);
+
   // ── A note on the page ─────────────────────────────────────────────────────
   function link(text, href) {
     const a = document.createElement("a");
@@ -173,7 +198,7 @@
     const short = document.createElement("span");
     short.className = "demo-bar-short";
     short.textContent = "Demo · ";
-    bar.append(long, short, link("About Spooler", "../"), " · ", link("Install it", "https://github.com/tharje/spooler-v2#quick-start"));
+    bar.append(long, short, link("About Spooler", own("../")), " · ", link("Install it", "https://github.com/tharje/spooler-v2#quick-start"));
     document.body.prepend(bar);
   });
 })();

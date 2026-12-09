@@ -1,3 +1,5 @@
+import { resolve } from '$app/paths';
+
 // Signing in and out. The sign-in page is /login; the server sends a
 // signed-out browser there with ?next= the page it asked for.
 
@@ -22,5 +24,5 @@ export function safeNext(next: string | null | undefined): string {
 
 export async function signOut() {
 	await fetch('/api/logout', { method: 'POST' }).catch(() => {});
-	location.replace('/login');
+	location.replace(resolve('/login'));
 }
