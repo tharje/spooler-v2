@@ -57,6 +57,9 @@ CAPABILITIES: dict[str, Capability] = {
         _printer("upload", "Accept a file upload from Spooler"),
         _printer("light", "Switch the chamber light from Spooler"),
         _printer("layer", "Report the layer currently printing"),
+        _printer("canvas_records", "A Canvas slot's record changes only when a tag is scanned "
+                                   "or the slot is set on the printer, and the slot reports "
+                                   "status 0 while no spool is in it (Canvas auto-link)"),
         _file("pauses_by_layer", "Every planned pause carries the layer it belongs to"),
     )
 }

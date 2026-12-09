@@ -154,6 +154,7 @@ function printerLocation(printerId) {
 let currentPickerPrinterId = null;
 let currentPickerTrayId    = null; // non-null → picker is in tray-link mode
 let currentPickerMaterial  = null; // the material picked in the spool picker's first step
+let currentPickerShowAll   = false; // the slot asks which spool it is: every spool shown anyway
 let _currentFilePrinterId  = null;
 let _currentFileList       = []; // cached file objects for the open file browser
 let _materialDensityMap = {}; // material name → density g/cm³

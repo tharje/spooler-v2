@@ -167,6 +167,26 @@ canvas_list[].tray_list[]:
     min_nozzle_temp / max_nozzle_temp ✅
 ```
 
+**When a slot's record changes** (firmware 02.01.01.07 and 02.01.01.13, a CC2 with
+one Canvas): the record (type, name, brand, color, temps) changes only when a person
+scans an RFID tag (the printer asks which slot it goes in) or sets the slot on the
+screen. Unloading and loading change only `status`. Pulling the spool out of the
+slot reports `status` 0 at once and keeps the record; putting a spool back reports 1
+and doesn't ask for a scan, so the record can still describe the old spool. Every
+Canvas change (a scan, a slot set by hand, an unload, a load, a pulled spool, a new
+active tray) makes the printer push method 6000 with `result.canvas_info` and the
+**whole** `canvas_list` within the same second; idle 6000 pushes carry no Canvas data.
+A genuine Elegoo tag reports Elegoo's own color (Grey PLA `#747C7E`, RAPID Brown
+`#9B6A4D`, White PLA `#FFFFFF`), not a preset; a slot set by hand uses one of the
+screen's preset colors, which is why Canvas auto-link matches a close color,
+not only the exact one. A slot set by hand can report a subtype and name like a tag
+(a yellow PLA+ preset: `0x0001`, "PLA+"), so the record doesn't tell a scan from a
+screen set. The tag's UID is not reported. Canvas auto-link
+(`canvas_autolink.py`, capability `canvas_records`) is built on this;
+`tests/test_canvas_autolink.py` feeds it the 6000 pushes captured for a scan, a
+slot set on the screen, a load, an unload and a spool swap
+(`tests/fixtures/cc2_canvas_6000.json`).
+
 **Spool selection is gcode-authoritative:** at print start the printer may first
 select a tray, then the file's embedded spool assignment overrides it (observed:
 `-1 → 1 → 2`, where method 1046's `color_map: [{color, name, t: 2}]` names `t: 2`).

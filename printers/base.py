@@ -582,6 +582,9 @@ class PrinterConnection:
             # by spoolman.rebuild_tray_spools). A memory read: the printer
             # layer never talks to Spoolman. [] when no tray is linked.
             "tray_spools":     list(state.tray_spools.get(self.id) or []),
+            # Slots whose spool a person is asked to pick, with the spools
+            # to pick from ({str(tray_id): [spool ids]}); {} when none.
+            "tray_choices":    {k: list(v) for k, v in (state.tray_choices.get(self.id) or {}).items()},
         }
 
     def print_context(self) -> dict:

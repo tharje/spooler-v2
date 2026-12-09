@@ -179,14 +179,14 @@
 				<div class="grid grid-cols-4 gap-1.5">
 					{#each canvas as s (s.n)}
 						<button
-							class="hover:bg-accent flex min-w-0 flex-col items-center gap-1 rounded-lg border p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.empty ? 'opacity-50' : ''}"
+							class="hover:bg-accent flex min-w-0 flex-col items-center gap-1 rounded-lg border p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.ask || (s.unlinked && spoolman) ? 'border-warning/40 bg-warning/15' : ''} {s.empty ? 'opacity-50' : ''}"
 							disabled={!spoolman}
-							title="Link a spool to slot {s.n}"
+							title={s.ask ? `Which spool is in slot ${s.n}? Pick it` : s.unlinked && spoolman ? `Slot ${s.n} is loaded, but no spool is linked: its filament isn't tracked` : `Link a spool to slot ${s.n}`}
 							onclick={() => openPicker(s.n - 1)}
 						>
 							<Reel pct={s.pct} color={s.color} label={String(s.n)} size={36} />
 							<div class="w-full truncate text-2xs font-semibold">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
-							<div class="text-muted-foreground w-full truncate text-3xs">{s.name}</div>
+							<div class="w-full text-3xs {s.ask || (s.unlinked && spoolman) ? 'text-warning font-semibold leading-tight' : 'text-muted-foreground truncate'}">{s.name}</div>
 						</button>
 					{/each}
 				</div>

@@ -31,6 +31,11 @@ tray_map: dict = {}
 # memory read for to_dict() and the channels, never a network call.
 tray_spools: dict = {}
 
+# { printer_id: { str(tray_id): [spoolman_spool_id, ...] } }
+# Slots where Canvas auto-link asks which spool it is, with the spools to pick
+# from. Any link to the slot answers it. Memory only.
+tray_choices: dict = {}
+
 
 # ── event bus ────────────────────────────────────────────────────────────────
 # Printers publish; channels subscribe. Fire-and-

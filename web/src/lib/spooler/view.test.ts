@@ -147,7 +147,7 @@ describe('Canvas slots', () => {
 		const s = slots(printer({ tray_slots: 4, canvas, tray_spools: linked }));
 		expect(s).toHaveLength(4);
 		expect(s[0]).toMatchObject({ n: 1, material: 'PETG', grams: 291, pct: 29, color: '#603BA0', active: false, empty: false });
-		expect(s[2]).toMatchObject({ n: 3, material: 'PLA', name: 'Not linked', active: true, empty: false });
+		expect(s[2]).toMatchObject({ n: 3, material: 'PLA', name: 'No spool linked', unlinked: true, active: true, empty: false });
 		expect(s[3]).toMatchObject({ n: 4, name: 'Empty', empty: true, color: null });
 		expect(s[2].color).toBe('#ff0000');
 	});
@@ -158,6 +158,22 @@ describe('Canvas slots', () => {
 		expect(s[0].material).toBe('PETG');
 		// Without a Canvas report, an unlinked slot is unknown, not empty.
 		expect(s[1]).toMatchObject({ name: 'Not linked', empty: false });
+	});
+
+	it('asks on a slot that several spools match, with the slot\'s own color', () => {
+		const s = slots(printer({ tray_slots: 4, canvas, tray_spools: linked, tray_choices: { '0': [8, 12] } }));
+		// The linked spool's grams stay: it may well be one of the candidates.
+		expect(s[0]).toMatchObject({ n: 1, material: 'PETG', grams: 291, color: '#603BA0', name: 'Which spool?', ask: [8, 12] });
+		expect(s[2].ask).toBeUndefined();
+	});
+
+	it('flags a loaded slot with no spool linked, but not an empty or unreported one', () => {
+		const unloaded = { ...canvas, trays: canvas.trays.map((t) => (t.id === 2 ? { ...t, status: 0 } : t)) };
+		const s = slots(printer({ tray_slots: 4, canvas: unloaded, tray_spools: linked }));
+		expect(s[2]).toMatchObject({ name: 'Not linked' });
+		expect(s[2].unlinked).toBeUndefined();
+		expect(s[1].unlinked).toBeUndefined();
+		expect(s[0].unlinked).toBeUndefined();
 	});
 
 	it('shows no slots on a printer without a Canvas', () => {

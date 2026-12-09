@@ -15,6 +15,7 @@ import pytest
 
 import spoolman
 import state
+import tray_links
 import ws_handler
 from persistence import FILAMENT_DENSITY
 from printers.base import PrinterConnection
@@ -110,15 +111,15 @@ def tray_setup(monkeypatch):
     monkeypatch.setattr(ws_handler, "AUTH_ENABLED", False)
     monkeypatch.setattr(state, "printers", {"p": p})
     monkeypatch.setattr(state, "tray_map", {})
-    monkeypatch.setattr(ws_handler, "save_tray_map", lambda m: None)
+    monkeypatch.setattr(tray_links, "save_tray_map", lambda m: None)
 
     async def nobody(_msg):
         pass
     monkeypatch.setattr(state, "broadcast_to_browsers", nobody)
 
     calls = {"set": [], "release": []}
-    monkeypatch.setattr(ws_handler, "spoolman_set_location", lambda sid, pid: calls["set"].append((sid, pid)))
-    monkeypatch.setattr(ws_handler, "spoolman_release", lambda sid, pid: calls["release"].append((sid, pid)))
+    monkeypatch.setattr(tray_links, "spoolman_set_location", lambda sid, pid: calls["set"].append((sid, pid)))
+    monkeypatch.setattr(tray_links, "spoolman_release", lambda sid, pid: calls["release"].append((sid, pid)))
     return calls
 
 

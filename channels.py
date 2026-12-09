@@ -9,6 +9,7 @@ channels that need live printer objects look them up via state.printers.
 
 import config
 import asyncio
+import canvas_autolink
 import dataset
 import features
 import job_queue
@@ -42,6 +43,7 @@ def wire() -> None:
     _wire_power()
     _wire_mqtt_bridge()
     _wire_tray_inventory()
+    _wire_canvas_autolink()
 
 
 _bridge_hook_removers: list = []     # this channel's listeners, taken back on re-wire
@@ -109,6 +111,13 @@ def _wire_tray_inventory() -> None:
 
     state.subscribe("tray_map_changed", rebuild)
     state.subscribe("tray_map_changed", changed)
+
+
+def _wire_canvas_autolink() -> None:
+    """Canvas auto-link reads each printer's slots from status updates and
+    links the matching spool when a slot changes (off unless turned on)."""
+    canvas_autolink.reset()
+    state.subscribe("status_update", canvas_autolink.on_status)
 
 
 def _wire_dataset() -> None:

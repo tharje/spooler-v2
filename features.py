@@ -59,6 +59,13 @@ FEATURES: dict = {
         key="spoolman", name="Spoolman integration", default=True,
         description="Filament spool inventory, tray linking, and automatic deduction after each print.",
     ),
+    "canvas_autolink": Feature(
+        key="canvas_autolink", name="Canvas auto-link", default=False,
+        description="When you scan a tag or set a Canvas slot on the printer, link the Spoolman "
+                    "spool with that material and a close color. When it can't tell which spool "
+                    "it is, the slot asks. CC2 only for now.",
+        requires=("spoolman",),
+    ),
     "file_upload": Feature(
         key="file_upload", name="File upload", default=True,
         description="Upload G-code from the browser to a printer (CC1, Moonraker, PrusaLink).",
