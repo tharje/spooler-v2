@@ -166,6 +166,7 @@ export type PrintRequest = {
 	files?: { name: string; size?: number }[];
 	reply?: string;
 	problem?: string;
+	notify?: boolean;
 	job_id?: string | null;
 	job?: { id: string; filename?: string; status: string; printer_id?: string | null } | null;
 	estimate?: { start: number | null; end: number | null } | null;

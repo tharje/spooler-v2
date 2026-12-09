@@ -54,3 +54,82 @@ export function requestDates(r: PrintRequest, now = Date.now()): { text: string;
 	}
 	return out;
 }
+
+export type Step = { label: string; at: 'past' | 'now' | 'next' | 'declined' };
+
+const STAGES: [string, string][] = [
+	['new', 'New'],
+	['approved', 'Approved'],
+	['queued', 'In queue'],
+	['printing', 'Printing'],
+	['done', 'Done']
+];
+
+/** Where a request is on its way to done: the stages passed, the one it is at, those still to come. */
+export function requestSteps(stage: string): Step[] {
+	if (stage === 'declined') return [{ label: 'Declined', at: 'declined' }];
+	const now = STAGES.findIndex(([key]) => key === stage);
+	return STAGES.map(([, label], i) => ({ label, at: i < now ? 'past' : i === now ? 'now' : 'next' }));
+}
+
+export type RequestAction = 'withdraw' | 'remove' | 'inbox' | 'approve' | 'decline' | 'done' | 'unlink' | 'reopen' | 'delete';
+
+/**
+ * The buttons a request gets, like public/app-requests.js. "mine" is whoever
+ * asked; "list" is whoever handles requests while the queue is on (new and
+ * approved ones are handled in its Inbox); "board" is the same while the
+ * queue is off, so approving and declining happen here.
+ */
+export function requestActions(r: PrintRequest, view: 'mine' | 'list' | 'board'): RequestAction[] {
+	const s = r.stage;
+	if (view === 'mine') return s === 'new' ? ['withdraw'] : s === 'declined' ? ['remove'] : [];
+	const out: RequestAction[] = [];
+	if (view === 'list' && (s === 'new' || s === 'approved')) out.push('inbox');
+	if (view === 'board' && s === 'new') out.push('approve', 'decline');
+	if (s === 'approved') out.push('done');
+	if (view === 'board' && s === 'approved') out.push('decline');
+	if (s === 'queued' || s === 'printing') out.push('unlink');
+	if (s === 'done' || s === 'declined') out.push('reopen');
+	if (s !== 'queued' && s !== 'printing') out.push('delete');
+	return out;
+}
+
+// Done and declined cards pile up; the board shows the newest few.
+const BOARD_TAIL = 12;
+
+export type BoardColumn = { stage: string; label: string; count: number; cards: PrintRequest[]; older: number };
+
+/** The board's columns, one per stage; the list comes newest first from /api/requests. */
+export function requestBoard(reqs: PrintRequest[]): BoardColumn[] {
+	return [...STAGES, ['declined', 'Declined']].map(([stage, label]) => {
+		const all = reqs.filter((r) => r.stage === stage);
+		const cards = stage === 'done' || stage === 'declined' ? all.slice(0, BOARD_TAIL) : all;
+		return { stage, label, count: all.length, cards, older: all.length - cards.length };
+	});
+}
+
+/** The "Ask for a print" form as typed. */
+export type AskForm = { title: string; link: string; colour: string; material: string; quantity: string; neededBy: string; note: string; notify: boolean };
+
+/** Why the form can't be sent yet, or null. */
+export const askProblem = (f: AskForm) => (f.title.trim() ? null : "Say what you'd like first.");
+
+/** What POST /api/requests gets. "Needed by" a day is the end of it, here, not where the server is. */
+export function askBody(f: AskForm) {
+	return {
+		title: f.title.trim(),
+		link: f.link.trim(),
+		colour: f.colour.trim(),
+		material: f.material.trim(),
+		quantity: Number(f.quantity) || 1,
+		note: f.note.trim(),
+		notify: f.notify,
+		needed_by: f.neededBy ? Math.round(new Date(`${f.neededBy}T23:59`).getTime() / 1000) : null
+	};
+}
+
+/** The number on the menu: new requests, for whoever handles them. */
+export const requestsBadge = (reqs: PrintRequest[], manage: boolean) => (manage ? reqs.filter((r) => r.stage === 'new').length : 0);
+
+/** The form starts open for someone who hasn't asked for anything yet, closed otherwise. */
+export const formStartsOpen = (manage: boolean, count: number) => !manage && count === 0;
