@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, offlineText, reasonText, singleSpool, slots, speed, stateOf } from './view';
+import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -193,5 +193,35 @@ describe('reasonText', () => {
 		const r = reasonText({ kind: 'pause', initiated_by: 'unknown', category: 'unknown' });
 		expect(r.by).toBe('from printer screen, app, or unknown source');
 		expect(r.detail).toBe('Reason not yet identified');
+	});
+});
+
+describe('pauses', () => {
+	// The file from #168: 150 layers, slow first layers, so a pause after layer 18
+	// is at 29 % of the time (the slicer's M73 P) but only 12 % of the layers.
+	const file = { total_layer: 150, gcode_pauses: [{ layer: 18, pct: 29 }, { layer: 95, pct: 72 }] };
+
+	it('places the marks by the slicer’s time position when the file has one', () => {
+		expect(pauses(printer({ ...file, state: 'printing', layer: 5, progress: 10, time_remaining: 3600 })).ticks.map((t) => t.at)).toEqual([29, 72]);
+	});
+
+	it('finds the next pause by time, and shares the time left by time position', () => {
+		const pz = pauses(printer({ ...file, state: 'printing', layer: 20, progress: 30, time_remaining: 7000 }));
+		expect(pz.next).toEqual({ layer: 96, eta: 4200, z: null }); // 7000 × (72 − 30) / (100 − 30)
+	});
+
+	it('falls back to the layer share when the file has no time position', () => {
+		const pz = pauses(printer({ total_layer: 200, gcode_pauses: [{ layer: 50 }], state: 'printing', layer: 10, progress: 4, time_remaining: 1900 }));
+		expect(pz.ticks.map((t) => t.at)).toEqual([25]);
+		expect(pz.next).toEqual({ layer: 51, eta: 400, z: null }); // 1900 × (50 − 10) / (200 − 10)
+	});
+
+	it('treats a pct the server sent as null as no time position', () => {
+		const pz = pauses(printer({ total_layer: 200, gcode_pauses: [{ layer: 50, z: null, pct: null }], state: 'printing', layer: 10, progress: 4, time_remaining: 1900 }));
+		expect(pz.ticks.map((t) => t.at)).toEqual([25]);
+	});
+
+	it('has no next pause once the last one is behind', () => {
+		expect(pauses(printer({ ...file, state: 'printing', layer: 120, progress: 80, time_remaining: 900 })).next).toBeNull();
 	});
 });
