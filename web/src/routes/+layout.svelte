@@ -12,6 +12,7 @@
 	import Footer from '$lib/spooler/Footer.svelte';
 	import { live } from '$lib/spooler/live.svelte';
 	import { navItems } from '$lib/spooler/nav.svelte';
+	import { requests } from '$lib/spooler/requests.svelte';
 	import { Menu, WifiOff } from '@lucide/svelte';
 	import type { LayoutProps } from './$types';
 
@@ -23,6 +24,11 @@
 	// One connection to Spooler for every page.
 	onMount(() => {
 		if (!signIn) live.start();
+	});
+
+	// The menu counts new print requests for whoever handles them.
+	$effect(() => {
+		if (requests.allowed) requests.load();
 	});
 
 	const tabs = $derived(navItems().filter((n) => n.tab));
