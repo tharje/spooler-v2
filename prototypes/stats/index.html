@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PROTOTYPE – Spooler Stats page (#143)</title>
+<!--
+  PROTOTYPE, throwaway. Answers: what should the Stats & history page in web/ look like?
+  Made-up, hard-coded data only.
+  Switch with the bar at the bottom, or the URL:
+    ?view=overview|table|prints|detail|failed|empty   &theme=light|dark
+  Colours are the tokens from web/src/routes/layout.css; components imitate
+  shadcn-svelte (Tabs, ToggleGroup, Select, Card, Badge, Button, Input).
+  New Spooler components shown here: BarChart, BarList and PrintRow (with its result badge).
+-->
+<style>
+:root{--radius:.75rem;--background:oklch(.985 0 0);--foreground:oklch(.21 .006 286);--card:oklch(1 0 0);--primary:oklch(.64 .2 41);--primary-foreground:oklch(.99 0 0);--secondary:oklch(.955 .002 286);--muted:oklch(.955 .002 286);--muted-foreground:oklch(.5 .015 286);--accent:oklch(.94 .004 286);--border:oklch(.21 .006 286/12%);--input:oklch(.21 .006 286/16%);--ring:oklch(.64 .2 41);--sidebar:oklch(.97 .002 286);--warning:oklch(.56 .14 65);--danger:oklch(.55 .2 27);--success:oklch(.52 .12 160);--info:oklch(.52 .13 240);--chart-1:oklch(.6 .15 250);--chart-2:oklch(.58 .13 160);--chart-3:oklch(.6 .16 320)}
+.dark{--background:oklch(.145 0 0);--foreground:oklch(.97 0 0);--card:oklch(.19 .004 286);--primary:oklch(.68 .2 41);--secondary:oklch(.26 .006 286);--muted:oklch(.26 .006 286);--muted-foreground:oklch(.68 .012 286);--accent:oklch(.26 .006 286);--border:oklch(1 0 0/10%);--input:oklch(1 0 0/14%);--sidebar:oklch(.17 .004 286);--warning:oklch(.86 .15 85);--danger:oklch(.8 .11 22);--success:oklch(.84 .13 165);--info:oklch(.82 .1 230);--chart-1:oklch(.75 .12 250);--chart-2:oklch(.78 .12 160);--chart-3:oklch(.76 .13 320)}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px;line-height:1.45;background:var(--background);color:var(--foreground)}
+svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.shell{display:flex;min-height:100vh}
+nav.side{width:208px;background:var(--sidebar);border-right:1px solid var(--border);padding:14px 10px;flex:none}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;padding:4px 8px 14px}
+.brand .logo{width:24px;height:24px;border-radius:6px;background:#18181b;color:var(--primary);display:grid;place-items:center}
+.nav-i{display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;color:var(--muted-foreground);font-weight:500}
+.nav-i.on{background:var(--accent);color:var(--foreground)}
+main{flex:1;min-width:0;padding:20px 24px 90px;max-width:1100px}
+.head{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.head .sp{flex:1}
+h1{font-size:20px;font-weight:600;margin:0}
+.sub{color:var(--muted-foreground);margin:2px 0 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+.card h4{margin:0 0 12px;font-size:14px;font-weight:600}
+.meta{color:var(--muted-foreground);font-size:12px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:calc(var(--radius) - 2px);border:1px solid var(--border);background:transparent;color:var(--foreground);font:inherit;font-weight:500;font-size:13px;cursor:pointer;white-space:nowrap}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:transparent}
+.btn.ghost{border-color:transparent;padding:0 8px}
+.btn:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.tabs{display:inline-flex;background:var(--muted);border-radius:calc(var(--radius) - 2px);padding:3px;gap:2px;margin:16px 0 12px}
+.tabs button{border:0;background:transparent;color:var(--muted-foreground);font:inherit;font-weight:500;font-size:13px;padding:5px 14px;border-radius:calc(var(--radius) - 4px);cursor:pointer}
+.tabs button.on{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgb(0 0 0/.08)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.tg{display:inline-flex;border:1px solid var(--border);border-radius:calc(var(--radius) - 2px);overflow:hidden}
+.tg button{border:0;border-right:1px solid var(--border);background:transparent;color:var(--foreground);font:inherit;font-size:13px;padding:0 10px;height:32px;cursor:pointer;white-space:nowrap}
+.tg button:last-child{border-right:0}
+.tg button.on{background:var(--accent);font-weight:600}
+.tg.sm button{height:28px;font-size:12px;padding:0 8px}
+.select{display:inline-flex;align-items:center;gap:8px;height:32px;border:1px solid var(--input);border-radius:calc(var(--radius) - 2px);padding:0 10px;font-size:13px;min-width:150px;justify-content:space-between}
+.input{height:32px;border:1px solid var(--input);border-radius:calc(var(--radius) - 2px);background:transparent;color:var(--foreground);padding:0 10px;font:inherit;font-size:13px}
+.search{display:inline-flex;align-items:center;gap:6px;flex:1;min-width:200px;max-width:340px;color:var(--muted-foreground)}
+.search .input{flex:1}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.tile .lab{color:var(--muted-foreground);font-size:12px;font-weight:500}
+.tile .val{font-size:24px;font-weight:600;margin:2px 0;font-variant-numeric:tabular-nums}
+.tile .s{color:var(--muted-foreground);font-size:12px}
+.chartcard{margin-top:12px}
+.chartbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.chartbar h4{margin:0;flex:1}
+.chartwrap{position:relative}
+svg.chart{width:100%;height:auto;display:block}
+svg.chart .grid{stroke:var(--border)}
+svg.chart .axis{fill:var(--muted-foreground);font-size:11px}
+svg.chart .bar{fill:var(--primary)}
+svg.chart .bar.dim{opacity:.45}
+svg.chart .focus{fill:none;stroke:var(--ring);stroke-width:2}
+.tip{position:absolute;top:0;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;box-shadow:0 6px 20px rgb(0 0 0/.18);font-size:12px;min-width:150px}
+.tip .t{font-weight:600;margin-bottom:4px}
+.tip div+div{display:flex;justify-content:space-between;gap:12px}
+.tip strong{font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:right;padding:7px 10px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted-foreground);font-weight:500}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+.bl+.bl{margin-top:12px}
+.bl .top{display:flex;justify-content:space-between;gap:8px;font-size:13px}
+.bl .top strong{font-variant-numeric:tabular-nums}
+.track{height:8px;border-radius:999px;background:var(--muted);margin-top:4px;overflow:hidden}
+.track b{display:block;height:100%;border-radius:999px;background:var(--primary);width:var(--w)}
+.bl .s{color:var(--muted-foreground);font-size:12px;margin-top:3px}
+.res{display:flex;align-items:center;gap:10px;font-size:13px;padding:5px 0}
+.res .l{flex:1}
+.res strong{font-variant-numeric:tabular-nums}
+.rb{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:500;padding:1px 8px;border-radius:999px;white-space:nowrap}
+.rb svg.i{width:12px;height:12px}
+.rb.complete{background:color-mix(in oklch,var(--success) 15%,transparent);color:var(--success)}
+.rb.cancelled{background:var(--secondary);color:var(--muted-foreground)}
+.rb.error{background:color-mix(in oklch,var(--danger) 15%,transparent);color:var(--danger)}
+.count{color:var(--muted-foreground);font-size:13px;margin-bottom:8px}
+.list{display:grid;gap:8px}
+.prow{display:flex;align-items:center;gap:12px;padding:10px 12px;cursor:pointer;width:100%;text-align:left;font:inherit;color:inherit}
+.prow:hover{background:var(--accent)}
+.thumb{width:52px;height:52px;border-radius:8px;flex:none;border:1px solid var(--border);display:grid;place-items:center;color:var(--muted-foreground)}
+.g1{background:linear-gradient(135deg,var(--chart-1),var(--chart-3))}
+.g2{background:linear-gradient(135deg,var(--chart-2),var(--chart-1))}
+.g3{background:linear-gradient(135deg,var(--chart-3),var(--chart-2))}
+.pm{flex:1;min-width:0}
+.pt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
+.pt .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.ref{font-size:12px;font-weight:500;padding:0 7px;border-radius:999px;border:1px solid var(--border);color:var(--muted-foreground)}
+.proj{font-size:12px;font-weight:500;padding:0 7px;border-radius:999px;background:color-mix(in oklch,var(--chart-1) 18%,transparent);color:var(--chart-1)}
+.back{margin-bottom:12px}
+.dhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.dhead h2{margin:0;font-size:18px;font-weight:600;word-break:break-all}
+.photo{width:100%;max-width:520px;aspect-ratio:4/3;border-radius:var(--radius);border:1px solid var(--border);cursor:zoom-in}
+.nophoto{display:grid;place-items:center;color:var(--muted-foreground);font-size:13px;background:var(--muted);cursor:default}
+.dgrid{display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr);gap:16px;align-items:start}
+.refedit{display:flex;gap:8px;align-items:flex-end;margin-bottom:16px}
+.refedit label{display:grid;gap:6px;font-size:13px;font-weight:500}
+.refedit .input{width:160px;height:36px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:0;font-size:13px}
+dt{color:var(--muted-foreground)}
+dd{margin:0;white-space:pre-line}
+dd.bad{color:var(--danger);display:flex;gap:6px;align-items:flex-start}
+.pause{display:flex;gap:10px;font-size:13px;padding:6px 0;border-top:1px solid var(--border)}
+.pause:first-of-type{border-top:0}
+.pause .w{color:var(--muted-foreground);font-variant-numeric:tabular-nums;width:44px;flex:none}
+.empty{text-align:center;padding:36px 16px;color:var(--muted-foreground)}
+.empty svg.i{width:28px;height:28px;margin-bottom:6px}
+.bar2{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:999px;padding:4px;box-shadow:0 6px 24px rgb(0 0 0/.25);z-index:9}
+.bar2 button{border:0;background:transparent;color:var(--muted-foreground);font:inherit;font-size:12px;font-weight:500;padding:6px 10px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.bar2 button.on{background:var(--primary);color:var(--primary-foreground)}
+.proto{position:fixed;top:8px;right:10px;font-size:11px;color:var(--warning);font-weight:600;letter-spacing:.05em}
+body.shot .bar2{display:none}
+@media (max-width:1000px){.tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.dgrid{grid-template-columns:1fr}}
+@media (max-width:640px){nav.side{display:none}main{padding:14px 12px 90px}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.cards{grid-template-columns:1fr}
+  .filters .tg{width:100%;display:grid;grid-template-columns:repeat(5,1fr)}.filters .tg button{padding:0 4px}.select{flex:1}.search{max-width:none;min-width:100%}
+  .chartbar h4{flex-basis:100%}.tile .val{font-size:20px}.bar2{bottom:8px}.bar2 button{padding:6px 7px}.prow .rb span{display:none}}
+</style>
+</head>
+<body>
+<div class="proto">PROTOTYPE</div>
+<div class="shell">
+  <nav class="side" id="side"></nav>
+  <main id="main"></main>
+</div>
+<div class="bar2" id="bar"></div>
+<script>
+"use strict";
+const P = new URLSearchParams(location.search);
+const view = P.get("view") || "overview";
+const theme = P.get("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+document.documentElement.classList.toggle("dark", theme === "dark");
+if (P.get("shot")) document.body.classList.add("shot");
+// The prototype's markup is built from the hard-coded data below only.
+const put = (el, html) => el.replaceChildren(document.createRange().createContextualFragment(html));
+
+const I = {
+  check: '<path d="M20 6 9 17l-5-5"/>', minus: '<path d="M5 12h14"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  down: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  chev: '<path d="m6 9 6 6 6-6"/>', left: '<path d="m15 18-6-6 6-6"/>', search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+  printer: '<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="8" rx="1"/>',
+  list: '<path d="M3 5h18M3 12h18M3 19h18"/>', spool: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+};
+const ic = (n, c = "i") => `<svg class="${c}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const RESULT = { complete: ["Finished", "check"], cancelled: ["Stopped", "minus"], error: ["Failed", "alert"] };
+const rb = st => `<span class="rb ${st}">${ic(RESULT[st][1])}<span>${RESULT[st][0]}</span></span>`;
+const tg = (items, on, cls = "") => `<div class="tg ${cls}" role="group">${items.map(x => `<button class="${x === on ? "on" : ""}">${x}</button>`).join("")}</div>`;
+
+// Made-up history.
+const PRINTS = [
+  { n: "dragon_0.2mm_PLA.gcode", ref: "042", proj: "Shelf", when: "Today 08:14", pr: "CC2", who: "Emma", t: "6h 12m", g: 148.2, layers: "412/412", st: "complete", img: "g1" },
+  { n: "bike-hook_x6.gcode", when: "Yesterday 21:40", pr: "CC1", who: "Jonas", t: "3h 05m", g: 96.0, layers: "220/220", st: "complete", img: "g2" },
+  { n: "oven-knob_v3.gcode", ref: "043", when: "Yesterday 17:02", pr: "CC2", t: "1h 48m", g: 31.4, layers: "61/190", st: "error", img: "g3" },
+  { n: "name-tags_x12.gcode", proj: "Party", when: "Mon 7 Dec 19:30", pr: "CC1", who: "Emma", t: "2h 10m", g: 54.8, layers: "88/88", st: "complete" },
+  { n: "phone-stand.gcode", when: "Mon 7 Dec 11:12", pr: "CC2", t: "0h 42m", g: 12.1, layers: "40/150", st: "cancelled", img: "g2" },
+  { n: "cable-clips_x20.gcode", when: "Sun 6 Dec 15:55", pr: "CC1", who: "Jonas", t: "1h 20m", g: 22.6, layers: "64/64", st: "complete", img: "g1" },
+];
+
+function page() {
+  const tab = ["prints", "detail", "failed"].includes(view) ? "prints" : "overview";
+  const detail = view === "detail" || view === "failed";
+  let body = "";
+  if (view === "overview" || view === "table") body = overview(view === "table");
+  if (view === "empty") body = `<div class="card empty">${ic("chart")}<div><b>No prints in this period.</b></div><div class="meta">Pick a longer period, or another printer.</div></div>`;
+  if (view === "prints") body = prints();
+  if (detail) body = printDetail(view === "failed" ? PRINTS[2] : PRINTS[0]);
+  put(document.getElementById("main"), `
+    <div class="head"><div><h1>Stats</h1><p class="sub">What your printers made, and every print.</p></div><span class="sp"></span>
+      ${detail ? "" : `<a class="btn" href="#">${ic("down")}Export CSV</a>`}</div>
+    ${detail ? "" : `<div class="tabs" role="tablist"><button class="${tab === "overview" ? "on" : ""}">Overview</button><button class="${tab === "prints" ? "on" : ""}">Prints</button></div>
+    <div class="filters">${tg(["7 days", "30 days", "12 months", "All", "Custom"], "30 days")}
+      <span class="select">All printers ${ic("chev")}</span>
+      ${tab === "prints" ? `<span class="search">${ic("search")}<input class="input" placeholder="Search file, reference, project, note" /></span>` : ""}</div>`}
+    ${detail ? `<div style="height:16px"></div>` : ""}${body}`);
+  put(document.getElementById("side"), `<div class="brand"><span class="logo">${ic("spool")}</span>Spooler</div>` +
+    [["printer", "Printers"], ["list", "Queue"], ["spool", "Spools"], ["chart", "Stats"]].map(([i, l]) =>
+      `<div class="nav-i${l === "Stats" ? " on" : ""}">${ic(i)}${l}</div>`).join(""));
+}
+
+function overview(table) {
+  const tile = (l, v, s) => `<div class="card tile"><div class="lab">${l}</div><div class="val">${v}</div><div class="s">${s}</div></div>`;
+  const bl = (l, v, max, val, s = "") => `<div class="bl"><div class="top"><span>${l}</span><strong>${val}</strong></div><div class="track"><b style="--w:${Math.max(2, v / max * 100)}%"></b></div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
+  const mats = [["PLA", 1420], ["PETG", 640], ["ABS", 280], ["TPU", 70]];
+  return `
+  <div class="tiles">
+    ${tile("Prints", "37", "31 finished · 4 stopped · 2 failed")}
+    ${tile("Success rate", "84%", "finished without being stopped")}
+    ${tile("Print time", "112.4 h", "avg 3h 02m per finished print")}
+    ${tile("Filament", "2.41 kg", "includes stopped prints")}
+    ${tile("Layers printed", "18,240", "across all prints")}
+  </div>
+  <div class="card chartcard">
+    <div class="chartbar"><h4>Filament (g) per day</h4>${tg(["Filament", "Prints", "Time"], "Filament", "sm")}${tg(["Chart", "Table"], table ? "Table" : "Chart", "sm")}</div>
+    ${table ? tableView() : `<div class="chartwrap"><div id="chartslot"></div><div class="tip" id="tip"><div class="t">Mon 7 Dec 2026</div><div><span>Filament</span><strong>148.2 g</strong></div><div><span>Prints</span><strong>3</strong></div><div><span>Print time</span><strong>8.4 h</strong></div></div></div>`}
+  </div>
+  <div class="cards">
+    <div class="card"><h4>Filament by material</h4>${mats.map(([m, g]) => bl(m, g, 1420, `${g.toLocaleString("en")} g`)).join("")}</div>
+    <div class="card"><h4>By printer</h4>${bl("CC2", 1460, 1460, "1,460 g", "21 prints · 68.1 h · 11,020 layers")}${bl("CC1", 950, 1460, "950 g", "16 prints · 44.3 h · 7,220 layers")}</div>
+    <div class="card"><h4>Results</h4>
+      <div class="res">${rb("complete")}<span class="l"></span><strong>31 (84%)</strong></div>
+      <div class="res">${rb("cancelled")}<span class="l"></span><strong>4 (11%)</strong></div>
+      <div class="res">${rb("error")}<span class="l"></span><strong>2 (5%)</strong></div></div>
+    <div class="card"><h4>Why prints stopped</h4>
+      <div class="res"><span class="l">Stopped on the printer</span><strong>3</strong></div>
+      <div class="res"><span class="l">Filament ran out</span><strong>1</strong></div>
+      <div class="res"><span class="l">Nozzle temperature error (E0105)</span><strong>2</strong></div></div>
+  </div>`;
+}
+
+// 30 days of made-up grams; day 22 (Mon 7 Dec) is the hovered one.
+const DAYS = Array.from({ length: 30 }, (_, i) => {
+  const v = [0, 42, 0, 88, 120, 0, 0, 64, 31, 0, 150, 96, 0, 0, 22, 75, 0, 110, 58, 0, 34, 0, 148, 0, 61, 0, 0, 128, 31, 148][i];
+  const d = new Date(2026, 10, 10 + i);
+  return { v, label: d.toLocaleDateString("en", { day: "numeric", month: "short" }) };
+});
+function chart() {
+  // Drawn at the card's real width, so the text keeps its size on a phone (the old page scaled a 640-wide drawing down).
+  const W = Math.max(300, Math.round(document.getElementById("main").clientWidth - 34)), H = 230, L = 44, R = 8, T = 10, B = 26, pw = W - L - R, ph = H - T - B, ymax = 160, step = 40;
+  const y = v => T + ph - v / ymax * ph;
+  let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="group" aria-label="Filament (g) per day">`;
+  for (let v = 0; v <= ymax; v += step) s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  const slot = pw / DAYS.length, bw = Math.min(24, Math.max(3, slot * .62));
+  DAYS.forEach((d, i) => {
+    const cx = L + slot * i + slot / 2;
+    if (d.v > 0) {
+      const h = d.v / ymax * ph, x = cx - bw / 2, top = T + ph - h, r = Math.min(4, h, bw / 2);
+      s += `<path class="bar${i === 22 ? "" : " dim"}" d="M${x},${T + ph} V${top + r} a${r},${r} 0 0 1 ${r},${-r} H${x + bw - r} a${r},${r} 0 0 1 ${r},${r} V${T + ph} Z"/>`;
+    }
+    if (i === 22) s += `<rect class="focus" x="${L + slot * i + 1}" y="${T}" width="${slot - 2}" height="${ph}" rx="4"/>`;
+    if (i % Math.max(1, Math.ceil(56 / slot)) === 0) s += `<text class="axis" x="${cx}" y="${H - 8}" text-anchor="middle">${d.label}</text>`;
+  });
+  return s + "</svg>";
+}
+function tableView() {
+  return `<div style="max-height:260px;overflow:auto"><table><thead><tr><th>Day</th><th>Prints</th><th>Filament (g)</th><th>Print time (h)</th></tr></thead><tbody>${
+    DAYS.slice(-8).reverse().map((d, i) => `<tr><td>${d.label} 2026</td><td>${d.v ? 1 + (i % 3) : 0}</td><td>${d.v.toFixed(1)}</td><td>${(d.v / 18).toFixed(1)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function prints() {
+  return `<div class="count">37 prints · 2,410 g</div><div class="list">${PRINTS.map(p => `
+    <button class="card prow">
+      <span class="thumb ${p.img || ""}">${p.img ? "" : "—"}</span>
+      <span class="pm"><span class="pt"><span class="n">${p.n}</span>${p.ref ? `<span class="ref">#${p.ref}</span>` : ""}${p.proj ? `<span class="proj">${p.proj}</span>` : ""}</span>
+        <span class="meta">${p.when} · ${p.pr}${p.who ? " · " + p.who : ""} · ${p.t} · ${p.g} g · ${p.layers} layers</span></span>
+      ${rb(p.st)}
+    </button>`).join("")}</div>`;
+}
+
+function printDetail(p) {
+  const failed = p.st === "error";
+  const facts = [["Printer", p.pr], ["Started", failed ? "Yesterday 15:14" : "Today 02:02"], ["Ended", p.when], ["Print time", p.t],
+    ["Filament", `${(p.g / 2.98).toFixed(2)} m · ${p.g} g`], ["Layers", p.layers.replace("/", " / ")]];
+  if (p.who) facts.push(["Started by", p.who]);
+  if (!failed) facts.push(["Checked", "Came out fine"], ["Project", p.proj], ["Material", "Elegoo PLA"], ["Spool", "Elegoo PLA Red: 148.2 g"]);
+  else facts.push(["Material", "Elegoo PETG"], ["Spool", "PETG Black: 31.4 g"]);
+  return `
+    <a class="btn ghost back" href="#">${ic("left")}Prints</a>
+    <div class="dhead"><h2>${p.n}</h2>${rb(p.st)}</div>
+    <div class="dgrid">
+      <div>${p.img ? `<div class="photo ${p.img}" role="img" aria-label="Picture taken when the print ended"></div>` : `<div class="photo nophoto">${ic("image")} No picture was saved for this print</div>`}</div>
+      <div>
+        <div class="refedit"><label>Reference number<input class="input" value="${p.ref || ""}" placeholder="e.g. 042" /></label><button class="btn primary" style="height:36px">Save</button></div>
+        <div class="card"><dl>${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}
+          ${failed ? `<dt>Cause</dt><dd class="bad">${ic("alert")}Nozzle temperature error · code E0105 (printer)</dd>` : ""}</dl></div>
+        <div class="card" style="margin-top:12px"><h4>Pauses (2)</h4>
+          <div class="pause"><span class="w">04:31</span><span>12m — Filament change, planned in the file (slicer)</span></div>
+          <div class="pause"><span class="w">06:05</span><span>3m — Paused from Spooler (Emma)</span></div></div>
+      </div>
+    </div>`;
+}
+
+page();
+const slotEl = document.getElementById("chartslot");
+if (slotEl) put(slotEl, chart());
+const go = (k, v) => { P.set(k, v); location.search = P.toString(); };
+put(document.getElementById("bar"),
+  [["overview", "Overview"], ["table", "Table"], ["prints", "Prints"], ["detail", "Detail"], ["failed", "Failed"], ["empty", "Empty"]].map(([v, l]) =>
+    `<button data-v="${v}" class="${v === view ? "on" : ""}">${l}</button>`).join("") +
+  `<button data-t="1">${theme === "dark" ? "Light" : "Dark"}</button>`);
+document.getElementById("bar").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.v) go("view", b.dataset.v); else go("theme", theme === "dark" ? "light" : "dark");
+});
+// Place the tooltip over the hovered bar (day 22).
+const tip = document.getElementById("tip");
+if (tip) {
+  if (innerWidth < 640) { tip.style.position = "static"; tip.style.marginTop = "8px"; }
+  const svg = document.querySelector("svg.chart"), wrap = svg.parentElement;
+  const place = () => { const f = svg.querySelector(".focus").getBoundingClientRect(), w = wrap.getBoundingClientRect();
+    tip.style.left = Math.min(Math.max(f.left - w.left + f.width / 2 - tip.offsetWidth / 2, 0), w.width - tip.offsetWidth) + "px"; };
+  if (innerWidth >= 640) place(); addEventListener("resize", place);
+}
+</script>
+</body>
+</html>
