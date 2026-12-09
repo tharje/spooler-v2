@@ -15,14 +15,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
 import uuid
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _IMPORTED_KEY = "history_imported"
+_LEDGER_IMPORTED_KEY = "ledger_imported"
 
 _log = logging.getLogger(__name__)
 
@@ -69,18 +71,38 @@ def _open(db_path: Path) -> sqlite3.Connection:
             _create_schema(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
-        elif version == 1:
-            _migrate_v1(conn)
-        elif version != SCHEMA_VERSION:
-            raise RuntimeError(
-                f"the data store at {db_path} has schema version {version}; "
-                f"this Spooler needs {SCHEMA_VERSION}")
+        else:
+            if version == 1:
+                _migrate_v1(conn)
+                version = 2
+            if version == 2:
+                _migrate_v2(conn)
+                version = 3
+            if version != SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"the data store at {db_path} has schema version {version}; "
+                    f"this Spooler needs {SCHEMA_VERSION}")
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            conn.commit()
+        _lock_down(path)
     except Exception:
         conn.close()
         raise
 
     _conn, _conn_path = conn, path
     return conn
+
+
+def _lock_down(path: str) -> None:
+    """The store holds history and ledger notes; keep it owner-only like the old
+    ledger file. SQLite makes -wal/-shm itself, so cover the ones that exist."""
+    for name in (path, path + "-wal", path + "-shm"):
+        try:
+            os.chmod(name, 0o600)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            _log.debug("[Store] Could not restrict %s: %s", name, e)
 
 
 def _create_schema(conn: sqlite3.Connection) -> None:
@@ -99,6 +121,24 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS ledger (
+            id          TEXT PRIMARY KEY,
+            history_id  TEXT NOT NULL,
+            printer_id  TEXT,
+            spool_id    INTEGER,
+            grams       REAL NOT NULL,
+            mm          REAL NOT NULL,
+            created_at  INTEGER,
+            status      TEXT NOT NULL,
+            attempts    INTEGER NOT NULL DEFAULT 0,
+            last_error  TEXT,
+            sent_at     INTEGER,
+            next_try_at INTEGER,
+            location    TEXT,
+            note        TEXT
+        );
+        CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at);
+        CREATE INDEX IF NOT EXISTS ledger_history ON ledger(history_id);
         """
     )
 
@@ -115,8 +155,32 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
         if printer_id:
             conn.execute("UPDATE prints SET printer_id = ? WHERE seq = ?", (printer_id, seq))
     conn.execute("CREATE INDEX IF NOT EXISTS prints_running ON prints(printer_id, state)")
-    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    conn.commit()
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """Add the ledger table (slice 3)."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ledger (
+            id          TEXT PRIMARY KEY,
+            history_id  TEXT NOT NULL,
+            printer_id  TEXT,
+            spool_id    INTEGER,
+            grams       REAL NOT NULL,
+            mm          REAL NOT NULL,
+            created_at  INTEGER,
+            status      TEXT NOT NULL,
+            attempts    INTEGER NOT NULL DEFAULT 0,
+            last_error  TEXT,
+            sent_at     INTEGER,
+            next_try_at INTEGER,
+            location    TEXT,
+            note        TEXT
+        );
+        CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at);
+        CREATE INDEX IF NOT EXISTS ledger_history ON ledger(history_id);
+        """
+    )
 
 
 def _with_id(entry: dict) -> dict:
@@ -125,19 +189,20 @@ def _with_id(entry: dict) -> dict:
     return {**entry, "id": uuid.uuid4().hex}
 
 
-def _read_legacy(history_file: Path) -> list | None:
-    """history.json's entries, or None when it can't be read (retry next start)."""
+def _read_legacy(legacy_file: Path, what: str) -> list | None:
+    """A 2.x JSON list, or None when it can't be read (retry next start)."""
     try:
-        raw = history_file.read_text()
+        raw = legacy_file.read_text()
     except FileNotFoundError:
         return []
     try:
         entries = json.loads(raw)
     except json.JSONDecodeError as e:
-        _log.warning("[Store] Could not read %s (%s); leaving it alone", history_file.name, e)
+        _log.warning("[Store] Could not read %s (%s); leaving it alone", legacy_file.name, e)
         return None
     if not isinstance(entries, list):
-        _log.warning("[Store] %s is not a list of entries; leaving it alone", history_file.name)
+        _log.warning("[Store] %s is not a list of %s entries; leaving it alone",
+                     legacy_file.name, what)
         return None
     return entries
 
@@ -152,7 +217,7 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
     """
     if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_IMPORTED_KEY,)).fetchone():
         return 0
-    entries = _read_legacy(history_file)
+    entries = _read_legacy(history_file, "history")
     if entries is None:
         return 0
     if len(entries) > max_entries:
@@ -179,6 +244,39 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
     return imported
 
 
+def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path) -> int:
+    """Import spoolman_ledger.json once; the same one-way rule as history.json."""
+    if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_LEDGER_IMPORTED_KEY,)).fetchone():
+        return 0
+    entries = _read_legacy(ledger_file, "ledger")
+    if entries is None:
+        return 0
+    imported = 0
+    with conn:
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("id") or not entry.get("history_id"):
+                continue
+            if not entry.get("status"):
+                continue
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO ledger(" + ", ".join(_LEDGER_FIELDS) + ") "
+                "VALUES (" + ", ".join("?" for _ in _LEDGER_FIELDS) + ")",
+                tuple(entry.get(field, 0 if field == "attempts" else None) for field in _LEDGER_FIELDS))
+            imported += cur.rowcount
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                     (_LEDGER_IMPORTED_KEY, "1"))
+    if imported:
+        _log.info("[Store] Imported %d ledger entr%s from %s",
+                  imported, "y" if imported == 1 else "ies", ledger_file.name)
+    return imported
+
+
+def import_ledger(db_path: Path, ledger_file: Path) -> int:
+    """Run the one-time ledger import explicitly. Safe to call twice."""
+    with _db_lock:
+        return _ensure_ledger_imported(_open(db_path), ledger_file)
+
+
 def import_history(db_path: Path, history_file: Path, max_entries: int) -> int:
     """Run the one-time import explicitly (startup, tests). Safe to call twice."""
     with _db_lock:
@@ -201,8 +299,12 @@ def load_history(db_path: Path, history_file: Path, max_entries: int) -> list:
 
 
 def append_history(db_path: Path, history_file: Path, max_entries: int,
-                   entry: dict) -> list:
-    """Append one print; return the entries that fell off the retention cap."""
+                   entry: dict, ledger_entries: list | None = None) -> list:
+    """Append one print; return the entries that fell off the retention cap.
+
+    `ledger_entries` are written in the same transaction, so a print can never
+    end up in history without the deductions that belong to it.
+    """
     entry = _with_id(entry)
     with _db_lock:
         conn = _open(db_path)
@@ -213,6 +315,8 @@ def append_history(db_path: Path, history_file: Path, max_entries: int,
                 "INSERT OR REPLACE INTO prints(id, printer_id, state, data) "
                 "VALUES (?, ?, 'finished', ?)",
                 (entry["id"], entry.get("printer_id"), json.dumps(entry)))
+            for ledger_entry in ledger_entries or []:
+                _insert_ledger(conn, ledger_entry)
             count = conn.execute(
                 "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
             overflow = max(0, count - max_entries)
@@ -246,6 +350,106 @@ def update_history_entry(db_path: Path, history_file: Path, max_entries: int,
             conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
                          (json.dumps(entry), entry_id))
         return True
+
+
+def attach_deductions(db_path: Path, history_file: Path, max_entries: int,
+                      print_id: str, spools: list, ledger_entries: list) -> bool:
+    """Attach `spools` to a finished print and write its ledger entries in one
+    transaction. False (and nothing written) if the print is not there."""
+    with _db_lock:
+        conn = _open(db_path)
+        _ensure_imported(conn, history_file, max_entries)
+        with conn:
+            row = conn.execute(
+                "SELECT data FROM prints WHERE id = ? AND state != 'running'",
+                (print_id,)).fetchone()
+            if row is None:
+                return False
+            entry = json.loads(row[0])
+            entry["spools"] = spools
+            conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
+                         (json.dumps(entry), print_id))
+            for ledger_entry in ledger_entries:
+                _insert_ledger(conn, ledger_entry)
+        return True
+
+
+# ── the filament ledger ──────────────────────────────────────────────────────
+
+_LEDGER_FIELDS = ("id", "history_id", "printer_id", "spool_id", "grams", "mm", "created_at",
+                  "status", "attempts", "last_error", "sent_at", "next_try_at", "location", "note")
+
+
+def _insert_ledger(conn: sqlite3.Connection, entry: dict) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO ledger(" + ", ".join(_LEDGER_FIELDS) + ") "
+        "VALUES (" + ", ".join("?" for _ in _LEDGER_FIELDS) + ")",
+        tuple(entry.get(field, 0 if field == "attempts" else None) for field in _LEDGER_FIELDS))
+
+
+def _ledger_dict(row) -> dict:
+    return dict(zip(_LEDGER_FIELDS, row))
+
+
+def add_ledger_entry(db_path: Path, entry: dict) -> bool:
+    """Record one deduction. False if this print already has that spool's entry."""
+    with _db_lock:
+        conn = _open(db_path)
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO ledger(" + ", ".join(_LEDGER_FIELDS) + ") "
+            "VALUES (" + ", ".join("?" for _ in _LEDGER_FIELDS) + ")",
+            tuple(entry.get(field, 0 if field == "attempts" else None) for field in _LEDGER_FIELDS))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def save_ledger_entry(db_path: Path, entry: dict) -> None:
+    with _db_lock:
+        conn = _open(db_path)
+        conn.execute(
+            "INSERT OR REPLACE INTO ledger(" + ", ".join(_LEDGER_FIELDS) + ") "
+            "VALUES (" + ", ".join("?" for _ in _LEDGER_FIELDS) + ")",
+            tuple(entry.get(field, 0 if field == "attempts" else None) for field in _LEDGER_FIELDS))
+        conn.commit()
+
+
+def get_ledger(db_path: Path, entry_id: str) -> dict | None:
+    with _db_lock:
+        conn = _open(db_path)
+        row = conn.execute(
+            "SELECT " + ", ".join(_LEDGER_FIELDS) + " FROM ledger WHERE id = ?",
+            (entry_id,)).fetchone()
+    return None if row is None else _ledger_dict(row)
+
+
+def all_ledger(db_path: Path) -> list:
+    with _db_lock:
+        conn = _open(db_path)
+        rows = conn.execute(
+            "SELECT " + ", ".join(_LEDGER_FIELDS) + " FROM ledger ORDER BY rowid").fetchall()
+    return [_ledger_dict(row) for row in rows]
+
+
+def due_ledger(db_path: Path, now: float) -> list:
+    with _db_lock:
+        conn = _open(db_path)
+        rows = conn.execute(
+            "SELECT " + ", ".join(_LEDGER_FIELDS) + " FROM ledger "
+            "WHERE status IN ('pending', 'failed') AND next_try_at IS NOT NULL "
+            "AND next_try_at <= ? ORDER BY rowid", (now,)).fetchall()
+    return [_ledger_dict(row) for row in rows]
+
+
+def delete_ledger_entries(db_path: Path, entry_ids: list) -> int:
+    if not entry_ids:
+        return 0
+    with _db_lock:
+        conn = _open(db_path)
+        cur = conn.execute(
+            "DELETE FROM ledger WHERE id IN (" + ", ".join("?" for _ in entry_ids) + ")",
+            tuple(entry_ids))
+        conn.commit()
+        return cur.rowcount
 
 
 def save_running(db_path: Path, history_file: Path, max_entries: int,

@@ -16,12 +16,12 @@ Rules that make it safe:
 * Failures back off (30 s, 2 min, 10 min, then hourly) instead of hammering.
 """
 
-import json
 import logging
 import threading
 import time
 
 import persistence
+import store
 
 log = logging.getLogger(__name__)
 
@@ -34,22 +34,6 @@ KEEP_DAYS = 90
 _lock = threading.Lock()
 
 
-def _file():
-    return persistence.DATA_DIR / "spoolman_ledger.json"
-
-
-def _load() -> list:
-    try:
-        data = json.loads(_file().read_text())
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
-def _save(entries: list) -> None:
-    persistence._atomic_write(_file(), json.dumps(entries, indent=2), mode=0o600)
-
-
 def backoff_s(attempts: int) -> int:
     return BACKOFF_S[min(max(attempts, 1), len(BACKOFF_S)) - 1]
 
@@ -58,39 +42,48 @@ def entry_id(history_id: str, spool_id) -> str:
     return f"{history_id}:{spool_id if spool_id is not None else 'none'}"
 
 
+def _ensure_imported() -> None:
+    store.import_ledger(persistence.STORE_FILE, persistence.LEDGER_FILE)
+
+
+def new_entry(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *,
+              status: str = "pending", reason: str | None = None, location: str | None = None,
+              note: str | None = None, now: float | None = None) -> dict:
+    """The ledger row for one deduction, without writing it (see `add`)."""
+    now = now if now is not None else time.time()
+    return {
+        "id": entry_id(history_id, spool_id), "history_id": history_id, "printer_id": printer_id,
+        "spool_id": spool_id, "grams": round(float(grams), 2), "mm": round(float(mm), 1),
+        "created_at": int(now), "status": status, "attempts": 0,
+        "last_error": reason if status == "discarded" else None, "sent_at": None,
+        "next_try_at": 0 if status == "pending" else None,
+        "location": location, "note": note,
+    }
+
+
 def add(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *, status: str = "pending",
         reason: str | None = None, location: str | None = None, note: str | None = None,
         now: float | None = None) -> bool:
     """Record a deduction. False (and nothing changes) if this print already
     has an entry for that spool."""
-    now = now if now is not None else time.time()
-    eid = entry_id(history_id, spool_id)
-    entry = {
-        "id": eid, "history_id": history_id, "printer_id": printer_id, "spool_id": spool_id,
-        "grams": round(float(grams), 2), "mm": round(float(mm), 1), "created_at": int(now), "status": status,
-        "attempts": 0, "last_error": reason if status == "discarded" else None, "sent_at": None,
-        "next_try_at": 0 if status == "pending" else None,
-        "location": location, "note": note,
-    }
-    with _lock:
-        entries = _load()
-        if any(e.get("id") == eid for e in entries):
-            return False
-        entries.append(entry)
-        _save(entries)
-    return True
+    entry = new_entry(history_id, printer_id, spool_id, grams, mm, status=status, reason=reason,
+                      location=location, note=note, now=now)
+    _ensure_imported()
+    return store.add_ledger_entry(persistence.STORE_FILE, entry)
 
 
 def get(eid: str) -> dict | None:
-    return next((dict(e) for e in _load() if e.get("id") == eid), None)
+    _ensure_imported()
+    return store.get_ledger(persistence.STORE_FILE, eid)
 
 
 def all_entries() -> list:
-    return _load()
+    _ensure_imported()
+    return store.all_ledger(persistence.STORE_FILE)
 
 
 def unsent() -> list:
-    return [e for e in _load() if e.get("status") in UNSENT]
+    return [e for e in all_entries() if e.get("status") in UNSENT]
 
 
 def summary() -> dict:
@@ -102,20 +95,19 @@ def summary() -> dict:
 
 def due(now: float | None = None) -> list:
     now = now if now is not None else time.time()
-    return [e for e in _load()
-            if e.get("status") in ("pending", "failed") and e.get("next_try_at") is not None
-            and e["next_try_at"] <= now]
+    _ensure_imported()
+    return store.due_ledger(persistence.STORE_FILE, now)
 
 
 def _update(eid: str, fn) -> dict | None:
     with _lock:
-        entries = _load()
-        for e in entries:
-            if e.get("id") == eid:
-                fn(e)
-                _save(entries)
-                return dict(e)
-    return None
+        _ensure_imported()
+        entry = store.get_ledger(persistence.STORE_FILE, eid)
+        if entry is None:
+            return None
+        fn(entry)
+        store.save_ledger_entry(persistence.STORE_FILE, entry)
+        return dict(entry)
 
 
 def mark_sending(eid: str) -> dict | None:
@@ -192,31 +184,30 @@ def dismiss(eid: str) -> bool:
 def recover_interrupted() -> int:
     """At startup: entries left "sending" were interrupted, so whether Spoolman
     took them is unknown. Stop them for a person to decide (never auto-resend)."""
-    n = {"n": 0}
+    n = 0
     with _lock:
-        entries = _load()
-        for e in entries:
-            if e.get("status") == "sending":
-                e["status"] = "failed"
-                e["next_try_at"] = None
-                e["last_error"] = ("Spooler stopped while sending this, so it is not known whether Spoolman "
-                                   "received it. Check the spool in Spoolman, then Retry or Discard.")
-                n["n"] += 1
-        if n["n"]:
-            _save(entries)
-    return n["n"]
+        _ensure_imported()
+        for entry in store.all_ledger(persistence.STORE_FILE):
+            if entry.get("status") == "sending":
+                entry["status"] = "failed"
+                entry["next_try_at"] = None
+                entry["last_error"] = ("Spooler stopped while sending this, so it is not known whether Spoolman "
+                                       "received it. Check the spool in Spoolman, then Retry or Discard.")
+                store.save_ledger_entry(persistence.STORE_FILE, entry)
+                n += 1
+    return n
 
 
 def cleanup(days: int = KEEP_DAYS, now: float | None = None) -> int:
     """Forget sent/discarded entries older than `days`."""
     cutoff = (now if now is not None else time.time()) - days * 86400
     with _lock:
-        entries = _load()
-        kept = [e for e in entries if e.get("status") in UNSENT
-                or (e.get("sent_at") or e.get("created_at") or 0) >= cutoff]
-        if len(kept) != len(entries):
-            _save(kept)
-        return len(entries) - len(kept)
+        _ensure_imported()
+        expired = [e["id"] for e in store.all_ledger(persistence.STORE_FILE)
+                   if e.get("status") not in UNSENT
+                   and (e.get("sent_at") or e.get("created_at") or 0) < cutoff]
+        store.delete_ledger_entries(persistence.STORE_FILE, expired)
+        return len(expired)
 
 
 # ── sending ──────────────────────────────────────────────────────────────────

@@ -179,7 +179,8 @@ def test_unsent_entries_are_never_forgotten():
 
 def test_ledger_file_is_private(tmp_path):
     add()
-    assert (tmp_path / "spoolman_ledger.json").stat().st_mode & 0o077 == 0
+    assert (tmp_path / "spooler.db").stat().st_mode & 0o077 == 0
+    assert not (tmp_path / "spoolman_ledger.json").exists()
 
 
 def test_after_send_hook_gets_the_spoolman_reply(sm):

@@ -6,6 +6,7 @@ import sqlite3
 
 import pytest
 
+import ledger
 import persistence
 import store
 
@@ -186,3 +187,90 @@ def test_a_version_1_store_is_migrated(tmp_path):
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
         assert conn.execute("SELECT printer_id, state FROM prints").fetchone() == ("p1", "finished")
+
+
+# ── the ledger ──────────────────────────────────────────────────────────────
+
+def test_ledger_entries_live_in_the_store():
+    assert ledger.add("h" * 32, "p1", 7, 12.5, 400.0, location="Workshop", note="first")
+    assert not ledger.add("h" * 32, "p1", 7, 99.0, 999.0)     # same print + spool: no second entry
+    entry = ledger.get("h" * 32 + ":7")
+    assert entry["printer_id"] == "p1" and entry["spool_id"] == 7
+    assert entry["grams"] == 12.5 and entry["mm"] == 400.0
+    assert entry["status"] == "pending" and entry["location"] == "Workshop" and entry["note"] == "first"
+    assert ledger.all_entries() == [entry]
+    assert not (persistence.DATA_DIR / "spoolman_ledger.json").exists()
+
+
+def test_append_history_writes_the_deduction_with_the_entry():
+    print_id = "p" * 32
+    deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
+    entry = {"id": print_id, "printer_id": "p1", "filename": "box.gcode",
+             "spools": [{"id": 7, "g": 12.5}]}
+
+    persistence.append_history(entry, [deduction])
+
+    assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+    assert [e["id"] for e in ledger.all_entries()] == [print_id + ":7"]
+
+
+def test_attaching_to_a_missing_print_writes_no_deduction():
+    print_id = "p" * 32
+    deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
+
+    assert persistence.attach_deductions(print_id, [{"id": 7, "g": 12.5}], [deduction]) is False
+    assert ledger.all_entries() == []
+
+
+def test_attach_deductions_updates_the_entry_and_the_ledger_together():
+    print_id = "p" * 32
+    persistence.append_history({"id": print_id, "printer_id": "p1", "filename": "box.gcode"})
+    deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
+
+    assert persistence.attach_deductions(print_id, [{"id": 7, "g": 12.5}], [deduction])
+
+    assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+    assert ledger.get(print_id + ":7")["status"] == "pending"
+
+
+def test_a_version_2_store_gains_the_ledger_table(tmp_path):
+    db = tmp_path / "v2.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                printer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'finished',
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta(key, value) VALUES ('history_imported', '1');
+            """
+        )
+        conn.execute("PRAGMA user_version=2")
+        conn.commit()
+
+    entry = ledger.new_entry("h" * 32, "p1", 7, 1.0, 30.0)
+    assert store.add_ledger_entry(db, entry)
+
+    assert store.get_ledger(db, entry["id"])["spool_id"] == 7
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+
+
+def test_legacy_ledger_json_is_imported_once_and_left_alone():
+    old = {"id": "h" * 32 + ":7", "history_id": "h" * 32, "printer_id": "p1", "spool_id": 7,
+           "grams": 12.5, "mm": 400.0, "created_at": 1000, "status": "pending", "attempts": 0,
+           "last_error": None, "sent_at": None, "next_try_at": 0, "location": "Workshop",
+           "note": None}
+    persistence.LEDGER_FILE.write_text(json.dumps([old]))
+    before = persistence.LEDGER_FILE.read_text()
+
+    assert ledger.all_entries() == [old]
+    assert store.import_ledger(persistence.STORE_FILE, persistence.LEDGER_FILE) == 0
+    assert persistence.LEDGER_FILE.read_text() == before
+
+    persistence.LEDGER_FILE.write_text("[]")
+    assert ledger.all_entries() == [old]

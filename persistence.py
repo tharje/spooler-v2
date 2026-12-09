@@ -18,6 +18,7 @@ DATA_DIR      = Path(os.getenv("DATA_DIR", Path(__file__).parent))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PRINTERS_FILE = DATA_DIR / "printers.json"
 HISTORY_FILE  = DATA_DIR / "history.json"
+LEDGER_FILE   = DATA_DIR / "spoolman_ledger.json"
 STORE_FILE    = DATA_DIR / "spooler.db"
 TRAY_MAP_FILE = DATA_DIR / "tray_map.json"
 RAW_DIR       = DATA_DIR / "raw"
@@ -145,12 +146,26 @@ def save_tray_map(tray_map: dict) -> None:
         _atomic_write(TRAY_MAP_FILE, json.dumps(tray_map, indent=2))
 
 
-def append_history(entry: dict) -> None:
+def append_history(entry: dict, ledger_entries: list | None = None) -> None:
     # The store trims to HISTORY_MAX_ENTRIES in the same transaction and hands
-    # back what fell off, so their pictures can go with them.
+    # back what fell off, so their pictures can go with them. Ledger entries
+    # ride in that transaction too: a print never lands without its deduction.
     with _HISTORY_LOCK:
-        dropped = store.append_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, entry)
+        if ledger_entries:
+            store.import_ledger(STORE_FILE, LEDGER_FILE)
+        dropped = store.append_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES,
+                                       entry, ledger_entries)
     delete_snapshots([e.get("id") for e in dropped if e.get("snapshot")])
+
+
+def attach_deductions(print_id: str, spools: list, ledger_entries: list) -> bool:
+    """Attach a print's spools and write its deductions in one transaction.
+    False (and nothing written) if the history entry is gone."""
+    with _HISTORY_LOCK:
+        if ledger_entries:
+            store.import_ledger(STORE_FILE, LEDGER_FILE)
+        return store.attach_deductions(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES,
+                                       print_id, spools, ledger_entries)
 
 
 def update_history_entry(entry_id: str, fields: dict) -> bool:
