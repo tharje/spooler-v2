@@ -32,9 +32,11 @@ _lock = threading.Lock()
 
 class PrintAccounting:
     def __init__(self, print_id: str | None = None, current_spool=None, start_spool=None,
-                 filename: str = "", started_at: float | None = None, job_id: str | None = None):
+                 filename: str = "", started_at: float | None = None, job_id: str | None = None,
+                 owner: str | None = None):
         self.print_id = print_id or uuid.uuid4().hex
         self.job_id = job_id                  # the queue job that started this print, when there is one
+        self.owner = owner                    # who started it, when a queue job carried one
         self.current_spool = current_spool    # spool feeding the extruder now (None = none linked)
         self.start_spool = start_spool        # printer-location spool seen at the start (single-material)
         self.filename = filename
@@ -99,7 +101,7 @@ class PrintAccounting:
 
     def to_dict(self) -> dict:
         return {
-            "print_id": self.print_id, "job_id": self.job_id,
+            "print_id": self.print_id, "job_id": self.job_id, "owner": self.owner,
             "current_spool": self.current_spool, "start_spool": self.start_spool,
             "filename": self.filename, "started_at": self.started_at, "carry_mm": self.carry_mm,
             "last_raw_mm": self.last_raw_mm, "snapshot_mm": self.snapshot_mm, "resets": self.resets,
@@ -109,7 +111,7 @@ class PrintAccounting:
     @classmethod
     def from_dict(cls, d: dict) -> "PrintAccounting":
         a = cls(d.get("print_id"), d.get("current_spool"), d.get("start_spool"),
-                d.get("filename", ""), d.get("started_at"), d.get("job_id"))
+                d.get("filename", ""), d.get("started_at"), d.get("job_id"), d.get("owner"))
         a.carry_mm = float(d.get("carry_mm") or 0)
         a.last_raw_mm = float(d.get("last_raw_mm") or 0)
         a.snapshot_mm = float(d.get("snapshot_mm") or 0)
