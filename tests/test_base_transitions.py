@@ -603,7 +603,9 @@ async def test_a_print_that_ended_while_spooler_was_off_still_finishes_the_queue
 @pytest.mark.asyncio
 async def test_a_print_that_ended_while_spooler_was_off_gets_a_history_entry(printer):
     from printaccount import save_active
-    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600, job_id="job-7")
+    import service
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600, job_id="job-7",
+                            owner="alice")
     saved.observe(250)
     save_active("pid1", saved)
     printer._last_print_status = None        # Spooler just started
@@ -615,15 +617,35 @@ async def test_a_print_that_ended_while_spooler_was_off_gets_a_history_entry(pri
     assert entry["printer_id"] == "pid1"
     assert entry["filename"] == "a.gcode"
     assert entry["queue_job_id"] == "job-7"
+    assert entry["owner"] == "alice"
     assert entry["end_state"] == "complete"
     assert entry["filament_mm"] == 400.0
     assert entry["print_time_s"] == 300
     assert entry["started_at"] is not None
+    assert entry["recovered"] is True
     assert entry["timestamp"] == time.strftime(
         "%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at + 300))
+    # The print counts toward the printer's service hours like a live one.
+    assert service.print_hours("pid1") == round(300 / 3600, 1)
 
     # The next poll sees the same end status: the saved session is gone, so no second entry.
     await printer._check_print_transition()
+    assert len(persistence.load_history()) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_already_written_entry_is_not_appended_again(printer):
+    from printaccount import save_active
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600)
+    saved.observe(250)
+    save_active("pid1", saved)
+    persistence.append_history({"id": saved.print_id, "filename": "a.gcode", "filament_mm": 250.0})
+    printer._last_print_status = None
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=300)
+    await printer._check_print_transition()
+
+    # A crash between the append and clear_active() leaves this exact state; the
+    # retry must not write the print twice.
     assert len(persistence.load_history()) == 1
 
 

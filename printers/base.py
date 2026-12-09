@@ -15,7 +15,8 @@ import state
 from capabilities import CONTROL_CAPABILITIES
 from features import is_enabled
 from persistence import (
-    FILAMENT_DENSITY, append_history, filament_mm_to_grams, save_snapshot, update_history_entry,
+    FILAMENT_DENSITY, append_history, filament_mm_to_grams, load_history, save_snapshot,
+    update_history_entry,
 )
 from printers.protocol import decode_printinfo
 import notify as notifylib
@@ -864,9 +865,12 @@ class PrinterConnection:
                 "error_code":   reason["code"] if reason and reason["kind"] == "error" and reason.get("code") else None,
                 "error_message": reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None,
                 "initiated_by": reason["initiated_by"] if reason else None,
-                "owner":        None,
+                "owner":        saved.owner,
                 "queue_job_id": saved.job_id,
                 "pauses":       [],
+                # These figures are the last ones Spooler saw, not a final
+                # measurement; the pages mark the entry so it reads as such.
+                "recovered":    True,
                 "started_at":   (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at))
                                  if saved.started_at else None),
             }
@@ -875,12 +879,19 @@ class PrinterConnection:
                 entry["material"] = info["material"]
             if info.get("vendor"):
                 entry["vendor"] = info["vendor"]
-            # The queue labels it from its own job id, like any other entry.
-            await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
-            await loop.run_in_executor(None, append_history, entry)
-            state.publish("print_record_changed", printer_id=self.id,
-                          data={"print_id": entry["id"]})
-            await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
+            # A crash between the append and clear_active() leaves this entry in
+            # place; the retry must not append the same print twice.
+            if not any(e.get("id") == saved.print_id for e in load_history()):
+                # The queue labels it from its own job id, like any other entry.
+                await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
+                await loop.run_in_executor(None, append_history, entry)
+                state.publish("print_record_changed", printer_id=self.id,
+                              data={"print_id": entry["id"]})
+                await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
+            if print_time > 0:
+                # It was still a print: count it toward the maintenance intervals.
+                service.add_print_time(self.id, print_time)
+                self._announce_service_due()
         used = await self._record_deductions(saved, per, density, note="The print ended while Spooler was not running; "
                                                               "this is the amount seen before it stopped.")
         if entry is not None and used:
@@ -1509,7 +1520,8 @@ class PrinterConnection:
             # The accounting (and its print id) exists before the event, so both
             # carry the same identity the history entry will use.
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
-                                   started_at=self._print_start_time, job_id=job_id)
+                                   started_at=self._print_start_time, job_id=job_id,
+                                   owner=self._current_print_owner)
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",
