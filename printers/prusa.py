@@ -264,7 +264,6 @@ class PrusaConnection(PrinterConnection):
         return result
 
     capabilities = frozenset({"upload"})
-    supports_upload = True
 
     async def upload_file(self, local_path, remote_name: str, start_after: bool = False) -> bool:
         # PrusaLink v1: PUT /api/v1/files/{storage}/{path}. Not yet verified

@@ -12,6 +12,7 @@ import time
 
 import gcode
 import state
+from capabilities import CONTROL_CAPABILITIES
 from features import is_enabled
 from persistence import (
     FILAMENT_DENSITY, append_history, filament_mm_to_grams, save_snapshot, update_history_entry,
@@ -246,10 +247,15 @@ class PrinterConnection:
     # rather than a counter: a stopped print then keeps only what was seen while
     # it ran, not the closing figure.
     estimated_filament: bool = False
-    # Aliases for the "upload" and "light" capabilities until 3.0; the
-    # capability keeps the contract, the flag stays for 2.x consumers.
-    supports_upload: bool = False
-    supports_light: bool = False
+    # Read-only aliases for the "upload" and "light" capabilities, kept for
+    # 2.x consumers until 3.0. The capability set is the only declaration.
+    @property
+    def supports_upload(self) -> bool:
+        return "upload" in self.capabilities
+
+    @property
+    def supports_light(self) -> bool:
+        return "light" in self.capabilities
     # Filament slots in the printer's tray unit (Canvas/AMS); 0 when it has
     # none. The adapters that do override it — consumers read the canonical
     # key instead of checking the printer brand.
@@ -302,6 +308,9 @@ class PrinterConnection:
         self.mainboard_id = mainboard_id
         self.printer_type = printer_type
         self.access_code  = access_code
+        # The class set is the default; a connection may narrow or extend it
+        # after it knows the firmware, so capabilities are per connection.
+        self.capabilities = frozenset(self.capabilities)
         self.connected    = False
         self.status: dict = {}
         self.attrs: dict  = {}
@@ -486,6 +495,7 @@ class PrinterConnection:
             "supports_light":  self.supports_light,
             "auto_light":      self.auto_light and self.supports_light,
             "capabilities":    sorted(self.capabilities),
+            "control_available": bool(self.capabilities & CONTROL_CAPABILITIES),
             "limits":          self.limits,
             "controls_verified": self.controls_verified,
             "upload_unsupported_reason": None if self.supports_upload else self.upload_unsupported_reason,

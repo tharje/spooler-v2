@@ -234,9 +234,6 @@ class CC1Connection(PrinterConnection):
             except Exception as e:
                 log.debug("[Printer %s] closing the silent socket: %s", self.name, e)
 
-    supports_upload = True
-    supports_light = True
-
     async def set_light(self, on: bool) -> bool:
         return await self.send_cmd(CMD_LIGHT, {"LightStatus": {"SecondLight": bool(on), "RgbLight": [0, 0, 0]}})
 

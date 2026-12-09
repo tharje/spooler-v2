@@ -32,11 +32,34 @@ def test_an_unknown_capability_is_none():
     assert capabilities.get("printer.no_such_thing") is None
 
 
-def test_the_upload_and_light_flags_match_the_capabilities():
-    """The old flags are aliases of the capabilities until 3.0; they cannot drift."""
-    for cls in (PrinterConnection, *PRINTER_TYPES.values()):
-        assert ("upload" in cls.capabilities) == cls.supports_upload
-        assert ("light" in cls.capabilities) == cls.supports_light
+def test_the_upload_and_light_aliases_read_the_capabilities():
+    p = PrinterConnection("p1", "192.0.2.5", "Bench")
+    p.capabilities = frozenset({"upload"})
+    assert p.supports_upload is True and p.supports_light is False
+
+    p.capabilities = frozenset({"light"})
+    assert p.supports_upload is False and p.supports_light is True
+
+
+def test_a_connection_can_override_the_class_capabilities():
+    p = PrinterConnection("p1", "192.0.2.5", "Bench")
+    p.capabilities = frozenset({"upload", "layer"})
+    assert "upload" in p.capabilities and "upload" not in PrinterConnection.capabilities
+
+
+def test_control_available_comes_from_the_control_capabilities():
+    p = PrinterConnection("p1", "192.0.2.5", "Bench")
+    p.capabilities = frozenset({"upload", "layer"})
+    assert p.to_dict()["control_available"] is False
+
+    p.capabilities = frozenset({"upload", "temp_nozzle"})
+    assert p.to_dict()["control_available"] is True
+
+
+def test_the_control_list_is_derived_from_the_registry():
+    assert "temp_nozzle" in capabilities.CONTROL_CAPABILITIES
+    assert "upload" not in capabilities.CONTROL_CAPABILITIES
+    assert "layer" not in capabilities.CONTROL_CAPABILITIES
 
 
 def test_the_drivers_that_report_a_layer_declare_it():

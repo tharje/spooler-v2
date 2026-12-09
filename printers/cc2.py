@@ -670,9 +670,6 @@ class CC2Connection(PrinterConnection):
     # Verified on a real CC2 (fw 02.01.00.00) by the owner, 2026-10-08. Follows what
     # Elegoo's own elegoo-link SDK (the library ElegooSlicer uses) does -- chunked
     # PUT /upload on port 80, see uploads.put_file_chunked and spooler-cc2-research.md.
-    supports_upload = True
-    supports_light = True
-
     async def set_light(self, on: bool) -> bool:
         return await self.send_cmd(CMD_LIGHT, {"LightStatus": {"SecondLight": bool(on)}})
 
