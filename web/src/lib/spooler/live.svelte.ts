@@ -4,6 +4,7 @@
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
 import { controlAvailable as controlPanelAvailable } from './control';
+import { service } from './service.svelte';
 import { history } from './history.svelte';
 import type { HistoryMessage } from './stats';
 import type { LedgerItem } from './spools';
@@ -62,10 +63,6 @@ class Live {
 	// printer message: last_seen is server time. And a tick for "x ago" and staleness.
 	clockOffset = $state(0);
 	now = $state(Date.now() / 1000);
-	// Printers with a service reminder that is due (service_log), for the card notice.
-	serviceDue = $state<Set<string>>(new Set());
-	// The error code dialog: a code reported by a printer, from its card.
-	errorCode = $state<{ printerId: string; code: string } | null>(null);
 	// A light press shows the new state at once. The printer confirms a moment later.
 	lightPending = $state<Record<string, { on: boolean; until: number }>>({});
 	needsLogin = $state(false);
@@ -128,6 +125,7 @@ class Live {
 		this.loadQueue();
 		this.loadLedger();
 		if (history.loaded) history.load();
+		this.loadService();
 	}
 
 	handle(msg: { type: string; [k: string]: unknown }) {
@@ -225,6 +223,8 @@ class Live {
 			// A print was logged: a queued job may have finished, as app-core.js reloads it.
 			case 'history_entry':
 				if (this.enabled('job_queue')) this.loadQueue();
+				// The print hours grew, so a reminder may have come due.
+				this.loadService();
 				history.apply(msg as unknown as HistoryMessage);
 				break;
 			// A reference was edited, or the end-of-print picture arrived.
@@ -276,12 +276,8 @@ class Live {
 		return this.now + this.clockOffset;
 	}
 
-	async loadService() {
-		if (!this.enabled('service_log')) return;
-		const r = await fetch('/api/service').catch(() => null);
-		if (!r?.ok) return;
-		const d = await r.json();
-		this.serviceDue = new Set((d.tasks ?? []).filter((t: { due?: boolean }) => t.due).map((t: { printer_id: string }) => t.printer_id));
+	loadService() {
+		if (this.enabled('service_log')) service.load();
 	}
 
 	// The picture collection: the person's own verdict on the picture just taken.
