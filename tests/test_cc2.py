@@ -371,6 +371,112 @@ def test_answer_resets_the_unanswered_counter(printer):
     assert printer._unanswered == 0
 
 
+# ── liveness: a powered-off printer leaves the TCP socket open (#20) ──────────
+
+async def test_a_silent_printer_is_marked_disconnected_without_the_socket(printer, monkeypatch):
+    """A power cut sends no FIN: paho's keepalive takes ~2 min to notice. The
+    status stream is the real signal — the CC2 pushes/poll-answers every few
+    seconds, so silence means it is gone."""
+    import asyncio
+    import time
+    import printers.cc2 as cc2_mod
+    monkeypatch.setattr(cc2_mod, "POLL_INTERVAL_S", 0.01)
+    monkeypatch.setattr(cc2_mod, "STATUS_SILENCE_S", 0.05)
+    printer.last_seen = time.time() - 1
+    broadcasts = []
+
+    async def fake_send(cmd, data=None):
+        return True
+
+    async def fake_broadcast():
+        broadcasts.append(printer.connected)
+
+    monkeypatch.setattr(printer, "send_cmd", fake_send)
+    monkeypatch.setattr(printer, "_broadcast_state", fake_broadcast)
+    task = asyncio.create_task(printer._mqtt_status_poller())
+    await asyncio.sleep(0.1)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+    assert printer.connected is False and broadcasts == [False]
+
+
+async def test_a_printer_that_talks_again_is_marked_connected(printer, monkeypatch):
+    import asyncio
+    import time
+    import printers.cc2 as cc2_mod
+    monkeypatch.setattr(cc2_mod, "POLL_INTERVAL_S", 0.01)
+    monkeypatch.setattr(cc2_mod, "STATUS_SILENCE_S", 0.05)
+    printer.connected = False
+    printer.last_seen = time.time()
+    broadcasts = []
+
+    async def fake_send(cmd, data=None):
+        return True
+
+    async def fake_broadcast():
+        broadcasts.append(printer.connected)
+
+    monkeypatch.setattr(printer, "send_cmd", fake_send)
+    monkeypatch.setattr(printer, "_broadcast_state", fake_broadcast)
+    task = asyncio.create_task(printer._mqtt_status_poller())
+    for _ in range(10):                 # the status stream keeps arriving
+        printer.last_seen = time.time()
+        await asyncio.sleep(0.01)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+    assert printer.connected is True and broadcasts == [True]
+
+
+async def test_the_mqtt_client_uses_a_keepalive_short_enough_for_a_power_cut(monkeypatch):
+    """paho closes a dead socket only after two full keepalives, so the default
+    60 s means ~2 min of a stale "connected" (#20)."""
+    import printers.cc2 as cc2_mod
+    captured = {}
+
+    class _Client:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def subscribe(self, *a, **kw):
+            pass
+
+        async def publish(self, *a, **kw):
+            pass
+
+        @property
+        def messages(self):
+            async def empty():
+                if False:
+                    yield None
+            return empty()
+
+    monkeypatch.setattr(cc2_mod.aiomqtt, "Client", _Client)
+    p = CC2Connection("p1", "127.0.0.1", "Bench")
+
+    async def no_broadcast():
+        pass
+
+    monkeypatch.setattr(p, "_broadcast_state", no_broadcast)
+    await p.connect()
+
+    assert captured["keepalive"] == cc2_mod.MQTT_KEEPALIVE
+    assert cc2_mod.MQTT_KEEPALIVE <= 15
+
+
 def test_reregister_publishes_a_new_request(printer):
     published = []
 

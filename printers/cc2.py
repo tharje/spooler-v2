@@ -139,6 +139,15 @@ def _cc2_phase(ms_status, sub_status, status_code) -> str:
 
 # Requests (polled every 5 s) without any answer before we register again.
 UNANSWERED_LIMIT = 6
+# The status poll cadence, and how long a silent printer may stay "connected".
+# A power cut sends no FIN, so the MQTT socket alone cannot tell us (#20); the
+# CC2 pushes status about once a second and answers a 1002 every 5 s.
+POLL_INTERVAL_S = 5
+STATUS_SILENCE_S = 15
+# paho closes a dead socket only after two full keepalives. The 60 s default
+# therefore left a powered-off printer "connected" for ~2 min; 15 s brings the
+# socket-level detection down to ~30 s and costs at most one ping a minute.
+MQTT_KEEPALIVE = 15
 
 
 class CC2Connection(PrinterConnection):
@@ -147,7 +156,8 @@ class CC2Connection(PrinterConnection):
     # (1028 temperatures, 1030 fans, 1026 home, 1027 move, 1032 leveling,
     # 1034 PID, 1033 resonance test). Limits are assumed, not taken from Elegoo.
     controls_verified = True
-    capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper"})
+    capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper",
+                              "upload", "light", "layer"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True},
               # Firmware refuses box_fan (error 1009) while printing
@@ -202,6 +212,7 @@ class CC2Connection(PrinterConnection):
                 port=1883,
                 username="elegoo",
                 password=self.access_code,
+                keepalive=MQTT_KEEPALIVE,
             ) as client:
                 self._mqtt_client = client
                 await client.subscribe("elegoo/+/+/register_response")
@@ -287,6 +298,25 @@ class CC2Connection(PrinterConnection):
         except Exception as e:
             log.warning(f"[Printer {self.name}] MQTT re-register error: {e}")
 
+    async def _track_alive(self) -> None:
+        """`connected` follows the status stream, not the TCP socket.
+
+        A printer that loses power sends no FIN, so paho's keepalive is the
+        only socket-level signal and it is slow (#20). The CC2 talks every few
+        seconds while it is alive, so silence is the honest liveness test — and
+        the same check brings the flag back when the stream resumes.
+        """
+        if not self._mqtt_registered or self.last_seen is None:
+            return
+        silent = time.time() - self.last_seen > STATUS_SILENCE_S
+        if silent and self.connected:
+            log.info(f"[Printer {self.name}] No status for {STATUS_SILENCE_S} s — marking disconnected")
+            self.connected = False
+            await self._broadcast_state()
+        elif not silent and not self.connected:
+            self.connected = True
+            await self._broadcast_state()
+
     async def _mqtt_status_poller(self) -> None:
         # Full state (1002), not just machine_status (1003) -- the printer's
         # unsolicited api_status pushes (method 6000) are a delta stream, and
@@ -301,7 +331,8 @@ class CC2Connection(PrinterConnection):
         tick = 0
         unreg = 0
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(POLL_INTERVAL_S)
+            await self._track_alive()
             if self._mqtt_registered and self._unanswered >= UNANSWERED_LIMIT:
                 # The printer has stopped answering us although its status
                 # broadcasts still arrive: our registration is gone (the printer
@@ -639,9 +670,6 @@ class CC2Connection(PrinterConnection):
     # Verified on a real CC2 (fw 02.01.00.00) by the owner, 2026-10-08. Follows what
     # Elegoo's own elegoo-link SDK (the library ElegooSlicer uses) does -- chunked
     # PUT /upload on port 80, see uploads.put_file_chunked and spooler-cc2-research.md.
-    supports_upload = True
-    supports_light = True
-
     async def set_light(self, on: bool) -> bool:
         return await self.send_cmd(CMD_LIGHT, {"LightStatus": {"SecondLight": bool(on)}})
 

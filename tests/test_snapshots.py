@@ -109,7 +109,7 @@ async def test_picture_saved_and_history_flagged(printer, monkeypatch):
 @pytest.mark.asyncio
 async def test_light_turned_on_for_a_dark_picture_then_back_off(printer, monkeypatch):
     monkeypatch.setattr(base, "grab_jpeg", lambda url: JPEG)
-    printer.supports_light = True
+    printer.capabilities = frozenset({"light"})
     printer.auto_light = False          # must work even when the user never asked for light management
     printer.status = {"LightStatus": {"SecondLight": False}}
     calls = []
@@ -128,7 +128,7 @@ async def test_light_turned_on_for_a_dark_picture_then_back_off(printer, monkeyp
 @pytest.mark.asyncio
 async def test_light_already_on_is_left_alone(printer, monkeypatch):
     monkeypatch.setattr(base, "grab_jpeg", lambda url: JPEG)
-    printer.supports_light = True
+    printer.capabilities = frozenset({"light"})
     printer.status = {"LightStatus": {"SecondLight": True}}
     calls = []
     async def set_light(on):
@@ -237,7 +237,7 @@ async def test_a_broken_light_does_not_cost_the_picture(printer, monkeypatch, ca
         raise RuntimeError("light bus wedged")
 
     p = printer
-    p.supports_light = True
+    p.capabilities = frozenset({"light"})
     p.auto_light = True
     p.status = {"LightStatus": {"SecondLight": False}}       # light reported off → turn on
     p.set_light = broken_light

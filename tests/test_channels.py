@@ -201,7 +201,8 @@ async def test_a_print_not_from_the_queue_gets_no_labels(tmp_path):
 async def test_print_started_turns_the_auto_light_on(monkeypatch):
     from printers.base import PrinterConnection
     p = PrinterConnection("p1", "192.0.2.5", "Light")
-    p.auto_light, p.supports_light, p.connected = True, True, True
+    p.auto_light, p.connected = True, True
+    p.capabilities = frozenset({"light"})
     light_calls = []
 
     async def set_light(on):
@@ -216,7 +217,8 @@ async def test_print_started_turns_the_auto_light_on(monkeypatch):
 async def test_print_started_leaves_the_light_alone_when_auto_light_is_off(monkeypatch):
     from printers.base import PrinterConnection
     p = PrinterConnection("p1", "192.0.2.5", "Light")
-    p.auto_light, p.supports_light, p.connected = False, True, True
+    p.auto_light, p.connected = False, True
+    p.capabilities = frozenset({"light"})
     light_calls = []
 
     async def set_light(on):

@@ -286,7 +286,7 @@ class MoonrakerConnection(PrinterConnection):
             })
         return result
 
-    supports_upload = True
+    capabilities = frozenset({"upload", "layer"})
 
     async def upload_file(self, local_path, remote_name: str, start_after: bool = False) -> bool:
         size = local_path.stat().st_size
