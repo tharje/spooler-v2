@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PROTOTYPE – Spooler Requests page (#143)</title>
+<!--
+  PROTOTYPE, throwaway. Answers: what should the Requests page in web/ look like?
+  Made-up, hard-coded data only (nothing typed by people is rendered).
+  Switch with the bar at the bottom, or the URL:
+    ?view=mine|empty|all|board   &theme=light|dark   &form=open
+  Colours are the tokens from web/src/routes/layout.css; components imitate
+  shadcn-svelte (Card, Badge, Button, Switch, Collapsible, Input).
+  New Spooler components shown here: RequestSteps and RequestDetails.
+-->
+<style>
+:root{--radius:.75rem;--background:oklch(.985 0 0);--foreground:oklch(.21 .006 286);--card:oklch(1 0 0);--primary:oklch(.64 .2 41);--primary-foreground:oklch(.99 0 0);--secondary:oklch(.955 .002 286);--muted:oklch(.955 .002 286);--muted-foreground:oklch(.5 .015 286);--accent:oklch(.94 .004 286);--destructive:oklch(.58 .22 27);--border:oklch(.21 .006 286/12%);--input:oklch(.21 .006 286/16%);--ring:oklch(.64 .2 41);--sidebar:oklch(.97 .002 286);--warning:oklch(.56 .14 65);--danger:oklch(.55 .2 27);--success:oklch(.52 .12 160);--info:oklch(.52 .13 240);--chart-1:oklch(.6 .15 250);--chart-2:oklch(.58 .13 160);--chart-3:oklch(.6 .16 320)}
+.dark{--background:oklch(.145 0 0);--foreground:oklch(.97 0 0);--card:oklch(.19 .004 286);--primary:oklch(.68 .2 41);--secondary:oklch(.26 .006 286);--muted:oklch(.26 .006 286);--muted-foreground:oklch(.68 .012 286);--accent:oklch(.26 .006 286);--destructive:oklch(.64 .21 25);--border:oklch(1 0 0/10%);--input:oklch(1 0 0/14%);--sidebar:oklch(.17 .004 286);--warning:oklch(.86 .15 85);--danger:oklch(.8 .11 22);--success:oklch(.84 .13 165);--info:oklch(.82 .1 230);--chart-1:oklch(.75 .12 250);--chart-2:oklch(.78 .12 160);--chart-3:oklch(.76 .13 320)}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px;line-height:1.45;background:var(--background);color:var(--foreground)}
+svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.shell{display:flex;min-height:100vh}
+nav.side{width:208px;background:var(--sidebar);border-right:1px solid var(--border);padding:14px 10px;flex:none}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;padding:4px 8px 14px}
+.brand .logo{width:24px;height:24px;border-radius:6px;background:#18181b;color:var(--primary);display:grid;place-items:center}
+.nav-i{display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;color:var(--muted-foreground);font-weight:500}
+.nav-i.on{background:var(--accent);color:var(--foreground)}
+.nav-i .n{margin-left:auto;font-size:11px;background:var(--primary);color:var(--primary-foreground);border-radius:999px;padding:0 7px;font-weight:600}
+main{flex:1;min-width:0;padding:20px 24px 90px;max-width:1100px}
+h1{font-size:20px;font-weight:600;margin:0}
+.sub{color:var(--muted-foreground);margin:2px 0 16px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+.stack>*+*{margin-top:12px}
+.h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);font-weight:500;margin:20px 0 8px}
+.title{font-weight:600;font-size:15px}
+.meta{color:var(--muted-foreground);font-size:12px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:calc(var(--radius) - 2px);border:1px solid var(--border);background:transparent;color:var(--foreground);font:inherit;font-weight:500;font-size:13px;cursor:pointer}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:transparent}
+.btn.secondary{background:var(--secondary);border-color:transparent}
+.btn.ghost{border-color:transparent}
+.btn.danger{color:var(--danger)}
+.btn:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:500;padding:1px 8px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
+.badge.secondary{background:var(--secondary)}
+.badge.outline{border-color:var(--border);color:var(--muted-foreground)}
+.badge.now{background:var(--primary);color:var(--primary-foreground)}
+.badge.past{background:color-mix(in oklch,var(--success) 15%,transparent);color:var(--success)}
+.badge.declined{background:color-mix(in oklch,var(--danger) 15%,transparent);color:var(--danger)}
+.badge svg.i{width:12px;height:12px}
+.steps{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:10px 0 4px}
+.steps .sep{color:var(--muted-foreground);opacity:.5}
+.details{display:grid;gap:8px;margin-top:10px}
+.dates{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px}
+.dates span{display:inline-flex;align-items:center;gap:5px}
+.dates .info{color:var(--info)}
+.dates .late{color:var(--danger);font-weight:500}
+a{color:var(--primary);text-decoration:none}
+a.ext{display:inline-flex;align-items:center;gap:4px;font-weight:500}
+a.ext svg.i{width:13px;height:13px}
+.note{white-space:pre-wrap}
+.pics{display:flex;gap:8px;flex-wrap:wrap}
+.pic{width:72px;height:72px;border-radius:8px;border:1px solid var(--border);cursor:zoom-in}
+.pic.p1{background:linear-gradient(135deg,var(--chart-1),var(--chart-3))}
+.pic.p2{background:linear-gradient(135deg,var(--chart-2),var(--chart-1))}
+.files{display:flex;gap:6px;flex-wrap:wrap}
+.job{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted-foreground)}
+.reply{font-style:italic;color:var(--muted-foreground);border-left:2px solid var(--border);padding-left:10px}
+.problem{border:1px solid color-mix(in oklch,var(--danger) 40%,transparent);background:color-mix(in oklch,var(--danger) 15%,transparent);color:var(--danger);border-radius:8px;padding:8px 10px;font-size:13px;display:flex;gap:8px}
+.foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+.foot .sp{flex:1}
+.switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.switch i{width:32px;height:18px;border-radius:999px;background:var(--input);position:relative;flex:none}
+.switch i::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s}
+.switch.on i{background:var(--primary)}
+.switch.on i::after{left:16px}
+details.form{padding:0}
+details.form summary{list-style:none;display:flex;align-items:center;gap:8px;padding:14px 16px;font-weight:600;cursor:pointer}
+details.form summary::-webkit-details-marker{display:none}
+details.form summary .chev{margin-left:auto;transition:transform .15s}
+details.form[open] summary .chev{transform:rotate(180deg)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 16px 16px}
+.grid .wide{grid-column:1/-1}
+.field{display:grid;gap:6px;font-size:13px;font-weight:500}
+.field .opt{color:var(--muted-foreground);font-weight:400}
+.input{height:36px;border:1px solid var(--input);border-radius:calc(var(--radius) - 2px);background:transparent;color:var(--foreground);padding:0 10px;font:inherit;width:100%}
+textarea.input{height:auto;padding:8px 10px;resize:vertical}
+.drop{border:1px dashed var(--input);border-radius:calc(var(--radius) - 2px);padding:14px;text-align:center;color:var(--muted-foreground);font-size:13px}
+.sendrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:0 16px 16px}
+.progress{height:6px;border-radius:999px;background:var(--muted);overflow:hidden;width:180px}
+.progress b{display:block;height:100%;width:40%;background:var(--primary)}
+.notice{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-color:color-mix(in oklch,var(--info) 40%,transparent);background:color-mix(in oklch,var(--info) 8%,var(--card))}
+.notice .txt{flex:1;min-width:220px}
+.board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(240px,1fr);gap:12px;overflow-x:auto;padding-bottom:8px;scroll-snap-type:x mandatory}
+.col{background:var(--muted);border-radius:var(--radius);padding:10px;scroll-snap-align:start;min-height:200px}
+.col h3{display:flex;align-items:center;gap:6px;font-size:13px;margin:2px 2px 10px}
+.col h3 .badge{margin-left:auto}
+.col .card{padding:12px}
+.col .card+.card{margin-top:8px}
+.col .more,.empty{color:var(--muted-foreground);font-size:13px;text-align:center;padding:10px}
+.col .details{gap:6px}
+.col .foot{margin-top:10px;padding-top:10px}
+.who{display:flex;align-items:center;gap:6px}
+.av{width:20px;height:20px;border-radius:50%;background:var(--secondary);display:grid;place-items:center;font-size:10px;font-weight:600}
+.empty-card{text-align:center;padding:28px 16px;color:var(--muted-foreground)}
+.bar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:999px;padding:4px;box-shadow:0 6px 24px rgb(0 0 0/.25);z-index:9}
+.bar button{border:0;background:transparent;color:var(--muted-foreground);font:inherit;font-size:12px;font-weight:500;padding:6px 10px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.bar button.on{background:var(--primary);color:var(--primary-foreground)}
+.proto{position:fixed;top:8px;right:10px;font-size:11px;color:var(--warning);font-weight:600;letter-spacing:.05em}
+body.shot .bar{display:none}
+@media (max-width:640px){nav.side{display:none}main{padding:14px 12px 90px}.grid{grid-template-columns:1fr}.board{grid-auto-columns:82%}.bar{bottom:8px}.bar button{padding:6px 7px}}
+</style>
+</head>
+<body>
+<div class="proto">PROTOTYPE</div>
+<div class="shell">
+  <nav class="side" id="side"></nav>
+  <main id="main"></main>
+</div>
+<div class="bar" id="bar"></div>
+<script>
+"use strict";
+const P = new URLSearchParams(location.search);
+const view = P.get("view") || "mine";
+const theme = P.get("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+document.documentElement.classList.toggle("dark", theme === "dark");
+if (P.get("shot")) document.body.classList.add("shot");
+// The prototype's markup is built from the hard-coded data below only.
+const put = (el, html) => el.replaceChildren(document.createRange().createContextualFragment(html));
+
+const I = {
+  chev: '<path d="m6 9 6 6 6-6"/>', ext: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>', clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  down: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  list: '<path d="M3 5h18M3 12h18M3 19h18"/>', inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  heart: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
+  printer: '<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="8" rx="1"/>',
+  spool: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>', image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  rotate: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>', trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+};
+const ic = (n, c = "i") => `<svg class="${c}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+
+// Made-up requests. Dates are text so the screenshots stay readable.
+const R = [
+  { id: 1, title: "Dragon for my shelf", who: "Emma", stage: "printing", when: "Mon 7 Dec, 18:02",
+    dates: [{ t: "Printing, done about Wed 9 Dec, 14:30", c: "info" }, { t: "Needed by Fri 11 Dec" }],
+    link: "printables.com", chips: ["Red", "PLA"], note: "As big as fits, please!", pics: 1, files: ["dragon.stl"],
+    job: "dragon_0.2mm_PLA.gcode on CC2", reply: "Lovely one, coming up.", notify: true },
+  { id: 2, title: "Hooks for the bike shed", who: "Jonas", stage: "queued", when: "Tue 8 Dec, 09:14",
+    dates: [{ t: "Should be printed Thu 10 Dec, 08:00, done about Thu 10 Dec, 13:40", c: "info" }, { t: "Needed by Wed 9 Dec", late: true }],
+    chips: ["Black", "PETG", "×6"], job: "bike-hook_x6.gcode", notify: false },
+  { id: 3, title: "Replacement knob for the oven", who: "Kari (outside)", email: "kari@example.com", stage: "new", when: "Today, 07:48",
+    link: "makerworld.com", chips: ["Black"], note: "The old one cracked. Photo attached.", pics: 2, notify: true },
+  { id: 4, title: "Name tags for the party", who: "Emma", stage: "approved", when: "Mon 7 Dec, 20:11",
+    dates: [{ t: "Needed by Sat 12 Dec" }], chips: ["White", "×12"], files: ["names.zip"], reply: "Yes! Send me the list." },
+  { id: 5, title: "Phone stand", who: "Jonas", stage: "done", when: "Fri 4 Dec, 16:20", chips: ["Grey"], job: "phone-stand.gcode" },
+  { id: 6, title: "Life-size sword", who: "Ola", stage: "declined", when: "Thu 3 Dec, 11:05", link: "thingiverse.com",
+    reply: "Too big for our printers, sorry." },
+  { id: 7, title: "Cable clips", who: "Kari (outside)", stage: "queued", when: "Sun 6 Dec, 10:00",
+    dates: [{ t: "No time estimate yet" }], chips: ["×20"], problem: "The linked queue job was deleted: link another one or mark it done." },
+];
+const MINE = [R[0], R[3], { ...R[2], who: "Emma", email: "" }, { ...R[5], who: "Emma" }];
+
+// ── RequestSteps (new Spooler component) ──
+const ORDER = [["new", "New"], ["approved", "Approved"], ["queued", "In queue"], ["printing", "Printing"], ["done", "Done"]];
+function steps(stage) {
+  if (stage === "declined") return `<div class="steps"><span class="badge declined">Declined</span></div>`;
+  const at = ORDER.findIndex(([k]) => k === stage);
+  return `<div class="steps" aria-label="Stage: ${ORDER[at][1]}">${ORDER.map(([, l], i) =>
+    (i ? '<span class="sep" aria-hidden="true">›</span>' : "") +
+    (i < at ? `<span class="badge past">${ic("check")}${l}</span>` : i === at ? `<span class="badge now" aria-current="step">${l}</span>` : `<span class="badge outline">${l}</span>`)
+  ).join("")}</div>`;
+}
+// ── RequestDetails (new Spooler component, shared with the Inbox card) ──
+function details(r, compact) {
+  const out = [];
+  if (r.dates) out.push(`<div class="dates">${r.dates.map(d => `<span class="${d.late ? "late" : d.c || ""}">${ic(d.late ? "alert" : "clock")}${d.t}${d.late ? " · late" : ""}</span>`).join("")}</div>`);
+  if (r.link) out.push(`<div><a class="ext" href="#">${r.link}${ic("ext")}</a></div>`);
+  if (r.chips) out.push(`<div class="row">${r.chips.map(c => `<span class="badge secondary">${c}</span>`).join("")}</div>`);
+  if (r.note && !compact) out.push(`<div class="note">${r.note}</div>`);
+  if (r.pics && !compact) out.push(`<div class="pics">${Array.from({ length: r.pics }, (_, i) => `<button class="pic p${i + 1}" aria-label="Open picture ${i + 1}"></button>`).join("")}</div>`);
+  if (r.pics && compact) out.push(`<div class="meta row">${ic("image")}${r.pics} picture${r.pics > 1 ? "s" : ""}</div>`);
+  if (r.files) out.push(`<div class="files">${r.files.map(f => `<a class="btn ghost" href="#" download>${ic("down")}${f}</a>`).join("")}</div>`);
+  if (r.job) out.push(`<div class="job">${ic("printer")}Queue: ${r.job}</div>`);
+  if (r.reply) out.push(`<div class="reply">“${r.reply}”</div>`);
+  if (r.problem) out.push(`<div class="problem">${ic("alert")}<span>${r.problem}</span></div>`);
+  return `<div class="details">${out.join("")}</div>`;
+}
+const sw = (on, label) => `<label class="switch${on ? " on" : ""}" role="switch" aria-checked="${!!on}" tabindex="0"><i></i>${label}</label>`;
+const btn = (label, cls = "", icon = "") => `<button class="btn ${cls}">${icon ? ic(icon) : ""}${label}</button>`;
+
+function form(open) {
+  return `<details class="card form"${open ? " open" : ""}>
+    <summary>Ask for a print ${ic("chev", "i chev")}</summary>
+    <div class="grid">
+      <label class="field wide">What would you like?<input class="input" placeholder="e.g. Dragon for my shelf"></label>
+      <label class="field wide"><span>Link <span class="opt">Printables, MakerWorld, Thingiverse …</span></span><input class="input" placeholder="https://"></label>
+      <label class="field">Colour<input class="input" placeholder="e.g. Red"></label>
+      <label class="field">Material<input class="input" placeholder="Don't know? Leave it"></label>
+      <label class="field">How many<input class="input" type="number" value="1"></label>
+      <label class="field"><span>Needed by <span class="opt">optional</span></span><input class="input" type="date"></label>
+      <label class="field wide">Anything else?<textarea class="input" rows="3" placeholder="Size, who it's for, when you need it …"></textarea></label>
+      <div class="field wide"><span>Model files or pictures <span class="opt">optional</span></span><div class="drop">Drop files here or <a href="#">choose</a> · stl, 3mf, step, obj, zip, pictures</div></div>
+      <div class="wide">${sw(true, "Tell me when it moves along (on my own devices and channels)")}</div>
+    </div>
+    <div class="sendrow">${btn("Send request", "primary")}<div class="progress" role="progressbar" aria-valuenow="40" aria-label="Upload"><b></b></div><span class="meta">Sending file 1 of 2: 40 %</span></div>
+  </details>`;
+}
+
+function mineCard(r) {
+  return `<div class="card">
+    <div class="title">${r.title}</div><div class="meta">Asked ${r.when}</div>
+    ${steps(r.stage)}${details(r)}
+    <div class="foot">${sw(r.notify, "Tell me when it moves along")}<span class="sp"></span>
+      ${r.stage === "new" ? btn("Withdraw", "ghost") : ""}${r.stage === "declined" ? btn("Remove", "ghost") : ""}</div>
+  </div>`;
+}
+function allCard(r) {
+  const a = [];
+  if (r.stage === "new" || r.stage === "approved") a.push(`<a class="btn secondary" href="#">${ic("inbox")}Handle in the Inbox</a>`);
+  if (r.stage === "approved") a.push(btn("Mark done", "ghost", "check"));
+  if (r.stage === "queued" || r.stage === "printing") a.push(btn("Unlink", "ghost", "link"));
+  if (r.stage === "done" || r.stage === "declined") a.push(btn("Reopen", "ghost", "rotate"));
+  if (r.stage !== "queued" && r.stage !== "printing") a.push(btn("Delete", "ghost danger", "trash"));
+  return `<div class="card">
+    <div class="title">${r.title}</div>
+    <div class="meta who"><span class="av">${r.who[0]}</span>${r.who} · ${r.when}${r.email ? ` · <a href="#">${r.email}</a>` : ""}</div>
+    ${steps(r.stage)}${details(r)}
+    <div class="foot"><span class="sp"></span>${a.join("")}</div>
+  </div>`;
+}
+function boardCard(r) {
+  const a = [];
+  if (r.stage === "new") a.push(btn("Approve", "primary"), btn("Decline", "ghost"));
+  if (r.stage === "approved") a.push(btn("Mark done", "secondary"), btn("Decline", "ghost"));
+  if (r.stage === "queued" || r.stage === "printing") a.push(btn("Unlink", "ghost"));
+  if (r.stage === "done" || r.stage === "declined") a.push(btn("Reopen", "ghost"), btn("Delete", "ghost danger"));
+  return `<div class="card"><div class="title">${r.title}</div><div class="meta">${r.who} · ${r.when}</div>${details(r, true)}<div class="foot">${a.join("")}</div></div>`;
+}
+
+function page() {
+  const manage = view === "all" || view === "board";
+  let body = "";
+  if (view === "mine") body = `<div class="h2">My requests</div><div class="stack">${MINE.map(mineCard).join("")}</div>`;
+  if (view === "empty") body = `<div class="h2">My requests</div><div class="card empty-card">${ic("heart")}<p>You haven't asked for anything yet.<br>Say what you'd like above: you can follow it here until it's done.</p></div>`;
+  if (view === "all") body = `
+    <div class="card notice">${ic("inbox")}<div class="txt"><b>2 waiting in the queue's Inbox.</b> Approve or decline them there, and add the g-code to queue them.</div>${btn("Open the queue", "secondary")}</div>
+    <div class="h2">All requests · newest first</div><div class="stack">${R.map(allCard).join("")}</div>`;
+  if (view === "board") body = `<div class="h2">The queue is off, so requests are handled here</div><div class="board">${[...ORDER, ["declined", "Declined"]].map(([k, l]) => {
+      const cards = R.filter(r => r.stage === k);
+      const more = k === "done" ? `<div class="more">and 14 older</div>` : "";
+      return `<section class="col"><h3>${l}<span class="badge outline">${cards.length + (k === "done" ? 14 : 0)}</span></h3>${cards.map(boardCard).join("") || '<div class="empty">Nothing here.</div>'}${more}</section>`;
+    }).join("")}</div>`;
+  const openForm = P.get("form") === "open" || view === "empty";
+  put(document.getElementById("main"), `
+    <h1>Requests</h1>
+    <p class="sub">${manage ? "Everyone's requests, and where each one is." : "Ask for a print, and follow it until it's done."}</p>
+    ${form(openForm)}${body}`);
+  put(document.getElementById("side"), `<div class="brand"><span class="logo">${ic("spool")}</span>Spooler</div>` +
+    [["printer", "Printers"], ["list", "Queue"], ["spool", "Spools"], ["heart", "Requests", manage ? 1 : 0]].map(([i, l, n]) =>
+      `<div class="nav-i${l === "Requests" ? " on" : ""}">${ic(i)}${l}${n ? '<span class="n">1</span>' : ""}</div>`).join(""));
+}
+page();
+
+const go = (k, v) => { P.set(k, v); location.search = P.toString(); };
+put(document.getElementById("bar"),
+  [["mine", "Asker"], ["empty", "Empty"], ["all", "Manager"], ["board", "Board"]].map(([v, l]) =>
+    `<button data-v="${v}" class="${v === view ? "on" : ""}">${l}</button>`).join("") +
+  `<button data-t="1">${theme === "dark" ? "Light" : "Dark"}</button>`);
+document.getElementById("bar").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.v) go("view", b.dataset.v); else go("theme", theme === "dark" ? "light" : "dark");
+});
+document.addEventListener("click", e => { const s = e.target.closest(".switch"); if (s) { s.classList.toggle("on"); s.setAttribute("aria-checked", s.classList.contains("on")); } });
+</script>
+</body>
+</html>
