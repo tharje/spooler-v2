@@ -13,6 +13,7 @@ import dataset
 import features
 import job_queue
 import mqtt_bridge
+import prints
 import spoolman
 import state
 
@@ -35,6 +36,7 @@ def wire() -> None:
     state.reset_subscriptions()
     _wire_dataset()
     _wire_job_queue()
+    _wire_prints()
     _wire_auto_light()
     _wire_notify()
     _wire_power()
@@ -120,6 +122,24 @@ def _wire_dataset() -> None:
     state.subscribe("print_started", before_print)
 
 
+def _wire_prints() -> None:
+    """A print lifecycle event is a re-read notification; the record is the truth."""
+    async def changed(payload: dict) -> None:
+        data = payload.get("data") or {}
+        print_id = data.get("print_id")
+        if print_id is None:
+            record = prints.current(payload["printer_id"])
+            print_id = record["print_id"] if record else None
+        prints.notify(payload["printer_id"], print_id)
+
+    # print_logging fires before the entry is appended, and print_ended while
+    # the record is still running. The finished record is announced by
+    # print_record_changed after the write (and again after the spools update).
+    for event in ("print_started", "print_paused", "print_complete", "print_cancelled",
+                  "print_error", "filament_runout", "print_record_changed"):
+        state.subscribe(event, changed)
+
+
 def _wire_job_queue() -> None:
     async def started(payload: dict) -> None:
         job_queue.print_started(payload["printer_id"])
@@ -129,7 +149,7 @@ def _wire_job_queue() -> None:
         job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"))
 
     async def logging(payload: dict) -> None:
-        job_queue.label_history_entry(payload["printer_id"], payload["data"]["entry"])
+        job_queue.label_history_entry(payload["data"]["entry"])
 
     state.subscribe("print_started", started)
     state.subscribe("print_ended", ended)

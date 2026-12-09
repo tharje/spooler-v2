@@ -16,6 +16,7 @@ import gcode
 import job_queue
 import control
 import persistence
+import prints
 import push
 import service
 import spoolman
@@ -70,6 +71,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     state.browser_clients.clear()
     monkeypatch.setattr(state, "tray_map", {})
     monkeypatch.setattr(state, "tray_spools", {})
+    monkeypatch.setattr(prints, "_subscribers", [])
     monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
     monkeypatch.setattr(spoolman, "_spool_snapshot", {})
     monkeypatch.setattr(spoolman, "_spool_snapshot_at", 0.0)
