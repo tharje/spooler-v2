@@ -57,6 +57,19 @@ def _iso(ts: float | None) -> str | None:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ts)) if ts else None
 
 
+def _record(**fields) -> dict:
+    """A print record with every key present; callers fill the ones they know."""
+    record: dict = {
+        "print_id": None, "job_id": None, "printer_id": None, "printer_name": None,
+        "filename": "", "owner": None, "state": None, "end_state": None,
+        "started_at": None, "ended_at": None, "current_layer": None, "total_layers": None,
+        "filament_mm": 0, "filament_g": 0, "pauses": [], "reason": None, "spools": [],
+        "revision": 0,
+    }
+    record.update(fields)
+    return record
+
+
 def _running(printer) -> dict | None:
     ctx = printer.print_context()
     if ctx["print_id"] is None:
@@ -65,25 +78,22 @@ def _running(printer) -> dict | None:
     if d.get("state") not in ACTIVE_STATES and ctx["started_at"] is None:
         return None
     reason = d.get("state_reason")
-    return {
-        "print_id": ctx["print_id"],
-        "job_id": ctx["job_id"],
-        "printer_id": printer.id,
-        "printer_name": printer.name,
-        "filename": d.get("filename") or "",
-        "owner": ctx["owner"],
-        "state": d.get("state"),
-        "end_state": None,
-        "started_at": _iso(ctx["started_at"]),
-        "ended_at": None,
-        "current_layer": ctx["current_layer"],
-        "total_layers": ctx["total_layers"],
-        "filament_mm": d.get("filament_mm") or 0,
-        "filament_g": d.get("filament_g") or 0,
-        "pauses": ctx["pauses"],
-        "reason": dict(reason) if reason else None,
-        "spools": [],
-    }
+    return _record(
+        print_id=ctx["print_id"],
+        job_id=ctx["job_id"],
+        printer_id=printer.id,
+        printer_name=printer.name,
+        filename=d.get("filename") or "",
+        owner=ctx["owner"],
+        state=d.get("state"),
+        started_at=_iso(ctx["started_at"]),
+        current_layer=ctx["current_layer"],
+        total_layers=ctx["total_layers"],
+        filament_mm=d.get("filament_mm") or 0,
+        filament_g=d.get("filament_g") or 0,
+        pauses=ctx["pauses"],
+        reason=dict(reason) if reason else None,
+    )
 
 
 def _stored_running(printer_id: str, acct) -> dict:
@@ -95,25 +105,18 @@ def _stored_running(printer_id: str, acct) -> dict:
     """
     printer = state.printers.get(printer_id)
     mm = acct.total_mm()
-    return {
-        "print_id": acct.print_id,
-        "job_id": acct.job_id,
-        "printer_id": printer_id,
-        "printer_name": printer.name if printer is not None else None,
-        "filename": acct.filename or "",
-        "owner": acct.owner,
-        "state": None,
-        "end_state": None,
-        "started_at": _iso(acct.started_at),
-        "ended_at": None,
-        "current_layer": None,
-        "total_layers": None,
-        "filament_mm": mm,
-        "filament_g": persistence.filament_mm_to_grams(mm),
-        "pauses": [],
-        "reason": None,
-        "spools": [],
-    }
+    density = printer.filament_density if printer is not None else persistence.FILAMENT_DENSITY
+    return _record(
+        print_id=acct.print_id,
+        job_id=acct.job_id,
+        printer_id=printer_id,
+        printer_name=printer.name if printer is not None else None,
+        filename=acct.filename or "",
+        owner=acct.owner,
+        started_at=_iso(acct.started_at),
+        filament_mm=mm,
+        filament_g=persistence.filament_mm_to_grams(mm, density),
+    )
 
 
 def _finished(entry: dict) -> dict:
@@ -125,25 +128,26 @@ def _finished(entry: dict) -> dict:
             "message": entry.get("error_message"),
             "initiated_by": entry.get("initiated_by"),
         }
-    return {
-        "print_id": entry.get("id"),
-        "job_id": entry.get("queue_job_id"),
-        "printer_id": entry.get("printer_id"),
-        "printer_name": entry.get("printer_name"),
-        "filename": entry.get("filename") or "",
-        "owner": entry.get("owner"),
-        "state": "finished",
-        "end_state": entry.get("end_state"),
-        "started_at": entry.get("started_at"),
-        "ended_at": entry.get("timestamp"),
-        "current_layer": entry.get("current_layer"),
-        "total_layers": entry.get("total_layers"),
-        "filament_mm": entry.get("filament_mm") or 0,
-        "filament_g": entry.get("filament_g") or 0,
-        "pauses": [dict(p) for p in (entry.get("pauses") or [])],
-        "reason": reason,
-        "spools": list(entry.get("spools") or []),
-    }
+    return _record(
+        print_id=entry.get("id"),
+        job_id=entry.get("queue_job_id"),
+        printer_id=entry.get("printer_id"),
+        printer_name=entry.get("printer_name"),
+        filename=entry.get("filename") or "",
+        owner=entry.get("owner"),
+        state="finished",
+        end_state=entry.get("end_state"),
+        started_at=entry.get("started_at"),
+        ended_at=entry.get("timestamp"),
+        current_layer=entry.get("current_layer"),
+        total_layers=entry.get("total_layers"),
+        filament_mm=entry.get("filament_mm") or 0,
+        filament_g=entry.get("filament_g") or 0,
+        pauses=[dict(p) for p in (entry.get("pauses") or [])],
+        reason=reason,
+        spools=list(entry.get("spools") or []),
+        revision=int(entry.get("revision") or 0),
+    )
 
 
 def current(printer_id: str) -> dict | None:
@@ -170,14 +174,10 @@ def get(print_id: str) -> dict | None:
     stored = printaccount.load_active_by_id(print_id)
     if stored is not None:
         return _stored_running(*stored)
-    for entry in reversed(persistence.load_history()):
-        if entry.get("id") == print_id:
-            return _finished(entry)
-    return None
+    entry = persistence.get_history_entry(print_id)
+    return _finished(entry) if entry is not None else None
 
 
 def recent(limit: int = 20) -> list[dict]:
     """The last `limit` finished prints, newest first."""
-    if limit <= 0:
-        return []
-    return [_finished(entry) for entry in reversed(persistence.load_history()[-limit:])]
+    return [_finished(entry) for entry in persistence.recent_history(limit)]

@@ -163,3 +163,10 @@ def test_a_subscriber_gets_the_ids_and_can_unsubscribe():
     unsubscribe()
     prints.notify("p1", "h2")
     assert len(seen) == 1
+
+
+def test_a_finished_record_carries_its_revision():
+    persistence.append_history({"id": "h1", "filename": "a.gcode", "end_state": "complete"})
+    assert prints.get("h1")["revision"] == 0
+    persistence.update_history_entry("h1", {"reference": "7"})
+    assert prints.get("h1")["revision"] == 1

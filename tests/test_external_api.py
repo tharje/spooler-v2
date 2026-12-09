@@ -141,8 +141,9 @@ def test_history_export_is_the_old_history_file(history, monkeypatch):
     assert hdrs["content-type"] == "application/json; charset=utf-8"
     assert hdrs["content-disposition"] == 'attachment; filename="history.json"'
     exported = json.loads(payload)
-    assert exported == persistence.load_history()
     assert [e["id"] for e in exported] == [A, B]          # oldest first, like the file
+    assert exported[0]["filename"] == "benchy.gcode" and exported[0]["end_state"] == "complete"
+    assert "seq" not in exported[0] and "state" not in exported[0]
 
 
 def test_history_list_filters_and_shape(history):

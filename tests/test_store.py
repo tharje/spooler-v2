@@ -19,7 +19,7 @@ def _rows():
 
 def test_appending_writes_a_row_and_not_the_json_file():
     persistence.append_history({"id": "a" * 32, "filename": "a.gcode"})
-    assert persistence.load_history() == [{"id": "a" * 32, "filename": "a.gcode"}]
+    assert persistence.load_history() == [{"id": "a" * 32, "filename": "a.gcode", "revision": 0}]
     assert len(_rows()) == 1
     assert not persistence.HISTORY_FILE.exists()
 
@@ -58,7 +58,7 @@ def test_update_changes_one_row_and_keeps_the_order():
 
     history = persistence.load_history()
     assert [e["filename"] for e in history] == ["a.gcode", "b.gcode", "c.gcode"]
-    assert history[1]["verdict"] == "failed"
+    assert history[1]["verdict"] == "failed" and history[1]["revision"] == 1
     assert len(_rows()) == 3
 
 
@@ -212,6 +212,7 @@ def test_append_history_writes_the_deduction_with_the_entry():
     persistence.append_history(entry, [deduction])
 
     assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+    assert persistence.load_history()[0]["revision"] == 0
     assert [e["id"] for e in ledger.all_entries()] == [print_id + ":7"]
 
 
@@ -231,6 +232,7 @@ def test_attach_deductions_updates_the_entry_and_the_ledger_together():
     assert persistence.attach_deductions(print_id, [{"id": 7, "g": 12.5}], [deduction])
 
     assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+    assert persistence.load_history()[0]["revision"] == 1
     assert ledger.get(print_id + ":7")["status"] == "pending"
 
 

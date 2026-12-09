@@ -21,10 +21,9 @@ def history_json(history: list | None = None) -> str:
     return json.dumps(persistence.load_history() if history is None else history, indent=2)
 
 
-def export_history(argv: list[str]) -> int:
-    """`--export-history [file]`: write the history file, or print it to stdout."""
-    rest = argv[argv.index("--export-history") + 1:]
-    target = rest[0] if rest and not rest[0].startswith("-") else None
+def export_history(args: list[str]) -> int:
+    """`args` are the words after `--export-history`: an optional file path."""
+    target = args[0] if args and not args[0].startswith("-") else None
     history = persistence.load_history()
     text = history_json(history)
     if target is None:
@@ -34,6 +33,6 @@ def export_history(argv: list[str]) -> int:
     if not path.parent.exists():
         print(f"Error: {path.parent} does not exist.", file=sys.stderr)
         return 1
-    path.write_text(text)
+    persistence._atomic_write(path, text, mode=0o600)
     print(f"Exported {len(history)} print{'s' if len(history) != 1 else ''} to {path}")
     return 0

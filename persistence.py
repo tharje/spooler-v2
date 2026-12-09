@@ -134,6 +134,16 @@ def load_history() -> list:
     return store.load_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES)
 
 
+def recent_history(limit: int) -> list:
+    """The newest `limit` finished prints, newest first."""
+    return store.recent_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, limit)
+
+
+def get_history_entry(entry_id: str) -> dict | None:
+    """One finished print by id, or None."""
+    return store.get_history_entry(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, entry_id)
+
+
 def load_tray_map() -> dict:
     try:
         return json.loads(TRAY_MAP_FILE.read_text())

@@ -357,7 +357,7 @@ if __name__ == "__main__":
 
     if "--export-history" in sys.argv:
         from export import export_history
-        sys.exit(export_history(sys.argv))
+        sys.exit(export_history(sys.argv[sys.argv.index("--export-history") + 1:]))
 
     try:
         asyncio.run(main())

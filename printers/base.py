@@ -878,6 +878,18 @@ class PrinterConnection:
                                 data={"end_state": end_state, "error": message,
                                       **self._print_ids(acct)})
 
+    async def _write_finished_entry(self, entry: dict, deductions: list) -> None:
+        """Persist a finished print and its ledger rows as one write, then
+        announce it. `print_logging` runs first so the queue can add its labels."""
+        loop = asyncio.get_running_loop()
+        await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
+        await loop.run_in_executor(None, append_history, entry, deductions)
+        if any(e.get("status") == "pending" for e in deductions):
+            ledger.kick()
+        state.publish("print_record_changed", printer_id=self.id,
+                      data={"print_id": entry["id"]})
+        await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
+
     async def _flush_orphaned_accounting(self, saved: PrintAccounting, end_state: str,
                                          print_time: float = 0) -> None:
         """Spooler was down when a print ended. Write the history entry it never
@@ -938,11 +950,7 @@ class PrinterConnection:
                 if used:
                     entry["spools"] = used
                 # The queue labels it from its own job id, like any other entry.
-                await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
-                await loop.run_in_executor(None, append_history, entry, deductions)
-                state.publish("print_record_changed", printer_id=self.id,
-                              data={"print_id": entry["id"]})
-                await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
+                await self._write_finished_entry(entry, deductions)
             elif used or deductions:
                 await loop.run_in_executor(None, attach_deductions, entry["id"], used, deductions)
                 state.publish("print_record_changed", printer_id=self.id,
@@ -951,8 +959,6 @@ class PrinterConnection:
                 # It was still a print: count it toward the maintenance intervals.
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()
-        if any(e.get("status") == "pending" for e in deductions):
-            ledger.kick()
         clear_active(self.id)
         log.info(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
 
@@ -1672,20 +1678,12 @@ class PrinterConnection:
                 used, deductions = await self._deductions(acct, per, density)
                 if used:
                     entry["spools"] = used
-                await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
-                await loop.run_in_executor(None, append_history, entry, deductions)
-                if any(e.get("status") == "pending" for e in deductions):
-                    ledger.kick()
-                # The record is readable now; announce it after the write, not
-                # at print_ended (where it is still the running one).
-                state.publish("print_record_changed", printer_id=self.id,
-                              data={"print_id": entry["id"]})
+                await self._write_finished_entry(entry, deductions)
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()
                 label = {"complete": "Completed", "error": "Error"}.get(end_state, "Cancelled")
                 log.info(f"[History] {label}: {filename} – {filament_mm:.0f}mm / {filament_g}g"
                       f" (density {density} g/cm³)")
-                await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
                 extras_started = True
                 asyncio.create_task(self._finish_print_extras(entry["id"]))
                 clear_active(self.id)
