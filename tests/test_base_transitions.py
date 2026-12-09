@@ -129,6 +129,64 @@ async def test_complete_to_printing_resets_snapshot_regression(printer):
 
 
 @pytest.mark.asyncio
+async def test_print_started_carries_the_print_and_job_ids(printer, monkeypatch):
+    events = []
+    monkeypatch.setattr(base_mod.state, "publish", lambda event, **kw: events.append((event, kw)))
+    printer._pending_job_id = "job-1"
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    _, payload = next(e for e in events if e[0] == "print_started")
+    assert payload["data"]["print_id"] == printer._acct.print_id
+    assert payload["data"]["job_id"] == "job-1"
+    assert printer._pending_job_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_direct_print_started_has_no_job_id(printer, monkeypatch):
+    events = []
+    monkeypatch.setattr(base_mod.state, "publish", lambda event, **kw: events.append((event, kw)))
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    _, payload = next(e for e in events if e[0] == "print_started")
+    assert payload["data"]["job_id"] is None
+
+
+def test_print_complete_carries_the_print_and_job_ids(printer, monkeypatch):
+    import features
+    events = []
+    monkeypatch.setattr(base_mod.state, "publish", lambda event, **kw: events.append((event, kw)))
+    monkeypatch.setattr(base_mod.notifylib, "key_wanted", lambda key: True)
+    monkeypatch.setattr(features, "is_enabled", lambda key: True)
+    printer._acct = PrintAccounting(filename="a.gcode", job_id="job-1")
+    print_id = printer._acct.print_id
+    printer._notif_state["in_print"] = True
+    printer.status = {"PrintInfo": {"Status": 9, "Filename": "a.gcode"}}
+
+    printer._check_notifications()
+
+    _, payload = next(e for e in events if e[0] == "print_complete")
+    assert payload["data"]["print_id"] == print_id
+    assert payload["data"]["job_id"] == "job-1"
+
+
+@pytest.mark.asyncio
+async def test_history_entry_carries_the_queue_job_id(printer):
+    printer._pending_job_id = "job-1"
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    print_id = printer._acct.print_id
+
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["id"] == print_id
+    assert entry["queue_job_id"] == "job-1"
+
+
+@pytest.mark.asyncio
 async def test_print_complete_records_history_entry(printer):
     _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
     await printer._check_print_transition()

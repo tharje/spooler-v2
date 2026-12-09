@@ -1,0 +1,85 @@
+"""The print registry seam: one record for the running print and the history."""
+
+import time
+
+import persistence
+import prints
+import state
+from printaccount import PrintAccounting
+from printers.base import PrinterConnection
+
+
+def _running_printer(printer_id="p1", job_id=None):
+    p = PrinterConnection(printer_id, "192.0.2.5", "Workshop")
+    p.connected = True
+    p.status = {"PrintInfo": {"Status": 2, "Filename": "box.gcode",
+                              "CurrentLayer": 5, "TotalLayer": 40, "TotalExtrusion": 123.0}}
+    p._acct = PrintAccounting(filename="box.gcode", started_at=time.time() - 60, job_id=job_id)
+    p._print_start_time = p._acct.started_at
+    p._current_print_owner = "sam"
+    state.printers[printer_id] = p
+    return p
+
+
+def test_current_returns_the_running_print_as_a_record():
+    p = _running_printer(job_id="job-1")
+    rec = prints.current("p1")
+    assert rec["print_id"] == p._acct.print_id
+    assert rec["job_id"] == "job-1"
+    assert rec["printer_id"] == "p1" and rec["printer_name"] == "Workshop"
+    assert rec["filename"] == "box.gcode" and rec["owner"] == "sam"
+    assert rec["state"] == "printing" and rec["end_state"] is None
+    assert rec["current_layer"] == 5 and rec["total_layers"] == 40
+    assert rec["filament_mm"] == 123.0
+    assert rec["ended_at"] is None
+
+
+def test_a_direct_print_has_no_job_id():
+    _running_printer(job_id=None)
+    assert prints.current("p1")["job_id"] is None
+
+
+def test_current_is_none_without_a_running_print():
+    p = PrinterConnection("p1", "192.0.2.5", "Workshop")
+    p.connected = True
+    p.status = {"PrintInfo": {"Status": 0}}
+    p._acct = PrintAccounting()          # a stale leftover, but no print is running
+    state.printers["p1"] = p
+    assert prints.current("p1") is None
+
+
+def test_get_and_recent_read_the_history_newest_first():
+    persistence.append_history({"id": "h1", "printer_id": "p1", "printer_name": "Workshop",
+                                "filename": "a.gcode", "end_state": "complete",
+                                "timestamp": "2026-12-09T10:00:00",
+                                "started_at": "2026-12-09T09:00:00",
+                                "filament_mm": 100.0, "filament_g": 3.0,
+                                "pauses": [], "queue_job_id": "job-1"})
+    persistence.append_history({"id": "h2", "printer_id": "p1", "filename": "b.gcode",
+                                "end_state": "cancelled", "timestamp": "2026-12-09T11:00:00"})
+
+    rec = prints.get("h1")
+    assert rec["print_id"] == "h1" and rec["job_id"] == "job-1"
+    assert rec["state"] == "finished" and rec["end_state"] == "complete"
+    assert rec["filament_g"] == 3.0 and rec["started_at"] == "2026-12-09T09:00:00"
+    assert rec["ended_at"] == "2026-12-09T10:00:00"
+
+    assert [r["print_id"] for r in prints.recent(1)] == ["h2"]
+    assert [r["print_id"] for r in prints.recent(5)] == ["h2", "h1"]
+
+
+def test_an_old_history_entry_without_a_job_id_is_still_readable():
+    persistence.append_history({"id": "old", "filename": "old.gcode"})
+    rec = prints.get("old")
+    assert rec["job_id"] is None and rec["end_state"] is None
+
+
+def test_a_subscriber_gets_the_ids_and_can_unsubscribe():
+    seen = []
+    unsubscribe = prints.subscribe(seen.append)
+    prints.notify("p1", "h1")
+    assert seen == [{"printer_id": "p1", "print_id": "h1"}]
+
+    unsubscribe()
+    prints.notify("p1", "h2")
+    assert len(seen) == 1

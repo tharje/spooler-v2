@@ -374,6 +374,7 @@ class PrinterConnection:
         # Set by the start action just before the printer reports the print, then
         # captured when the "print started" event fires.
         self._pending_owner: str | None = None
+        self._pending_job_id: str | None = None   # the queue job starting this print, if any
         self._current_print_owner: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
@@ -744,8 +745,11 @@ class PrinterConnection:
         end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
         reason = self.state_reason
         message = reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None
+        acct = self._acct
         await state.publish_now("print_ended", printer_id=self.id,
-                                data={"end_state": end_state, "error": message})
+                                data={"end_state": end_state, "error": message,
+                                      "print_id": acct.print_id if acct is not None else None,
+                                      "job_id": acct.job_id if acct is not None else None})
 
     async def _flush_orphaned_accounting(self, saved: PrintAccounting) -> None:
         """Spooler was down when a print ended. Deduct what it had seen so far,
@@ -947,6 +951,12 @@ class PrinterConnection:
         except Exception as e:
             log.warning(f"[Printer {self.name}] Service reminder skipped: {type(e).__name__}")
 
+    def _print_ids(self) -> dict:
+        """The running print's identity, for the lifecycle payloads."""
+        acct = self._acct
+        return {"print_id": acct.print_id if acct is not None else None,
+                "job_id": acct.job_id if acct is not None else None}
+
     def _notify_reason(self, reason: dict) -> None:
         """A new pause/error reason was just recorded: publish it, with the
         cause as facts. Pauses started from Spooler itself aren't news."""
@@ -954,11 +964,14 @@ class PrinterConnection:
         if kind == "pause" and reason.get("initiated_by") == "spooler":
             return
         if cat == "filament_runout" and kind in ("pause", "error"):
-            state.publish("filament_runout", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "high"})
+            state.publish("filament_runout", printer_id=self.id, printer=self.to_dict(),
+                          data={"reason": reason, "priority": "high", **self._print_ids()})
         elif kind == "error":
-            state.publish("print_error", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "urgent"})
+            state.publish("print_error", printer_id=self.id, printer=self.to_dict(),
+                          data={"reason": reason, "priority": "urgent", **self._print_ids()})
         elif kind == "pause":
-            state.publish("print_paused", printer_id=self.id, printer=self.to_dict(), data={"reason": reason, "priority": "high"})
+            state.publish("print_paused", printer_id=self.id, printer=self.to_dict(),
+                          data={"reason": reason, "priority": "high", **self._print_ids()})
 
     def _track_connection_for_notifications(self) -> None:
         """Delayed 'printer offline' and 'printer back online' notices."""
@@ -1029,9 +1042,11 @@ class PrinterConnection:
                               and time.time() - self._last_spooler_cmd_at <= 15)
                 state.publish("print_cancelled", printer_id=self.id, printer=self.to_dict(),
                               data={"filename": fname,
-                                    "initiated_by": "spooler" if recent_cmd else "printer"})
+                                    "initiated_by": "spooler" if recent_cmd else "printer",
+                                    **self._print_ids()})
             else:
-                state.publish("print_complete", printer_id=self.id, printer=self.to_dict(), data={"filename": fname})
+                state.publish("print_complete", printer_id=self.id, printer=self.to_dict(),
+                              data={"filename": fname, **self._print_ids()})
 
         # Idle for the hot-nozzle warning: no print, the machine itself idle too,
         # and that for a while (a print starting passes through "no print").
@@ -1333,6 +1348,8 @@ class PrinterConnection:
             self._current_print_pauses = []
             self._current_print_owner = self._pending_owner
             self._pending_owner = None
+            job_id = self._pending_job_id
+            self._pending_job_id = None
             self._print_start_time = time.time()
             self._max_total_layer   = pi.get("TotalLayer", 0) or 0
             self._max_current_layer = pi.get("CurrentLayer", 0) or 0
@@ -1342,12 +1359,16 @@ class PrinterConnection:
             # transition, so adapters whose counters reset there would otherwise
             # debit the previous print's figure to this one.
             self._reset_per_print_extrusion()
+            # The accounting (and its print id) exists before the event, so both
+            # carry the same identity the history entry will use.
+            acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
+                                   started_at=self._print_start_time, job_id=job_id)
+            self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
-                          data={"filename": pi.get("Filename") or ""})
-            self._acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
-                                         started_at=self._print_start_time)
+                          data={"filename": pi.get("Filename") or "",
+                                "print_id": acct.print_id, "job_id": job_id})
             self._save_accounting(force=True)
-            asyncio.create_task(self._capture_start_spool(self._acct))
+            asyncio.create_task(self._capture_start_spool(acct))
         elif self._acct is not None and now_active:
             self._observe_extrusion()
 
@@ -1417,6 +1438,7 @@ class PrinterConnection:
                     "error_message": reason["message"] if reason and reason["kind"] == "error" and reason["message"] else None,
                     "initiated_by":  reason["initiated_by"] if reason else None,
                     "owner":         self._current_print_owner,
+                    "queue_job_id":  acct.job_id,
                     "pauses":        list(self._current_print_pauses),
                     "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))
                                       if self._print_start_time else None),

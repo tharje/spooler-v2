@@ -128,6 +128,7 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
     if not isinstance(print_opts, dict):
         print_opts = None
     printer._pending_owner = ACTOR.get() or None     # who started it, for the history ("Me" page)
+    printer._pending_job_id = None                   # a direct print is not a queue job
     ok = await printer.start_print_file(filename, print_opts=print_opts)
     if not ok:
         printer._pending_owner = None

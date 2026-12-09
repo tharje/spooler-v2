@@ -69,8 +69,6 @@ DUE_URGENT_S = 24 * 3600
 DUE_HIGH_S = 3 * 24 * 3600
 DUE_LOW_S = 14 * 24 * 3600
 _lock = threading.Lock()
-# printer id -> the job whose print just ended there, until its history entry is written
-_just_ended: dict[str, str] = {}
 
 
 class QueueError(Exception):
@@ -855,8 +853,10 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         if job_id and job["id"] != job_id:
             # the queue was reordered after the start dialog was opened
             raise QueueError("The queue has changed: this printer now has a different job. Check it and press start again.")
-    # Attribute the print to whoever queued it, for the history entry.
+    # Attribute the print to whoever queued it, and carry the job id into the
+    # print so the history entry can be joined without an in-memory handoff.
     printer._pending_owner = job.get("owner")
+    printer._pending_job_id = job["id"]
     try:
         if job.get("source") == "printer_file":
             # Already on this printer's own storage -- just start it, nothing to upload.
@@ -864,9 +864,11 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
             fail_msg = "Could not start the print."
         else:
             if not _model_matches(job["gcode_printer_model"], printer.printer_type):
+                printer._pending_job_id = None
                 raise QueueError("This file's printer model does not look compatible with this printer; refusing to send it.")
             path = QUEUE_DIR / f"{job['id']}.gcode"
             if not path.exists():
+                printer._pending_job_id = None
                 raise QueueError("The queued file is missing.")
             if print_opts is None:
                 ok = await printer.upload_file(path, job["filename"], start_after=True)
@@ -879,6 +881,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                 else:
                     fail_msg = "Could not upload the file to the printer."
     except UploadError as e:
+        printer._pending_job_id = None
         raise QueueError(str(e))
     with _lock:
         jobs = _load()
@@ -900,6 +903,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                 break
         _save(jobs)
     if not ok:
+        printer._pending_job_id = None
         raise QueueError(fail_msg)
     return job
 
@@ -936,14 +940,14 @@ def print_ended(printer_id: str, end_state: str, message: str | None = None) -> 
         job["error"] = message if job["status"] == "error" else None
         job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         _save(jobs)
-        _just_ended[printer_id] = job["id"]
 
 
-def label_history_entry(printer_id: str, entry: dict) -> None:
-    """The print that just ended on this printer is being written to the history:
-    if it was a queue job, the entry gets the job's reference, project and note
-    (and the job remembers the entry, so later changes to them follow)."""
-    job_id = _just_ended.pop(printer_id, None)
+def label_history_entry(entry: dict) -> None:
+    """The history entry carries the queue job's id, so the queue finds it without
+    depending on print_ended having run first. If it was a queue job, the entry gets
+    the job's reference, project and note (and the job remembers the entry, so later
+    changes to them follow)."""
+    job_id = entry.get("queue_job_id")
     if job_id is None:
         return
     with _lock:
@@ -953,7 +957,6 @@ def label_history_entry(printer_id: str, entry: dict) -> None:
             return
         job["history_id"] = entry["id"]
         _save(jobs)
-    entry["queue_job_id"] = job_id
     entry.update({k: v for k, v in _history_labels(job).items() if v})
 
 
