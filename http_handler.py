@@ -121,54 +121,65 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
-# The new frontend's build (see web/README.md). Absent in a checkout that
-# hasn't run `npm run build`; /new/ then says so instead of failing.
+# The new frontend's build (see web/README.md), served at /. Absent in a
+# checkout that hasn't built it (scripts/install-web.sh); / is then the
+# current frontend, as before.
 WEB_BUILD_DIR = Path(os.getenv("SPOOLER_WEB_DIR", str(Path(__file__).parent / "web" / "build")))
+# The installed app's files (manifest, service worker, icons), part of the new
+# frontend; served from here when it isn't built, for the current one at /.
+WEB_STATIC_DIR = Path(__file__).parent / "web" / "static"
+# The current frontend: at /old/ while the new one is at /, at / otherwise.
+PUBLIC_DIR = Path(__file__).parent / "public"
+# What a signed-out browser may load of the new frontend: the sign-in page,
+# the files it is built from, and what an installed app fetches on its own.
+_WEB_OPEN = ("/login", "/login.html", "/icon.svg", "/favicon.ico", "/sw.js", "/manifest.json",
+             "/icon-192.png", "/icon-512.png")
 
 
-def _new_frontend_is_open(raw_path: str) -> bool:
-    """What of /new/ a signed-out browser may load: the sign-in page and the
-    files it is built from (SvelteKit's _app/, the icon). Decided on the
-    normalised path, so ../ can't walk from an open path to a closed one."""
+def _web_built() -> bool:
+    return (WEB_BUILD_DIR / "index.html").is_file()
+
+
+def _web_is_open(raw_path: str) -> bool:
+    """Decided on the normalised path, so ../ can't walk from an open path to a closed one."""
     path = posixpath.normpath(urllib.parse.unquote(raw_path.split("?")[0]))
-    return path in ("/new/login", "/new/login.html", "/new/icon.svg") or path.startswith("/new/_app/")
+    return path in _WEB_OPEN or path.startswith("/_app/")
+
+
+def _web_target(raw_path: str) -> Path | None:
+    """The build's file for a path: the file itself, or a prerendered page
+    (/me is me.html). None when it is neither, or would leave the build."""
+    root = WEB_BUILD_DIR.resolve()
+    rel = urllib.parse.unquote(raw_path.split("?")[0]).strip("/")
+    if not rel:
+        return root / "index.html"
+    for candidate in (root / rel, root / f"{rel}.html", root / rel / "index.html"):
+        c = candidate.resolve()
+        if c.is_relative_to(root) and c.is_file():
+            return c
+    return None
 
 
 class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
     """Serve static files from ./public and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(Path(__file__).parent / "public"), **kwargs)
+        super().__init__(*args, directory=str(PUBLIC_DIR), **kwargs)
 
     def log_message(self, fmt, *args):
         pass  # silence access log
 
-    def _serve_new_frontend(self) -> None:
-        """web/build (the SvelteKit build) under /new/. A page is its prerendered
-        file (/new/me is me.html); any other path that isn't a file gets
-        index.html, so the app's own routes work on reload. The hashed
-        files under _app/immutable/ never change and can be cached for good;
-        everything else is checked on every load, like public/index.html."""
-        path = self.path.split("?")[0]
-        if path == "/new":
-            # The build links its files relative to /new/, so the slash matters.
-            self.send_response(301)
-            self.send_header("Location", "/new/")
-            self.end_headers()
-            return
+    def _serve_web(self) -> None:
+        """web/build at /. A page is its prerendered file (/me is me.html); any
+        other path gets index.html, so the app's own routes work on reload.
+        The hashed files under _app/immutable/ never change and can be cached
+        for good; everything else is checked on every load."""
         root = WEB_BUILD_DIR.resolve()
-        index = root / "index.html"
-        if not index.is_file():
-            self._send_text(404, "The new frontend isn't built. Run `npm ci && npm run build` in web/ (see web/README.md).")
-            return
-        rel = urllib.parse.unquote(path[len("/new/"):]).rstrip("/")
-        target = index
-        # A file as it is, or a prerendered page: /new/me is me.html.
-        for candidate in ((root / rel), (root / f"{rel}.html"), (root / rel / "index.html")) if rel else ():
-            c = candidate.resolve()
-            if c.is_relative_to(root) and c.is_file():
-                target = c
-                break
+        target = _web_target(self.path) or root / "index.html"
+        immutable = target.relative_to(root).parts[:2] == ("_app", "immutable")
+        self._serve_file(target, immutable)
+
+    def _serve_file(self, target: Path, immutable: bool = False) -> None:
         data = target.read_bytes()
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
@@ -176,8 +187,21 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        immutable = target.relative_to(root).parts[:2] == ("_app", "immutable")
         self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_current_index(self) -> None:
+        """public/index.html, never cached: it's the only thing that names
+        which ?v= of each script/stylesheet to load, so a stale cached copy
+        keeps a browser/PWA on old JS forever even after every versioned
+        asset underneath has already updated. The ?v= is each file's content
+        hash, stamped here (asset_versions)."""
+        data = asset_versions.stamp((PUBLIC_DIR / "index.html").read_text(), PUBLIC_DIR).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(data)
 
@@ -446,8 +470,11 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self.end_headers()
             self.wfile.write(data)
             return
+        if _web_built() and self.path.split("?")[0].rstrip("/") in ("/login", "/login.html"):
+            self._serve_web()
+            return
         if self.path in ("/login", "/login.html"):
-            login_file = Path(__file__).parent / "public" / "login.html"
+            login_file = PUBLIC_DIR / "login.html"
             data = login_file.read_bytes() if login_file.exists() else b"Login page not found"
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -455,8 +482,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path in ("/manifest.json", "/icon.svg", "/sw.js", "/favicon.ico"):
-            super().do_GET()
+        if self.path in ("/manifest.json", "/icon.svg", "/sw.js", "/favicon.ico", "/icon-192.png", "/icon-512.png"):
+            # The installed app's files, at the same addresses as ever, so an installed
+            # app and its push subscription carry on: from the build, or web/static.
+            if _web_built() and _web_target(self.path):
+                self._serve_web()
+            elif (WEB_STATIC_DIR / self.path.lstrip("/")).is_file():
+                self._serve_file(WEB_STATIC_DIR / self.path.lstrip("/"))
+            else:
+                super().do_GET()
             return
         if self.path == "/config.js":
             ws_port  = int(os.getenv("WS_PORT",  "8765"))
@@ -545,24 +579,46 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._json(load_notif_settings())
             return
 
-        # Signed out, the new frontend opens only its sign-in page and the static
-        # files that page needs; any other page sends you there, and back after.
-        if (self.path.split("?")[0] == "/new" or self.path.startswith("/new/")) and not _auth_ok(self):
-            if _new_frontend_is_open(self.path):
-                self._serve_new_frontend()
+        bare, _, query = self.path.partition("?")
+        # The new frontend was at /new/ while it was being built: same page, at /.
+        if bare == "/new" or bare.startswith("/new/"):
+            self.send_response(301)
+            self.send_header("Location", (bare[len("/new"):] or "/") + (f"?{query}" if query else ""))
+            self.end_headers()
+            return
+
+        # Signed out, the new frontend opens only its sign-in page and the files
+        # that page needs; any other page sends you there, and back after.
+        if _web_built() and not self.path.startswith("/api/") and not _auth_ok(self):
+            if _web_is_open(self.path):
+                self._serve_web()
             else:
                 self.send_response(302)
-                self.send_header("Location", "/new/login?next=" + urllib.parse.quote(self.path, safe="/"))
+                self.send_header("Location", "/login?next=" + urllib.parse.quote(self.path, safe="/"))
                 self.end_headers()
             return
 
         if not self._check_auth():
             return
 
-        # The new frontend (web/, SvelteKit) next to the current one while it is
-        # being built: /new/ serves web/build. Behind the login like the rest.
-        if self.path.split("?")[0] == "/new" or self.path.startswith("/new/"):
-            self._serve_new_frontend()
+        # The current frontend, at /old/ for one release while the new one is at /.
+        if _web_built() and (bare == "/old" or bare.startswith("/old/")):
+            rel = bare[len("/old/"):]
+            if bare == "/old":
+                self.send_response(301)
+                self.send_header("Location", "/old/")
+                self.end_headers()
+            elif rel in ("", "index.html"):
+                self._serve_current_index()
+            else:
+                self.path = "/" + rel + (f"?{query}" if query else "")
+                super().do_GET()
+            return
+
+        # The new frontend's own pages and files come first, ahead of the
+        # Spoolman UI proxy's catch-all below (which would take /spools).
+        if _web_built() and bare != "/" and not bare.startswith("/api/") and _web_target(bare):
+            self._serve_web()
             return
 
         # Spoolman — either proxy through our server or redirect directly to it.
@@ -708,6 +764,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         elif self.path.startswith("/api/spoolman"):
             self._proxy_spoolman("GET", self.path[len("/api/spoolman"):], None)
         elif (
+            # Every page of the new frontend is a prerendered file, served above;
+            # any other page is still Spoolman's, as before.
             proxy_spoolman_enabled()
             and "text/html" in self.headers.get("Accept", "")
             and self.path not in ("/", "")
@@ -716,25 +774,18 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             # Spoolman SPA sub-route (e.g. /spools after client-side navigation + refresh)
             self._proxy_spoolman_ui("GET", "/")
         elif self.path.split("?")[0] in ("/", "/index.html"):
-            # index.html itself must never be cached: it's the only thing that
-            # names which ?v= of each script/stylesheet to load, so a stale
-            # cached copy of it keeps a browser/PWA on old JS forever even
-            # after every versioned asset underneath has already updated.
-            # The ?v= is each file's content hash, stamped here (asset_versions).
-            public = Path(__file__).parent / "public"
-            data = asset_versions.stamp((public / "index.html").read_text(), public).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(data)
+            if _web_built():
+                self._serve_web()
+            else:
+                self._serve_current_index()
+        elif _web_built() and not Path(self.path.split("?")[0]).suffix:
+            self._serve_web()           # one of the app's own routes, on reload
         else:
             # Other root/directory paths fall through via super(). Static assets
             # not in public/ are proxied to Spoolman when enabled (handles
             # favicon, kofi logo, etc. rendered without /spoolman/ prefix).
             path_part = self.path.lstrip("/").split("?")[0] or "index.html"
-            local = Path(__file__).parent / "public" / path_part
+            local = PUBLIC_DIR / path_part
             if local.is_file():
                 super().do_GET()
             elif proxy_spoolman_enabled() and Path(path_part).suffix:

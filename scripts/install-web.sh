@@ -1,5 +1,5 @@
 #!/bin/bash
-# install-web.sh – put the new pages (web/, served at /new/) in place without Docker.
+# install-web.sh – put the new pages (web/, served at /) in place without Docker.
 #
 # web/ is a SvelteKit app, so it needs a build. In order:
 #   1. On a release (a checkout of a v* tag, or a source download), fetch that
@@ -69,6 +69,6 @@ fi
 if [ -f "$BUILD/index.html" ]; then
     echo "New pages: keeping the build already in web/build."
 else
-    echo "New pages: not installed (no release download and no Node). Spooler runs without them; /new/ stays empty."
+    echo "New pages: not installed (no release download and no Node). Spooler shows the previous pages at / instead."
 fi
 exit 0

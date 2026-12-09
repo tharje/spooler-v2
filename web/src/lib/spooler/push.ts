@@ -1,6 +1,5 @@
-// Browser push (VAPID), as public/app-settings.js does it. The service worker
-// is the current frontend's /sw.js; register it here if this browser hasn't
-// opened the current page yet.
+// Browser push (VAPID). The service worker is /sw.js (web/static/sw.js),
+// registered by the layout; register it here too if that hasn't happened yet.
 
 function b64ToBytes(b64: string) {
 	const pad = '='.repeat((4 - (b64.length % 4)) % 4);
@@ -8,7 +7,7 @@ function b64ToBytes(b64: string) {
 	return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
-async function registration() {
+export async function registration() {
 	if (!('serviceWorker' in navigator)) return null;
 	return (await navigator.serviceWorker.getRegistration('/')) ?? (await navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => null));
 }

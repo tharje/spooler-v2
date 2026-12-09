@@ -1,4 +1,4 @@
-# The new frontend (web/, SvelteKit) is built here and served at /new/. Built
+# The new frontend (web/, SvelteKit) is built here and served at / (the current frontend at /old/). Built
 # on the build machine's own platform: the output is plain HTML/JS/CSS, the
 # same for every image architecture, so arm64 doesn't need Node under QEMU.
 FROM --platform=$BUILDPLATFORM node:22-slim AS web
