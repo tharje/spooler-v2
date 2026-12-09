@@ -31,6 +31,7 @@ _log = logging.getLogger(__name__)
 _db_lock = threading.Lock()
 _conn: sqlite3.Connection | None = None
 _conn_path: str | None = None
+_suspended = False
 
 
 def close() -> None:
@@ -43,9 +44,96 @@ def close() -> None:
         _conn_path = None
 
 
+def suspend() -> None:
+    """Stop the store while a restore replaces its files: no call may reopen
+    the old database in that window (see `after_restore`)."""
+    global _conn, _conn_path, _suspended
+    with _db_lock:
+        _suspended = True
+        if _conn is not None:
+            _conn.close()
+        _conn = None
+        _conn_path = None
+
+
+def resume() -> None:
+    """Lift a suspension without opening (used when a restore failed)."""
+    global _suspended
+    with _db_lock:
+        _suspended = False
+
+
+# Filesystems where SQLite's WAL is not safe: the data directory must be local
+# disk. Used for a startup warning and the diagnostics report, never to refuse.
+NETWORK_FILESYSTEMS = frozenset({
+    "nfs", "nfs4", "cifs", "smbfs", "smb3", "sshfs", "fuse.sshfs", "davfs",
+    "9p", "afs", "ceph", "glusterfs", "fuse.glusterfs",
+})
+MOUNTS_FILE = Path("/proc/self/mounts")
+
+
+def filesystem_type(path: Path, mounts_file: Path | None = None) -> str | None:
+    """The filesystem type the path lives on, from /proc/self/mounts; None when
+    that can't be read (not Linux) or no mount matches."""
+    try:
+        lines = (mounts_file or MOUNTS_FILE).read_text().splitlines()
+    except OSError:
+        return None
+    target = str(Path(path).resolve())
+    best, best_len = None, -1
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mount = parts[1].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n")
+        if ((mount == "/" or target == mount or target.startswith(mount.rstrip("/") + "/"))
+                and len(mount) > best_len):
+            best, best_len = parts[2], len(mount)
+    return best
+
+
+def network_filesystem(path: Path, mounts_file: Path | None = None) -> str | None:
+    """The filesystem type when it is a network share, else None."""
+    fs = filesystem_type(path, mounts_file)
+    return fs if fs in NETWORK_FILESYSTEMS else None
+
+
+def backup_to(db_path: Path, dest_path: Path) -> None:
+    """Write a consistent copy of the store (SQLite's VACUUM INTO).
+
+    Safe while the server runs: the lock keeps a write from slipping into the
+    copy, and the result is one clean file with no WAL beside it. The target
+    must not exist yet (SQLite's rule)."""
+    with _db_lock:
+        conn = _open(db_path)
+        conn.commit()
+        conn.execute("VACUUM INTO ?", (str(dest_path),))
+
+
+def after_restore(db_path: Path, history_file: Path | None = None,
+                  ledger_file: Path | None = None, max_entries: int = 0) -> None:
+    """Open the restored store and prepare it for this machine.
+
+    The running print in a backup belongs to the machine that made it, so it is
+    dropped here. A 2.x backup has no database: it is rebuilt from the restored
+    JSON files in the same step, so no later write can win the import race."""
+    global _suspended
+    with _db_lock:
+        _suspended = False
+        conn = _open(db_path)
+        if history_file is not None:
+            _ensure_imported(conn, history_file, max_entries)
+        if ledger_file is not None:
+            _ensure_ledger_imported(conn, ledger_file)
+        with conn:
+            conn.execute("DELETE FROM prints WHERE state = 'running'")
+
+
 def _open(db_path: Path) -> sqlite3.Connection:
     """The connection for this path, created and stamped with the schema first."""
     global _conn, _conn_path
+    if _suspended:
+        raise OSError("the data store is being restored")
     path = str(db_path)
     if _conn is not None and _conn_path == path:
         return _conn
@@ -85,6 +173,10 @@ def _open(db_path: Path) -> sqlite3.Connection:
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
         _lock_down(path)
+        fs = network_filesystem(db_path.parent)
+        if fs:
+            _log.warning("[Store] DATA_DIR is on a network filesystem (%s); SQLite's WAL is unsafe "
+                         "there. Keep DATA_DIR on local disk.", fs)
     except Exception:
         conn.close()
         raise

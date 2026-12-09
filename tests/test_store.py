@@ -3,6 +3,7 @@ then left alone."""
 
 import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -284,3 +285,48 @@ def test_updating_a_ledger_entry_keeps_its_place():
     ledger.mark_sending(first + ":7")
     ledger.mark_failed(first + ":7", "no", retry=False)
     assert [e["id"] for e in ledger.all_entries()] == [first + ":7", second + ":7"]
+
+
+# ── backups and the filesystem ──────────────────────────────────────────────
+
+def test_filesystem_type_picks_the_longest_mount(tmp_path):
+    mounts = tmp_path / "mounts"
+    mounts.write_text(
+        "/dev/sda1 / ext4 rw,relatime 0 0\n"
+        "server:/export /mnt/nas nfs4 rw,relatime 0 0\n"
+        "server:/export/spooler /mnt/nas/spooler cifs rw 0 0\n"
+    )
+    assert store.filesystem_type(tmp_path, mounts) == "ext4"
+    assert store.filesystem_type(Path("/mnt/nas/spooler/x"), mounts) == "cifs"
+    assert store.filesystem_type(Path("/mnt/nas/other"), mounts) == "nfs4"
+    assert store.network_filesystem(Path("/mnt/nas/spooler/x"), mounts) == "cifs"
+    assert store.network_filesystem(tmp_path, mounts) is None
+
+
+def test_filesystem_type_is_none_without_proc(tmp_path):
+    assert store.filesystem_type(tmp_path, tmp_path / "missing") is None
+
+
+def test_backup_to_makes_one_clean_copy(tmp_path):
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode", "printer_id": "p1"})
+    ledger.add("a" * 32, "p1", 7, 1.0, 30.0)
+    _save_running("p1", _acct("r" * 32))
+    copy = tmp_path / "copy.db"
+
+    store.backup_to(persistence.STORE_FILE, copy)
+
+    assert copy.exists() and not Path(str(copy) + "-wal").exists()
+    with sqlite3.connect(copy) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM prints WHERE state = 'running'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 1
+
+
+def test_after_restore_drops_the_running_print():
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode"})
+    _save_running("p1", _acct("r" * 32))
+
+    store.after_restore(persistence.STORE_FILE)
+
+    assert persistence.load_history()[0]["id"] == "a" * 32
+    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, "p1") is None

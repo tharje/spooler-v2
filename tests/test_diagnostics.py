@@ -51,3 +51,12 @@ def test_feature_registered_and_endpoint_gated():
     import http_handler
     assert features.FEATURES["report_problem"].default is True
     assert http_handler.SPHandler._handle_diagnostics._feature_gate == "report_problem"
+
+
+def test_report_names_a_network_data_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(diagnostics.persistence, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(diagnostics.store, "filesystem_type", lambda path, *a: "nfs4")
+    assert "Data store filesystem: nfs4 (NETWORK" in diagnostics.build_report()
+
+    monkeypatch.setattr(diagnostics.store, "filesystem_type", lambda path, *a: "ext4")
+    assert "Data store filesystem: ext4" in diagnostics.build_report()

@@ -383,3 +383,60 @@ def test_every_file_spooler_writes_in_data_dir_is_backed_up_or_left_out_on_purpo
     missing = sorted(n for n in names if not _covered(n))
     assert missing == [], f"Not in the backup and not left out on purpose: {missing}"
 
+
+
+# ── the 3.x store in the zip ────────────────────────────────────────────────
+
+def test_the_backup_snapshots_the_store():
+    import sqlite3
+
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode", "printer_id": "p1"})
+    printaccount.save_active("p1", PrintAccounting(filename="running.gcode"))
+    zip_path = persistence.DATA_DIR / "b.zip"
+
+    manifest = backup.create_backup_zip(zip_path, include_secrets=True)
+
+    assert "spooler.db" in {f["name"] for f in manifest["files"]}
+    with zipfile.ZipFile(zip_path) as zf:
+        raw = zf.read("spooler.db")
+    copy = persistence.DATA_DIR / "snapshot.db"
+    copy.write_bytes(raw)
+    with sqlite3.connect(copy) as conn:
+        states = [row[0] for row in conn.execute("SELECT state FROM prints ORDER BY seq")]
+    assert states == ["finished", "running"]
+
+
+def test_restore_opens_the_restored_store():
+    import ledger
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.append_history({"id": "a" * 32, "filename": "old.gcode", "printer_id": "p1"})
+    ledger.add("a" * 32, "p1", 7, 1.0, 30.0)
+    printaccount.save_active("p1", PrintAccounting(filename="old.gcode"))
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+
+    persistence.append_history({"id": "b" * 32, "filename": "new.gcode", "printer_id": "p1"})
+    backup.restore_from_zip(zip_path)
+
+    assert [e["id"] for e in persistence.load_history()] == ["a" * 32]
+    assert [e["id"] for e in ledger.all_entries()] == ["a" * 32 + ":7"]
+    assert printaccount.load_active("p1") is None          # the restored running row is dropped
+
+
+def test_restoring_a_2x_backup_drops_the_store():
+    _write("history.json", [{"id": "h" * 32, "filename": "old.gcode"}])
+    zip_path = persistence.DATA_DIR / "old.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)     # no store exists yet: a 2.x backup
+
+    persistence.append_history({"id": "n" * 32, "filename": "new.gcode"})
+    assert (persistence.DATA_DIR / "spooler.db").exists()
+
+    backup.restore_from_zip(zip_path)
+
+    # The database is rebuilt from the restored JSON; the newer print is gone.
+    assert [e["id"] for e in persistence.load_history()] == ["h" * 32]
