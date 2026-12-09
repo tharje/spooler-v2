@@ -125,6 +125,10 @@
 }
 
 @layer base {
+	/* Phones: the tab bar is fixed at the bottom, so a control that gets focus is
+	   scrolled to above it rather than behind it. Wide screens have no tab bar. */
+	html { scroll-padding-bottom: 5rem; }
+	@media (width >= 48rem) { html { scroll-padding-bottom: 0; } }
 	* { @apply border-border outline-ring/50; }
 	/* Native controls and scrollbars follow the theme. */
 	:root { color-scheme: light; }
