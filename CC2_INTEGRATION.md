@@ -180,8 +180,8 @@ A genuine Elegoo tag reports Elegoo's own color (Grey PLA `#747C7E`, RAPID Brown
 `#9B6A4D`, White PLA `#FFFFFF`), not a preset; a slot set by hand uses one of the
 screen's preset colors, which is why Canvas auto-link matches a close color,
 not only the exact one. An exact match still wins over close ones, on purpose: a
-tag reports its filament's own color, and a spool stored at the exact preset color
-is the one a screen set means. A slot set by hand can report a subtype and name like a tag
+tag reports its filament's own color, and a screen set is taken to mean the spool
+stored at that exact preset color, if there is one. A slot set by hand can report a subtype and name like a tag
 (a yellow PLA+ preset: `0x0001`, "PLA+"), so the record doesn't tell a scan from a
 screen set. The tag's UID is not reported. Canvas auto-link
 (`canvas_autolink.py`, capability `canvas_records`) is built on this;
