@@ -74,7 +74,7 @@
 				<a href={n.href} data-sveltekit-reload={n.old ? '' : undefined} aria-current={n.active ? 'page' : undefined}
 					class="relative flex flex-col items-center gap-1 py-2 text-2xs {n.active ? 'text-primary' : 'text-muted-foreground'}">
 					<n.icon class="size-5" />{n.label}
-					{#if n.count}<Badge class="absolute left-1/2 top-1 ml-2 h-4 min-w-4 justify-center px-1 text-3xs">{n.count}</Badge>{/if}
+					{#if n.count}<Badge class="absolute left-1/2 top-1 ml-2 h-4 min-w-4 justify-center px-1 py-0 text-3xs leading-none">{n.count}</Badge>{/if}
 				</a>
 			{/each}
 		</nav>
