@@ -189,6 +189,9 @@ class _Req:
         import json
         return json.dumps(self._body).encode() if not isinstance(self._body, bytes) else self._body
 
+    def _visible_history(self, history):
+        return history
+
     def _json(self, data, code=200):
         self.out = (code, data)
 

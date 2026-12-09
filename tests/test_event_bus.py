@@ -328,6 +328,21 @@ async def test_broadcast_skips_clients_that_may_not_see_the_printer(monkeypatch)
     assert [json.loads(m)["printer_id"] for m in restricted.sent] == ["p1"]
 
 
+async def test_a_history_entry_is_filtered_by_its_printers_visibility(monkeypatch):
+    """A finished print's browser update carries the printer id inside `entry`;
+    a user who may not see that printer must not receive it."""
+    import users
+    monkeypatch.setattr(users, "can_see_printer", lambda user, pid, all_ids=None: pid == "p1")
+    admin, restricted = _Browser(), _Browser(user="ralf")
+    state.browser_clients.update({admin, restricted})
+
+    await state.broadcast_to_browsers({"type": "history_entry", "entry": {"printer_id": "p1"}})
+    await state.broadcast_to_browsers({"type": "history_entry", "entry": {"printer_id": "p2"}})
+
+    assert [json.loads(m)["entry"]["printer_id"] for m in restricted.sent] == ["p1"]
+    assert len(admin.sent) == 2
+
+
 async def test_broadcast_prunes_dead_clients_but_serves_the_rest():
     dead, alive = _Browser(fail=True), _Browser()
     state.browser_clients.update({dead, alive})

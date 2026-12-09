@@ -108,6 +108,9 @@ class ExternalRoutesMixin(HandlerBase):
     def _handle_history_update(self):
         """Edit the user-owned fields of one print. Only `reference` for now."""
         entry_id = urllib.parse.unquote(self.path[len("/api/history/"):].split("?")[0])
+        if not any(e.get("id") == entry_id for e in self._visible_history(load_history())):
+            self._json({"error": "No such print"}, 404)
+            return
         try:
             body = json.loads(self._read_body() or b"{}")
         except Exception:
@@ -367,12 +370,12 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("statistics")
     def _handle_stats(self):
         lo, hi, printer = self._stats_params()
-        self._json(stats.compute_stats(load_history(), lo, hi, printer))
+        self._json(stats.compute_stats(self._visible_history(load_history()), lo, hi, printer))
 
     @requires_feature("statistics")
     def _handle_history_csv(self):
         lo, hi, printer = self._stats_params()
-        data = stats.history_csv(load_history(), lo, hi, printer)
+        data = stats.history_csv(self._visible_history(load_history()), lo, hi, printer)
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-history.csv"')
@@ -384,7 +387,8 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("print_snapshot")
     def _handle_snapshot(self):
         entry_id = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
-        path = snapshot_path(entry_id)
+        visible = {e.get("id") for e in self._visible_history(load_history())}
+        path = snapshot_path(entry_id) if entry_id in visible else None
         try:
             data = path.read_bytes() if path else None
         except OSError:
