@@ -57,29 +57,29 @@ def _iso(ts: float | None) -> str | None:
 
 
 def _running(printer) -> dict | None:
-    acct = getattr(printer, "_acct", None)
-    if acct is None:
+    ctx = printer.print_context()
+    if ctx["print_id"] is None:
         return None
     d = printer.to_dict()
-    if d.get("state") not in ACTIVE_STATES and getattr(printer, "_print_start_time", None) is None:
+    if d.get("state") not in ACTIVE_STATES and ctx["started_at"] is None:
         return None
     reason = d.get("state_reason")
     return {
-        "print_id": acct.print_id,
-        "job_id": acct.job_id,
+        "print_id": ctx["print_id"],
+        "job_id": ctx["job_id"],
         "printer_id": printer.id,
         "printer_name": printer.name,
-        "filename": d.get("filename") or acct.filename or "",
-        "owner": getattr(printer, "_current_print_owner", None),
+        "filename": d.get("filename") or "",
+        "owner": ctx["owner"],
         "state": d.get("state"),
         "end_state": None,
-        "started_at": _iso(acct.started_at or getattr(printer, "_print_start_time", None)),
+        "started_at": _iso(ctx["started_at"]),
         "ended_at": None,
-        "current_layer": d.get("layer") or 0,
-        "total_layers": d.get("total_layer") or 0,
+        "current_layer": ctx["current_layer"],
+        "total_layers": ctx["total_layers"],
         "filament_mm": d.get("filament_mm") or 0,
         "filament_g": d.get("filament_g") or 0,
-        "pauses": [dict(p) for p in (getattr(printer, "_current_print_pauses", None) or [])],
+        "pauses": ctx["pauses"],
         "reason": dict(reason) if reason else None,
         "spools": [],
     }
@@ -105,8 +105,8 @@ def _finished(entry: dict) -> dict:
         "end_state": entry.get("end_state"),
         "started_at": entry.get("started_at"),
         "ended_at": entry.get("timestamp"),
-        "current_layer": entry.get("current_layer") or 0,
-        "total_layers": entry.get("total_layers") or 0,
+        "current_layer": entry.get("current_layer"),
+        "total_layers": entry.get("total_layers"),
         "filament_mm": entry.get("filament_mm") or 0,
         "filament_g": entry.get("filament_g") or 0,
         "pauses": [dict(p) for p in (entry.get("pauses") or [])],

@@ -132,11 +132,11 @@ def _wire_prints() -> None:
             print_id = record["print_id"] if record else None
         prints.notify(payload["printer_id"], print_id)
 
-    # Not print_logging: it fires before the entry is appended, so a re-read
-    # there would find neither the running record nor the saved entry. The
-    # end notification is print_ended, while the record still exists.
+    # print_logging fires before the entry is appended, and print_ended while
+    # the record is still running. The finished record is announced by
+    # print_record_changed after the write (and again after the spools update).
     for event in ("print_started", "print_paused", "print_complete", "print_cancelled",
-                  "print_error", "print_ended"):
+                  "print_error", "filament_runout", "print_record_changed"):
         state.subscribe(event, changed)
 
 

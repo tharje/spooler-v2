@@ -172,6 +172,22 @@ def test_print_complete_carries_the_print_and_job_ids(printer, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_an_orphaned_print_ended_carries_the_saved_ids(printer, monkeypatch):
+    events = []
+
+    async def capture(event, **kw):
+        events.append((event, kw))
+
+    monkeypatch.setattr(base_mod.state, "publish_now", capture)
+    saved = PrintAccounting(job_id="job-1")
+    await printer._queue_print_ended(9, saved)
+
+    _, payload = next(e for e in events if e[0] == "print_ended")
+    assert payload["data"]["print_id"] == saved.print_id
+    assert payload["data"]["job_id"] == "job-1"
+
+
+@pytest.mark.asyncio
 async def test_history_entry_carries_the_queue_job_id(printer):
     printer._pending_job_id = "job-1"
     _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")

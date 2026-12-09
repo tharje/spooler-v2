@@ -74,6 +74,34 @@ def test_an_old_history_entry_without_a_job_id_is_still_readable():
     assert rec["job_id"] is None and rec["end_state"] is None
 
 
+def test_an_unreported_layer_is_null():
+    p = _running_printer()
+    p.status = {"PrintInfo": {"Status": 2, "Filename": "box.gcode"}}
+    rec = prints.current("p1")
+    assert rec["current_layer"] is None and rec["total_layers"] is None
+
+
+def test_a_reported_zero_layer_stays_zero():
+    p = _running_printer()
+    p.status = {"PrintInfo": {"Status": 2, "Filename": "box.gcode",
+                              "CurrentLayer": 0, "TotalLayer": 0}}
+    rec = prints.current("p1")
+    assert rec["current_layer"] == 0 and rec["total_layers"] == 0
+
+
+def test_history_layer_fields_are_null_when_absent():
+    persistence.append_history({"id": "h1", "filename": "a.gcode"})
+    rec = prints.get("h1")
+    assert rec["current_layer"] is None and rec["total_layers"] is None
+
+
+def test_history_layer_fields_keep_a_reported_zero():
+    persistence.append_history({"id": "h2", "filename": "a.gcode",
+                                "current_layer": 0, "total_layers": 0})
+    rec = prints.get("h2")
+    assert rec["current_layer"] == 0 and rec["total_layers"] == 0
+
+
 def test_a_subscriber_gets_the_ids_and_can_unsubscribe():
     seen = []
     unsubscribe = prints.subscribe(seen.append)

@@ -857,6 +857,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
     # print so the history entry can be joined without an in-memory handoff.
     printer._pending_owner = job.get("owner")
     printer._pending_job_id = job["id"]
+    ok = False
     try:
         if job.get("source") == "printer_file":
             # Already on this printer's own storage -- just start it, nothing to upload.
@@ -864,11 +865,9 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
             fail_msg = "Could not start the print."
         else:
             if not _model_matches(job["gcode_printer_model"], printer.printer_type):
-                printer._pending_job_id = None
                 raise QueueError("This file's printer model does not look compatible with this printer; refusing to send it.")
             path = QUEUE_DIR / f"{job['id']}.gcode"
             if not path.exists():
-                printer._pending_job_id = None
                 raise QueueError("The queued file is missing.")
             if print_opts is None:
                 ok = await printer.upload_file(path, job["filename"], start_after=True)
@@ -881,8 +880,13 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                 else:
                     fail_msg = "Could not upload the file to the printer."
     except UploadError as e:
-        printer._pending_job_id = None
         raise QueueError(str(e))
+    finally:
+        # One clearing point: every path that did not start a print must not
+        # leave its job id (or owner) on the printer for the next print to pick up.
+        if not ok:
+            printer._pending_owner = None
+            printer._pending_job_id = None
     with _lock:
         jobs = _load()
         for n, j in enumerate(jobs):
@@ -903,7 +907,6 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                 break
         _save(jobs)
     if not ok:
-        printer._pending_job_id = None
         raise QueueError(fail_msg)
     return job
 
@@ -972,6 +975,12 @@ def expire_unstarted(now: float | None = None) -> None:
                 j["status"] = "error"
                 j["error"] = "The printer never started this print."
                 j["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                # A start that returned ok but never became a print must not
+                # leave its ids for the next one either.
+                pr = state.printers.get(j.get("assigned_printer_id"))
+                if pr is not None and getattr(pr, "_pending_job_id", None) == j["id"]:
+                    pr._pending_owner = None
+                    pr._pending_job_id = None
                 changed = True
         if changed:
             _save(jobs)

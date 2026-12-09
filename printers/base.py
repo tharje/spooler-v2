@@ -549,6 +549,29 @@ class PrinterConnection:
             "tray_spools":     list(state.tray_spools.get(self.id) or []),
         }
 
+    def print_context(self) -> dict:
+        """The running print's session facts, for the print registry.
+
+        Public on purpose: the registry reads this instead of the printer's
+        private fields. The layer counts are None when the printer has not
+        reported them and 0 when it reported 0 (#190)."""
+        acct = self._acct
+        pi = self._decoded_printinfo()
+        current = pi.get("CurrentLayer")
+        total = pi.get("TotalLayer")
+        started = acct.started_at if acct is not None else None
+        if started is None:
+            started = self._print_start_time
+        return {
+            "print_id": acct.print_id if acct is not None else None,
+            "job_id": acct.job_id if acct is not None else None,
+            "owner": self._current_print_owner,
+            "started_at": started,
+            "current_layer": current if isinstance(current, (int, float)) and not isinstance(current, bool) else None,
+            "total_layers": total if isinstance(total, (int, float)) and not isinstance(total, bool) else None,
+            "pauses": [dict(p) for p in self._current_print_pauses],
+        }
+
     def save_accounting_now(self) -> None:
         """Called when Spooler shuts down: write the running print's filament
         figures to disk now, so a restart carries on from here."""
@@ -790,19 +813,21 @@ class PrinterConnection:
             acct.start_spool = info.get("spool_id")
             self._save_accounting(force=True)
 
-    async def _queue_print_ended(self, cur_status: int | None) -> None:
+    async def _queue_print_ended(self, cur_status: int | None,
+                                 acct: PrintAccounting | None = None) -> None:
         """Tell the print queue the print here is over, via the bus. Awaited
         (publish_now): the queue must be updated before the history entry
         goes out — the browsers reload the queue when it arrives, and must
-        see the already-closed job (the awaited dispatch mode)."""
+        see the already-closed job (the awaited dispatch mode).
+
+        `acct` lets the orphan path (the print ended while Spooler was down)
+        carry the saved accounting's ids; it has no live one."""
         end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
         reason = self.state_reason
         message = reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None
-        acct = self._acct
         await state.publish_now("print_ended", printer_id=self.id,
                                 data={"end_state": end_state, "error": message,
-                                      "print_id": acct.print_id if acct is not None else None,
-                                      "job_id": acct.job_id if acct is not None else None})
+                                      **self._print_ids(acct)})
 
     async def _flush_orphaned_accounting(self, saved: PrintAccounting) -> None:
         """Spooler was down when a print ended. Deduct what it had seen so far,
@@ -1004,9 +1029,10 @@ class PrinterConnection:
         except Exception as e:
             log.warning(f"[Printer {self.name}] Service reminder skipped: {type(e).__name__}")
 
-    def _print_ids(self) -> dict:
+    def _print_ids(self, acct: PrintAccounting | None = None) -> dict:
         """The running print's identity, for the lifecycle payloads."""
-        acct = self._acct
+        if acct is None:
+            acct = self._acct
         return {"print_id": acct.print_id if acct is not None else None,
                 "job_id": acct.job_id if acct is not None else None}
 
@@ -1387,11 +1413,13 @@ class PrinterConnection:
             if cur_status == 9 and pi.get("Filename") == saved.filename:
                 saved.observe(pi.get("TotalExtrusion", 0) or 0)
             await self._flush_orphaned_accounting(saved)
-            await self._queue_print_ended(cur_status)
+            await self._queue_print_ended(cur_status, saved)
             asyncio.create_task(self._auto_light(False))      # light-off is machine sequencing (end choreography), not a channel call
-        elif first_status and now_active:
+        elif first_status and now_active and self._pending_job_id is None and self._pending_owner is None:
             # First thing seen after (re)start is a print in progress: carry on
-            # where we left off instead of treating it as a new print.
+            # where we left off instead of treating it as a new print. A pending
+            # job/owner cannot come from before a restart (it is in memory only),
+            # so it is a print the queue just started and that poll saw first.
             if saved is not None and (not saved.filename or not pi.get("Filename")
                                       or saved.filename == pi.get("Filename")):
                 self._acct = saved
@@ -1521,6 +1549,10 @@ class PrinterConnection:
                 # Last word before it's saved: a queue job adds its reference, project and note.
                 await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
                 await loop.run_in_executor(None, append_history, entry)
+                # The record is readable now; announce it after the write, not
+                # at print_ended (where it is still the running one).
+                state.publish("print_record_changed", printer_id=self.id,
+                              data={"print_id": entry["id"]})
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()
                 label = {"complete": "Completed", "error": "Error"}.get(end_state, "Cancelled")
@@ -1533,7 +1565,9 @@ class PrinterConnection:
                     per = acct.finish()
                     used = await self._record_deductions(acct, per, density)
                     if used:
-                        loop.run_in_executor(None, update_history_entry, entry["id"], {"spools": used})
+                        await loop.run_in_executor(None, update_history_entry, entry["id"], {"spools": used})
+                        state.publish("print_record_changed", printer_id=self.id,
+                                      data={"print_id": entry["id"]})
                     clear_active(self.id)
             self._acct = None
             self._current_print_owner = None
