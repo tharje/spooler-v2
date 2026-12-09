@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PROTOTYPE – Spooler Service page (#143)</title>
+<!--
+  PROTOTYPE, throwaway. Answers: what should the Service page in web/ look like?
+  Made-up, hard-coded data only.
+  Switch with the bar at the bottom, or the URL:
+    ?view=overview|parts|logbook|errors|addpart|logservice|empty   &theme=light|dark
+  Colours are the tokens from web/src/routes/layout.css; components imitate
+  shadcn-svelte (Card, Tabs, Progress, Collapsible, Dialog, Select, Input, Badge, Button).
+  New Spooler components shown here: ServicePart (full and compact) and ErrorCodes.
+-->
+<style>
+:root{--radius:.75rem;--background:oklch(.985 0 0);--foreground:oklch(.21 .006 286);--card:oklch(1 0 0);--primary:oklch(.64 .2 41);--primary-foreground:oklch(.99 0 0);--secondary:oklch(.955 .002 286);--muted:oklch(.955 .002 286);--muted-foreground:oklch(.5 .015 286);--accent:oklch(.94 .004 286);--border:oklch(.21 .006 286/12%);--input:oklch(.21 .006 286/16%);--ring:oklch(.64 .2 41);--sidebar:oklch(.97 .002 286);--warning:oklch(.56 .14 65);--danger:oklch(.55 .2 27);--success:oklch(.52 .12 160);--info:oklch(.52 .13 240);--chart-1:oklch(.6 .15 250);--chart-2:oklch(.58 .13 160);--chart-3:oklch(.6 .16 320)}
+.dark{--background:oklch(.145 0 0);--foreground:oklch(.97 0 0);--card:oklch(.19 .004 286);--primary:oklch(.68 .2 41);--secondary:oklch(.26 .006 286);--muted:oklch(.26 .006 286);--muted-foreground:oklch(.68 .012 286);--accent:oklch(.26 .006 286);--border:oklch(1 0 0/10%);--input:oklch(1 0 0/14%);--sidebar:oklch(.17 .004 286);--warning:oklch(.86 .15 85);--danger:oklch(.8 .11 22);--success:oklch(.84 .13 165);--info:oklch(.82 .1 230);--chart-1:oklch(.75 .12 250);--chart-2:oklch(.78 .12 160);--chart-3:oklch(.76 .13 320)}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px;line-height:1.45;background:var(--background);color:var(--foreground)}
+svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.shell{display:flex;min-height:100vh}
+nav.side{width:208px;background:var(--sidebar);border-right:1px solid var(--border);padding:14px 10px;flex:none}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;padding:4px 8px 14px}
+.brand .logo{width:24px;height:24px;border-radius:6px;background:#18181b;color:var(--primary);display:grid;place-items:center}
+.nav-i{display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;color:var(--muted-foreground);font-weight:500}
+.nav-i.on{background:var(--accent);color:var(--foreground)}
+main{flex:1;min-width:0;padding:20px 24px 90px;max-width:1100px}
+.head{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.head .sp{flex:1}
+h1{font-size:20px;font-weight:600;margin:0}
+.sub{color:var(--muted-foreground);margin:2px 0 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+.card h4{margin:0 0 12px;font-size:14px;font-weight:600}
+.meta{color:var(--muted-foreground);font-size:12px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:calc(var(--radius) - 2px);border:1px solid var(--border);background:transparent;color:var(--foreground);font:inherit;font-weight:500;font-size:13px;cursor:pointer;white-space:nowrap}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:transparent}
+.btn.ghost{border-color:transparent;padding:0 8px}
+.btn:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+.tabs{display:inline-flex;background:var(--muted);border-radius:calc(var(--radius) - 2px);padding:3px;gap:2px;margin:16px 0 12px}
+.tabs button{border:0;background:transparent;color:var(--muted-foreground);font:inherit;font-weight:500;font-size:13px;padding:5px 14px;border-radius:calc(var(--radius) - 4px);cursor:pointer}
+.tabs button.on{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgb(0 0 0/.08)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.tg{display:inline-flex;border:1px solid var(--border);border-radius:calc(var(--radius) - 2px);overflow:hidden}
+.tg button{border:0;border-right:1px solid var(--border);background:transparent;color:var(--foreground);font:inherit;font-size:13px;padding:0 10px;height:32px;cursor:pointer;white-space:nowrap}
+.tg button:last-child{border-right:0}
+.tg button.on{background:var(--accent);font-weight:600}
+.tg.sm button{height:28px;font-size:12px;padding:0 8px}
+.select{display:inline-flex;align-items:center;gap:8px;height:32px;border:1px solid var(--input);border-radius:calc(var(--radius) - 2px);padding:0 10px;font-size:13px;min-width:150px;justify-content:space-between}
+.input{height:32px;border:1px solid var(--input);border-radius:calc(var(--radius) - 2px);background:transparent;color:var(--foreground);padding:0 10px;font:inherit;font-size:13px}
+.search{display:inline-flex;align-items:center;gap:6px;flex:1;min-width:200px;max-width:340px;color:var(--muted-foreground)}
+.search .input{flex:1}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.tile .lab{color:var(--muted-foreground);font-size:12px;font-weight:500}
+.tile .val{font-size:24px;font-weight:600;margin:2px 0;font-variant-numeric:tabular-nums}
+.tile .s{color:var(--muted-foreground);font-size:12px}
+.chartcard{margin-top:12px}
+.chartbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.chartbar h4{margin:0;flex:1}
+.chartwrap{position:relative}
+svg.chart{width:100%;height:auto;display:block}
+svg.chart .grid{stroke:var(--border)}
+svg.chart .axis{fill:var(--muted-foreground);font-size:11px}
+svg.chart .bar{fill:var(--primary)}
+svg.chart .bar.dim{opacity:.45}
+svg.chart .focus{fill:none;stroke:var(--ring);stroke-width:2}
+.tip{position:absolute;top:0;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;box-shadow:0 6px 20px rgb(0 0 0/.18);font-size:12px;min-width:150px}
+.tip .t{font-weight:600;margin-bottom:4px}
+.tip div+div{display:flex;justify-content:space-between;gap:12px}
+.tip strong{font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:right;padding:7px 10px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted-foreground);font-weight:500}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+.bl+.bl{margin-top:12px}
+.bl .top{display:flex;justify-content:space-between;gap:8px;font-size:13px}
+.bl .top strong{font-variant-numeric:tabular-nums}
+.track{height:8px;border-radius:999px;background:var(--muted);margin-top:4px;overflow:hidden}
+.track b{display:block;height:100%;border-radius:999px;background:var(--primary);width:var(--w)}
+.bl .s{color:var(--muted-foreground);font-size:12px;margin-top:3px}
+.res{display:flex;align-items:center;gap:10px;font-size:13px;padding:5px 0}
+.res .l{flex:1}
+.res strong{font-variant-numeric:tabular-nums}
+.rb{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:500;padding:1px 8px;border-radius:999px;white-space:nowrap}
+.rb svg.i{width:12px;height:12px}
+.rb.complete{background:color-mix(in oklch,var(--success) 15%,transparent);color:var(--success)}
+.rb.cancelled{background:var(--secondary);color:var(--muted-foreground)}
+.rb.error{background:color-mix(in oklch,var(--danger) 15%,transparent);color:var(--danger)}
+.count{color:var(--muted-foreground);font-size:13px;margin-bottom:8px}
+.list{display:grid;gap:8px}
+.prow{display:flex;align-items:center;gap:12px;padding:10px 12px;cursor:pointer;width:100%;text-align:left;font:inherit;color:inherit}
+.prow:hover{background:var(--accent)}
+.thumb{width:52px;height:52px;border-radius:8px;flex:none;border:1px solid var(--border);display:grid;place-items:center;color:var(--muted-foreground)}
+.g1{background:linear-gradient(135deg,var(--chart-1),var(--chart-3))}
+.g2{background:linear-gradient(135deg,var(--chart-2),var(--chart-1))}
+.g3{background:linear-gradient(135deg,var(--chart-3),var(--chart-2))}
+.pm{flex:1;min-width:0}
+.pt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
+.pt .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.ref{font-size:12px;font-weight:500;padding:0 7px;border-radius:999px;border:1px solid var(--border);color:var(--muted-foreground)}
+.proj{font-size:12px;font-weight:500;padding:0 7px;border-radius:999px;background:color-mix(in oklch,var(--chart-1) 18%,transparent);color:var(--chart-1)}
+.back{margin-bottom:12px}
+.dhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.dhead h2{margin:0;font-size:18px;font-weight:600;word-break:break-all}
+.photo{width:100%;max-width:520px;aspect-ratio:4/3;border-radius:var(--radius);border:1px solid var(--border);cursor:zoom-in}
+.nophoto{display:grid;place-items:center;color:var(--muted-foreground);font-size:13px;background:var(--muted);cursor:default}
+.dgrid{display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr);gap:16px;align-items:start}
+.refedit{display:flex;gap:8px;align-items:flex-end;margin-bottom:16px}
+.refedit label{display:grid;gap:6px;font-size:13px;font-weight:500}
+.refedit .input{width:160px;height:36px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:0;font-size:13px}
+dt{color:var(--muted-foreground)}
+dd{margin:0;white-space:pre-line}
+dd.bad{color:var(--danger);display:flex;gap:6px;align-items:flex-start}
+.pause{display:flex;gap:10px;font-size:13px;padding:6px 0;border-top:1px solid var(--border)}
+.pause:first-of-type{border-top:0}
+.pause .w{color:var(--muted-foreground);font-variant-numeric:tabular-nums;width:44px;flex:none}
+.empty{text-align:center;padding:36px 16px;color:var(--muted-foreground)}
+.empty svg.i{width:28px;height:28px;margin-bottom:6px}
+.bar2{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:4px;background:var(--card);border:1px solid var(--border);border-radius:999px;padding:4px;box-shadow:0 6px 24px rgb(0 0 0/.25);z-index:9}
+.bar2 button{border:0;background:transparent;color:var(--muted-foreground);font:inherit;font-size:12px;font-weight:500;padding:6px 10px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.bar2 button.on{background:var(--primary);color:var(--primary-foreground)}
+.proto{position:fixed;top:8px;right:10px;font-size:11px;color:var(--warning);font-weight:600;letter-spacing:.05em}
+body.shot .bar2{display:none}
+.alert{display:flex;align-items:center;gap:8px;border:1px solid color-mix(in oklch,var(--warning) 40%,transparent);background:color-mix(in oklch,var(--warning) 10%,transparent);color:var(--warning);border-radius:var(--radius);padding:10px 14px;font-weight:500;margin:16px 0 12px}
+.grid2{display:grid;align-items:start;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
+.mcard{display:block;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
+.mcard:hover{background:var(--accent)}
+.mhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.mhead .nm{font-weight:600;font-size:15px;flex:1}
+.pill{font-size:12px;font-weight:500;padding:1px 8px;border-radius:999px;border:1px solid var(--border);color:var(--muted-foreground);white-space:nowrap}
+.pill.due{border-color:transparent;background:color-mix(in oklch,var(--danger) 15%,transparent);color:var(--danger);display:inline-flex;gap:4px;align-items:center}
+.pill.due svg.i{width:12px;height:12px}
+.mini{display:grid;grid-template-columns:minmax(0,1fr) 90px 44px;align-items:center;gap:10px;font-size:13px;padding:3px 0}
+.mini .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mini .pc{text-align:right;font-variant-numeric:tabular-nums;font-size:12px;font-weight:600}
+.track.sm{margin:0;height:6px}
+.green{--tone:var(--success)}.yellow{--tone:var(--warning)}.red{--tone:var(--danger)}
+.track b{background:var(--tone,var(--primary))}
+.pc,.left{color:var(--tone)}
+.part{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--border)}
+.part:first-child{border-top:0;padding-top:0}
+.kicon{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;background:var(--muted);color:var(--muted-foreground);flex:none}
+.part .main{flex:1;min-width:0}
+.part .tr{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.part .tr .n{font-weight:600}
+.left{font-size:12px;font-weight:600;white-space:nowrap;display:inline-flex;gap:4px;align-items:center}
+.left svg.i{width:12px;height:12px}
+.part .acts{display:flex;gap:4px;align-items:center}
+.iconbtn{width:32px;height:32px;display:grid;place-items:center;border:0;background:transparent;color:var(--muted-foreground);border-radius:8px;cursor:pointer}
+.iconbtn:hover{background:var(--accent);color:var(--foreground)}
+.phead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:4px}
+.phead h1{flex:1}
+.hours{display:flex;align-items:center;gap:6px;color:var(--muted-foreground)}
+.hours strong{color:var(--foreground)}
+.link{background:none;border:0;padding:0;color:var(--primary);font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+.entry{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--border)}
+.entry:first-child{border-top:0;padding-top:0}
+.entry .main{flex:1;min-width:0}
+.entry .note{color:var(--muted-foreground)}
+.sec{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);margin:18px 0 8px}
+.err{color:var(--danger)}
+.code{border-top:1px solid var(--border)}
+.code:first-child{border-top:0}
+.code summary{display:flex;align-items:center;gap:12px;padding:10px 4px;cursor:pointer;list-style:none}
+.code summary::-webkit-details-marker{display:none}
+.code .num{font-family:ui-monospace,monospace;font-weight:600;min-width:52px;font-variant-numeric:tabular-nums}
+.code .msg{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+.code .chev{transition:transform .15s;color:var(--muted-foreground)}
+.code[open] .chev{transform:rotate(90deg)}
+.code.hit{background:color-mix(in oklch,var(--primary) 8%,transparent);border-radius:8px}
+.codebody{padding:0 4px 12px 68px;display:grid;gap:6px;font-size:13px}
+.codebody .k{color:var(--muted-foreground);display:inline-block;min-width:100px}
+.ask{color:var(--muted-foreground);font-size:12px;margin-top:4px}
+.ask a{color:var(--primary)}
+.cat{font-size:11px;font-weight:500;padding:0 7px;border-radius:999px;background:var(--secondary);color:var(--muted-foreground)}
+.overlay{position:fixed;inset:0;background:rgb(0 0 0/.5);display:grid;place-items:center;z-index:5;padding:16px}
+.dialog{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:20px;width:100%;max-width:460px;box-shadow:0 20px 50px rgb(0 0 0/.35)}
+.dialog h3{margin:0;font-size:16px;font-weight:600}
+.dialog .d{color:var(--muted-foreground);font-size:13px;margin:4px 0 14px}
+.field{display:grid;gap:6px;font-size:13px;font-weight:500;margin-bottom:12px}
+.field .input,.field .select{width:100%;height:36px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.chip{border:1px solid var(--border);background:transparent;color:var(--foreground);border-radius:999px;font:inherit;font-size:12px;padding:3px 10px;cursor:pointer}
+.chip.on{background:var(--accent);font-weight:600}
+.every{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+@media (max-width:640px){nav.side{display:none}main{padding:14px 12px 90px}.grid2{grid-template-columns:1fr}.bar2{bottom:8px}.bar2 button{padding:6px 6px}
+  .part{flex-wrap:wrap}.part .main{flex-basis:calc(100% - 44px)}.part .acts{margin-left:44px}
+  .codebody{padding-left:4px}.mini{grid-template-columns:minmax(0,1fr) 70px 40px}}
+</style>
+</head>
+<body>
+<div class="proto">PROTOTYPE</div>
+<div class="shell"><nav class="side" id="side"></nav><main id="main"></main></div>
+<div id="dlg"></div>
+<div class="bar2" id="bar"></div>
+<script>
+"use strict";
+const P = new URLSearchParams(location.search);
+const view = P.get("view") || "overview";
+const theme = P.get("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+document.documentElement.classList.toggle("dark", theme === "dark");
+if (P.get("shot")) document.body.classList.add("shot");
+// The prototype's markup is built from the hard-coded data below only.
+const put = (el, html) => el.replaceChildren(document.createRange().createContextualFragment(html));
+
+// lucide paths
+const I = {
+  left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  rotate: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>', book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  circle: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>', search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  droplet: '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
+  nozzle: '<path d="M8 3h8v5l-2 3v3l-2 3-2-3v-3L8 8z"/>', belt: '<rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="8" cy="12" r="1.5"/><circle cx="16" cy="12" r="1.5"/>',
+  sparkles: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>', ruler: '<path d="M4 20 20 4M7 17l-2-2M10 14l-2-2M13 11l-2-2M16 8l-2-2"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>',
+  dots: '<circle cx="12" cy="12" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>', chev: '<path d="m6 9 6 6 6-6"/>',
+  printer: '<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="8" rx="1"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+};
+const ic = (n, c = "i") => `<svg class="${c}" viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const KIND = { lubrication: ["Lubrication", "droplet"], nozzle: ["Nozzle", "nozzle"], belt: ["Belt", "belt"], cleaning: ["Cleaning", "sparkles"], calibration: ["Calibration", "ruler"], part_replaced: ["Part replaced", "wrench"], other: ["Other", "dots"] };
+
+// Made-up service book.
+const PRINTERS = [{ id: "cc2", name: "CC2", hours: 412.6, type: "cc2" }, { id: "cc1", name: "CC1", hours: 1288.3, type: "cc1" }];
+const TASKS = [
+  { p: "cc2", n: "Clean the nozzle", k: "nozzle", every: 100, unit: "h", since: 104.2, last: "2026-11-02" },
+  { p: "cc2", n: "Lubricate Z rods", k: "lubrication", every: 200, unit: "h", since: 171.0, last: "2026-10-01" },
+  { p: "cc2", n: "Clean the plate", k: "cleaning", every: 50, unit: "h", since: 18.5, last: "2026-12-05" },
+  { p: "cc2", n: "Check the belts", k: "belt", every: 300, unit: "h", since: 120.4, last: "2026-09-12" },
+  { p: "cc2", n: "Replace the PTFE tube", k: "part_replaced", every: 180, unit: "days", since: 47, last: "2026-10-23" },
+  { p: "cc1", n: "Clean the plate", k: "cleaning", every: 50, unit: "h", since: 41.0, last: "2026-11-20" },
+  { p: "cc1", n: "Lubricate Z rods", k: "lubrication", every: 200, unit: "h", since: 60.2, last: "2026-11-01" },
+];
+const LOG = [
+  { p: "cc2", k: "cleaning", note: "Clean the plate", date: "2026-12-05", h: 394.1 },
+  { p: "cc2", k: "part_replaced", note: "New PTFE tube, the old one was brown at the top", date: "2026-10-23", h: 301.8 },
+  { p: "cc2", k: "nozzle", note: "Clean the nozzle", date: "2026-11-02", h: 308.4 },
+  { p: "cc2", k: "calibration", note: "", date: "2026-09-30", h: 240.0 },
+];
+const ERRORS = [
+  { msg: "Nozzle temperature error", code: "E0105", when: "2026-12-08 17:02", file: "oven-knob_v3.gcode" },
+  { msg: "Filament runout", code: "E0301", when: "2026-11-21 09:44", file: "vase_spiral.gcode" },
+];
+const CODES = [
+  { c: "E0101", cat: "Thermal", m: "Bed temperature sensor reads out of range.", a: "Check the bed thermistor plug under the bed. If it is seated, the thermistor may be broken." },
+  { c: "E0105", cat: "Thermal", m: "Nozzle temperature did not reach its target in time.", a: "Check that the heater cartridge and thermistor wires are not loose at the toolhead board, and that the silicone sock is on." },
+  { c: "E0201", cat: "Motion", m: "X axis homing failed.", a: "" },
+  { c: "E0301", cat: "Filament runout", m: "The runout sensor saw no filament.", a: "Load filament and resume. If filament is loaded, clean the sensor." },
+  { c: "E0402", cat: "Leveling", m: "Probe readings are too far apart.", a: "" },
+];
+
+const left = t => Math.max(0, Math.min(100, Math.round(100 * (1 - t.since / t.every))));
+const due = t => t.since >= t.every;
+const tone = t => due(t) || left(t) <= 10 ? "red" : left(t) <= 30 ? "yellow" : "green";
+const status = t => due(t) ? `${ic("alert")}Due` : `${Math.round((t.every - t.since) * 10) / 10} ${t.unit} left`;
+const byLeft = (a, b) => left(a) - left(b);
+
+const side = () => `<div class="brand"><span class="logo">◎</span>Spooler</div>` +
+  [["printer", "Printers"], ["book", "Queue"], ["wrench", "Service", 1]].map(([i, l, on]) => `<div class="nav-i ${on ? "on" : ""}">${ic(i)}${l}${on ? ' <span class="pill due" style="margin-left:auto">1</span>' : ""}</div>`).join("");
+
+// New component: ServicePart, compact (overview) and full (printer page).
+const partMini = t => `<div class="mini ${tone(t)}"><span class="n">${t.n}</span><span class="track sm"><b style="--w:${left(t)}%"></b></span><span class="pc">${due(t) ? "Due" : left(t) + "%"}</span></div>`;
+const partFull = t => `<div class="part ${tone(t)}">
+  <span class="kicon" title="${KIND[t.k][0]}">${ic(KIND[t.k][1])}</span>
+  <div class="main">
+    <div class="tr"><span class="n">${t.n}</span><span class="left">${status(t)}</span></div>
+    <div class="track" role="progressbar" aria-label="${t.n}: ${left(t)}% left"><b style="--w:${left(t)}%"></b></div>
+    <div class="meta" style="margin-top:4px">${left(t)}% left · every ${t.every} ${t.unit === "h" ? "print hours" : "days"} · last ${t.last}</div>
+  </div>
+  <div class="acts"><button class="btn ${due(t) || left(t) <= 30 ? "primary" : ""}" title="Serviced: start the countdown again">${ic("rotate")}Reset</button>
+  <button class="iconbtn" aria-label="Remove ${t.n}">${ic("trash")}</button></div></div>`;
+
+function overview(empty) {
+  if (empty) return `<h1>Service</h1><p class="sub">Parts to look after, by print hours or days, and what was done.</p>
+    <div class="card empty" style="margin-top:16px">${ic("printer")}<div>Add a printer first.</div></div>`;
+  const dueN = TASKS.filter(due).length;
+  return `<h1>Service</h1><p class="sub">Parts to look after, by print hours or days, and what was done.</p>
+    ${dueN ? `<div class="alert" role="status">${ic("alert")}${dueN} service reminder is due</div>` : ""}
+    <div class="grid2">${PRINTERS.map(p => {
+      const ts = TASKS.filter(t => t.p === p.id).sort(byLeft), d = ts.filter(due).length;
+      return `<button class="card mcard"><div class="mhead"><span class="nm">${p.name}</span>${d ? `<span class="pill due">${ic("alert")}${d} due</span>` : ""}<span class="pill">${p.hours} print hours</span>${ic("right")}</div>
+        ${ts.slice(0, 4).map(partMini).join("")}${ts.length > 4 ? `<div class="meta" style="margin-top:4px">+ ${ts.length - 4} more</div>` : ""}</button>`;
+    }).join("")}</div>`;
+}
+
+function printer(tab) {
+  const p = PRINTERS[0];
+  const tabs = `<div class="tabs" role="tablist">${[["parts", "Parts"], ["logbook", "Logbook"], ["errors", "Error codes"]].map(([k, l]) => `<button class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  const head = `<a class="btn ghost back" href="#">${ic("left")}Service</a>
+    <div class="phead"><h1>${p.name}</h1></div>
+    <div class="hours">Total: <strong>${p.hours} print hours</strong><button class="link">Change</button></div>${tabs}`;
+  if (tab === "parts") return head + `<div class="toolbar"><button class="btn primary">${ic("plus")}Add part</button></div>
+    <div class="card">${TASKS.filter(t => t.p === p.id).sort(byLeft).map(partFull).join("")}</div>`;
+  if (tab === "logbook") return head + `<div class="toolbar"><button class="btn primary">${ic("plus")}Log service</button></div>
+    <div class="card">${LOG.sort((a, b) => b.date.localeCompare(a.date)).map(e => `<div class="entry"><span class="kicon">${ic(KIND[e.k][1])}</span>
+      <div class="main"><div><strong>${KIND[e.k][0]}</strong>${e.note ? ` <span class="note">— ${e.note}</span>` : ""}</div><div class="meta">${e.date} · at ${e.h} print hours</div></div>
+      <button class="iconbtn" aria-label="Delete this entry">${ic("trash")}</button></div>`).join("")}</div>`;
+  // New component: ErrorCodes. Opened from the card's "Code: E0105" button.
+  return head + `<div class="sec">Error history</div><div class="card">${ERRORS.map(e => `<div class="entry"><span class="kicon err">${ic("circle")}</span>
+      <div class="main"><div>${e.msg} <span class="meta">(code ${e.code})</span></div><div class="meta">${e.when} · ${e.file}</div></div></div>`).join("")}</div>
+    <div class="sec">Error code reference · CC2</div>
+    <div class="search" style="max-width:280px;margin-bottom:8px">${ic("search")}<input class="input" placeholder="Search by code number…" inputmode="numeric" /></div>
+    <div class="card">${CODES.map(c => `<details class="code ${c.c === "E0105" ? "hit" : ""}" ${c.c === "E0105" ? "open" : ""}><summary><span class="num">${c.c}</span><span class="msg"><span>${c.m}</span><span class="cat">${c.cat}</span></span>${ic("right", "i chev")}</summary>
+      <div class="codebody"><div><span class="k">What it means</span>${c.m}</div>${c.a ? `<div><span class="k">Fix tip</span>${c.a}</div>` : ""}
+      <div class="ask">${c.a ? "Know more about this one, or found a different fix?" : "No fix tip for this one yet. Know what causes or fixes it?"} <a href="#">Tell us on GitHub</a></div></div></details>`).join("")}</div>`;
+}
+
+const dialogs = {
+  addpart: `<div class="dialog" role="dialog" aria-labelledby="dt"><h3 id="dt">Add part</h3><p class="d">Something to look after on CC2, every so many print hours or days.</p>
+    <div class="chips">${[["Lubricate Z rods", 200], ["Clean the nozzle", 100, 1], ["Check the belts", 300], ["Clean the plate", 50], ["Clean or replace the filter", 300]].map(([n, h, on]) => `<button class="chip ${on ? "on" : ""}">${n} · ${h} h</button>`).join("")}</div>
+    <label class="field">What<input class="input" value="Clean the nozzle" /></label>
+    <label class="field">Kind<span class="select">Nozzle ${ic("chev")}</span></label>
+    <div class="field">Every<div class="every"><input class="input" value="100" /><span class="select">print hours ${ic("chev")}</span></div></div>
+    <div class="foot"><button class="btn">Cancel</button><button class="btn primary">Add part</button></div></div>`,
+  logservice: `<div class="dialog" role="dialog" aria-labelledby="dt"><h3 id="dt">Log service</h3><p class="d">Something done to CC2, for the logbook.</p>
+    <label class="field">Kind<span class="select">Part replaced ${ic("chev")}</span></label>
+    <label class="field">Date<input class="input" type="date" value="2026-12-09" /></label>
+    <label class="field">Note (optional)<input class="input" placeholder="e.g. New PTFE tube" /></label>
+    <div class="foot"><button class="btn">Cancel</button><button class="btn primary">Save entry</button></div></div>`,
+};
+
+put(document.getElementById("side"), side());
+put(document.getElementById("main"),
+  view === "overview" || view === "empty" ? overview(view === "empty") :
+  view === "addpart" ? printer("parts") : view === "logservice" ? printer("logbook") : printer(view));
+if (dialogs[view]) put(document.getElementById("dlg"), `<div class="overlay">${dialogs[view]}</div>`);
+const go = (k, v) => { P.set(k, v); location.search = P.toString(); };
+put(document.getElementById("bar"),
+  [["overview", "Overview"], ["parts", "Parts"], ["logbook", "Logbook"], ["errors", "Error codes"], ["addpart", "Add part"], ["logservice", "Log"], ["empty", "Empty"]].map(([v, l]) =>
+    `<button data-v="${v}" class="${v === view ? "on" : ""}">${l}</button>`).join("") + `<button data-t="1">${theme === "dark" ? "Light" : "Dark"}</button>`);
+document.getElementById("bar").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.v) go("view", b.dataset.v); else go("theme", theme === "dark" ? "light" : "dark");
+});
+</script>
+</body>
+</html>
