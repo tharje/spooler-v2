@@ -1,5 +1,5 @@
 <script lang="ts">
-	// A queue project as a small button that filters by it, in one of the
+	// A queue project as a small button that filters by it (a plain label without onclick), in one of the
 	// theme's chart colours. The projects in use each get their own colour
 	// (projectColours in queue.ts), so two projects never look the same.
 	import { live } from './live.svelte';
@@ -22,4 +22,9 @@
 	const tone = $derived(TONE[colours[name] ?? 1]);
 </script>
 
-<button type="button" class="rounded-full border px-2 py-px text-xs font-medium {on ? tone[1] : tone[0]}" title="Show only {name}" aria-pressed={on} {onclick}>{name}</button>
+{#if onclick}
+	<button type="button" class="rounded-full border px-2 py-px text-xs font-medium {on ? tone[1] : tone[0]}" title="Show only {name}" aria-pressed={on} {onclick}>{name}</button>
+{:else}
+	<!-- Just a label where it filters nothing (a print in Stats, inside a link). -->
+	<span class="rounded-full border px-2 py-px text-xs font-medium {tone[0]}">{name}</span>
+{/if}

@@ -4,6 +4,8 @@
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
 import { controlAvailable as controlPanelAvailable } from './control';
+import { history } from './history.svelte';
+import type { HistoryMessage } from './stats';
 import type { LedgerItem } from './spools';
 import type { PowerMessage, Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
 
@@ -125,6 +127,7 @@ class Live {
 		this.loadSpools();
 		this.loadQueue();
 		this.loadLedger();
+		if (history.loaded) history.load();
 	}
 
 	handle(msg: { type: string; [k: string]: unknown }) {
@@ -222,6 +225,12 @@ class Live {
 			// A print was logged: a queued job may have finished, as app-core.js reloads it.
 			case 'history_entry':
 				if (this.enabled('job_queue')) this.loadQueue();
+				history.apply(msg as unknown as HistoryMessage);
+				break;
+			// A reference was edited, or the end-of-print picture arrived.
+			case 'history_update':
+			case 'history_snapshot':
+				history.apply(msg as unknown as HistoryMessage);
 				break;
 		}
 	}

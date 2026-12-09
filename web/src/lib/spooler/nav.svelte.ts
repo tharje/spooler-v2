@@ -38,7 +38,7 @@ export function navItems(): NavItem[] {
 			? on('print_requests', item(Heart, 'Requests', resolve('/requests'), { tab: true, count: requestsBadge(requests.list, requests.manage) || undefined }))
 			: []),
 		...on('spoolman', item(Disc3, 'Spools', resolve('/spools'), { tab: true, count: live.ledgerAttention || undefined })),
-		...on('statistics', oldPage(ChartColumn, 'Stats', 'stats')),
+		...on('statistics', item(ChartColumn, 'Stats', resolve('/stats'))),
 		...on('service_log', oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined })),
 		item(Settings, 'Settings', resolve('/settings'))
 	];

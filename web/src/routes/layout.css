@@ -160,6 +160,14 @@
 	.is-drop {
 		@apply outline-primary outline-2 -outline-offset-2;
 	}
+	/* A BarList row's fill: its share of the largest value (the element sets --fill). */
+	.bar-fill {
+		width: var(--fill, 0%);
+	}
+	/* A BarChart tooltip, placed over its bar (the chart sets --x). */
+	.chart-tip {
+		left: var(--x, 0px);
+	}
 	/* A reel's filled arc: the spool colour, or the muted colour when it has none. */
 	.reel {
 		stroke: var(--swatch, var(--color-muted-foreground));
