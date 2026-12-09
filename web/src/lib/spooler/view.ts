@@ -186,6 +186,10 @@ export type SlotView = {
 	color: string | null;
 	name: string;
 	active: boolean;
+	/** Canvas auto-link asks which spool is in the slot: the ones to pick from. */
+	ask?: number[];
+	/** Filament is loaded but no spool is linked, so a print isn't booked anywhere. */
+	unlinked?: boolean;
 	empty: boolean;
 	total?: number;
 	low?: boolean;
@@ -204,6 +208,10 @@ export function slots(p: Printer): SlotView[] {
 	return Array.from({ length: p.tray_slots }, (_, id) => {
 		const spool = p.tray_spools?.find((t) => t.tray_id === id);
 		const tray = p.canvas?.trays.find((t) => t.id === id);
+		// Canvas auto-link asks which spool is in the slot.
+		const ask = p.tray_choices?.[String(id)];
+		const asking = ask?.length ? { name: 'Which spool?', empty: false, ask } : {};
+		const loaded = tray?.status === 1 || tray?.status === 2;
 		if (spool) {
 			return {
 				n: id + 1,
@@ -213,7 +221,8 @@ export function slots(p: Printer): SlotView[] {
 				color: hex(spool.color_hex),
 				name: spool.name ?? '',
 				active: id === active,
-				empty: false
+				empty: false,
+				...asking
 			};
 		}
 		return {
@@ -223,9 +232,11 @@ export function slots(p: Printer): SlotView[] {
 			pct: 0,
 			color: hex(tray?.color),
 			// Without a Canvas report (offline) we can't tell empty from not linked.
-			name: tray?.material ? 'Not linked' : p.canvas ? 'Empty' : 'Not linked',
+			name: loaded ? 'No spool linked' : tray?.material ? 'Not linked' : p.canvas ? 'Empty' : 'Not linked',
 			active: id === active,
-			empty: !!p.canvas && !tray?.material
+			empty: !!p.canvas && !tray?.material,
+			...(loaded ? { unlinked: true } : {}),
+			...asking
 		};
 	});
 }

@@ -1,0 +1,523 @@
+{
+ "printer": "Elegoo Centauri Carbon 2 with a Canvas, firmware 02.01.01.13",
+ "about": "Method 6000 pushes as the printer sent them on 2026-12-09, in order (two sessions: before to unload, then pulled to preset), from the elegoo/<serial>/api_status topic. Only the payload is kept.",
+ "pushes": [
+  {
+   "what": "before: slot 4 holds RAPID PETG White (a tag)",
+   "message": {
+    "id": 40024,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#FFFFFF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "what": "black: slot 4 set on the screen to PLA+ Black (no tag)",
+   "message": {
+    "id": 40032,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0001",
+          "filament_color": "#000000",
+          "filament_name": "PLA+",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     },
+     "extruder": {
+      "temperature": 18
+     }
+    }
+   }
+  },
+  {
+   "what": "brown: an Elegoo RAPID Brown tag scanned into slot 4 (PLA, #9B6A4D)",
+   "message": {
+    "id": 40036,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#9B6A4D",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "what": "load: slot 2 (RAPID PETG Blue) loaded, active tray 1",
+   "message": {
+    "id": 40152,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "active_tray_id": 1,
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 2,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#9B6A4D",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     },
+     "gcode_move": {
+      "extruder": 17.5,
+      "speed": 150
+     }
+    }
+   }
+  },
+  {
+   "what": "unload: slot 2 unloaded, active tray -1",
+   "message": {
+    "id": 40283,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "active_tray_id": -1,
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#9B6A4D",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     },
+     "extruder": {
+      "filament_detected": 0,
+      "temperature": 250
+     }
+    }
+   }
+  },
+  {
+   "what": "pulled: slot 4's spool pulled out of the Canvas (status 0, record kept)",
+   "message": {
+    "id": 41744,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#9B6A4D",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 0,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "what": "inserted: another spool put in slot 4, no prompt (record unchanged)",
+   "message": {
+    "id": 41766,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#9B6A4D",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "what": "preset: an Elegoo Glow Yellow spool, set on the screen as the PLA+ yellow #FFF242 (the screen has no glow colors)",
+   "message": {
+    "id": 41775,
+    "method": 6000,
+    "result": {
+     "canvas_info": {
+      "canvas_list": [
+       {
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0000",
+          "filament_color": "#898989",
+          "filament_name": "PLA",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 0
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#2850DF",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 1
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0105",
+          "filament_color": "#F72221",
+          "filament_name": "RAPID PETG",
+          "filament_type": "PETG",
+          "max_nozzle_temp": 260,
+          "min_nozzle_temp": 230,
+          "status": 1,
+          "tray_id": 2
+         },
+         {
+          "brand": "ELEGOO",
+          "filament_code": "0x0001",
+          "filament_color": "#FFF242",
+          "filament_name": "PLA+",
+          "filament_type": "PLA",
+          "max_nozzle_temp": 230,
+          "min_nozzle_temp": 190,
+          "status": 1,
+          "tray_id": 3
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

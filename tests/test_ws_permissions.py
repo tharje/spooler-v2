@@ -7,6 +7,7 @@ import pytest
 
 import auth
 import state
+import tray_links
 import users
 import ws_handler
 from printers.base import PrinterConnection
@@ -47,7 +48,7 @@ def setup(monkeypatch):
         pass
     monkeypatch.setattr(state, "broadcast_to_browsers", nobody)
     monkeypatch.setattr(ws_handler, "save_printers", lambda printers: None)
-    monkeypatch.setattr(ws_handler, "save_tray_map", lambda m: None)
+    monkeypatch.setattr(tray_links, "save_tray_map", lambda m: None)
     return p, calls
 
 
@@ -108,7 +109,7 @@ async def test_link_tray_rebuilds_the_inventory_and_announces_it(setup, monkeypa
     import spoolman
     p, _calls = setup
     monkeypatch.setattr(p, "_update_filament_density", lambda: None)
-    monkeypatch.setattr(ws_handler, "spoolman_set_location", lambda *a: None)
+    monkeypatch.setattr(tray_links, "spoolman_set_location", lambda *a: None)
     rebuilt = []
     monkeypatch.setattr(spoolman, "rebuild_tray_spools", lambda: rebuilt.append(True))
     seen = []
