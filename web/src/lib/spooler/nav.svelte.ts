@@ -8,6 +8,7 @@ import { page } from '$app/state';
 import { live } from './live.svelte';
 import { requestsBadge } from './requests';
 import { requests } from './requests.svelte';
+import { service } from './service.svelte';
 
 export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; old: boolean; active: boolean; count?: number; tab?: boolean };
 
@@ -39,7 +40,7 @@ export function navItems(): NavItem[] {
 			: []),
 		...on('spoolman', item(Disc3, 'Spools', resolve('/spools'), { tab: true, count: live.ledgerAttention || undefined })),
 		...on('statistics', item(ChartColumn, 'Stats', resolve('/stats'))),
-		...on('service_log', oldPage(Wrench, 'Service', 'service', { count: live.serviceDue.size || undefined })),
+		...on('service_log', item(Wrench, 'Service', resolve('/service'), { count: service.dueTotal || undefined })),
 		item(Settings, 'Settings', resolve('/settings'))
 	];
 }
