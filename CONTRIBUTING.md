@@ -22,6 +22,14 @@ venv/bin/pytest
 
 To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is plain HTML, CSS and JavaScript in `public/`, with no build step, and a SvelteKit + shadcn-svelte app in `web/` that Docker builds for you (so running Spooler still needs no Node).
 
+### Trying the buttons without a printer
+
+```bash
+venv/bin/python scripts/mock_spooler.py
+```
+
+starts Spooler with made-up data and a made-up CC1 on 127.0.0.1 that speaks the printer's own protocol, so Start, Pause, Stop, Files and the light go through the real server and driver. Sign in at http://127.0.0.1:8090/ as `boss` (admin) or `emma` (family), password `secret12`; a print takes three minutes (`--minutes`). It uses ports 8090–8093 and 3030, keeps its data in a folder of its own, and leaves a Spooler on the default ports alone. For the new pages at `/new/`, build `web/` once first (`cd web && npm ci && npm run build`). Not simulated yet: uploads, the camera, a CC2 and Spoolman.
+
 ## Optional tooling
 
 The commands above are all that is needed. These extras make the loop faster; none is required for
