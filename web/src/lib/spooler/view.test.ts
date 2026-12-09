@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, singleSpool, slots, speed, stateOf } from './view';
+import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, reasonText, singleSpool, slots, speed, stateOf } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -109,6 +109,10 @@ describe('filament and speed', () => {
 		expect(filament(printer())).toBeNull();
 	});
 
+	it('marks an estimate, for a printer that reports no extrusion counter', () => {
+		expect(filament(printer({ filament_g: 14.94, filament_planned_g: 122.8, filament_mm: 4950, filament_estimated: true }))).toBe('~4.95 m · ~14.9 / 122.8 g');
+	});
+
 	it('reads the speed where each printer type reports it', () => {
 		expect(speed(printer({ printer_type: 'cc2', status: { SpeedFactor: 130 } }))).toBe(130);
 		expect(speed(printer({ printer_type: 'cc1', status: { PrintInfo: { PrintSpeedPct: 50 } } }))).toBe(50);
@@ -164,5 +168,18 @@ describe('singleSpool', () => {
 
 	it('skips archived spools and spools elsewhere', () => {
 		expect(singleSpool(printer({ name: 'CC1' }), [spool({ location: 'CC1', archived: true }), spool({ location: 'Shelf' })])).toBeNull();
+	});
+});
+
+describe('reasonText', () => {
+	it('names a pause the file planned, without "not yet identified"', () => {
+		const r = reasonText({ kind: 'pause', initiated_by: 'gcode', category: 'unknown' });
+		expect(r).toEqual({ title: 'Paused', by: 'planned in the g-code', detail: '' });
+	});
+
+	it('still says "not yet identified" when the source is unknown', () => {
+		const r = reasonText({ kind: 'pause', initiated_by: 'unknown', category: 'unknown' });
+		expect(r.by).toBe('from printer screen, app, or unknown source');
+		expect(r.detail).toBe('Reason not yet identified');
 	});
 });

@@ -614,6 +614,7 @@ const _REASON_CATEGORY_LABEL = {
 const _REASON_INITIATOR_LABEL = {
   spooler: "from Spooler",
   printer: "reported by printer",
+  gcode: "planned in the g-code",
   unknown: "from printer screen, app, or unknown source",
 };
 
@@ -643,11 +644,12 @@ function renderReasonBox(printer) {
   if (!r) return "";
   const kindLabel = _REASON_KIND_LABEL[r.kind] || "Notice";
   const initiator = _REASON_INITIATOR_LABEL[r.initiated_by] || _REASON_INITIATOR_LABEL.unknown;
-  // A spooler-initiated pause/stop already has a known, obvious cause (someone
-  // clicked the button) — showing a generic "reason not yet identified" after
-  // it would be actively misleading, so only append category/message detail
-  // when there's something the printer/protocol actually reported.
-  const detail = r.initiated_by === "spooler"
+  // A pause/stop with a known initiator needs no generic detail: someone clicked
+  // the button, or the file planned this pause. Showing "reason not yet
+  // identified" after either would be actively misleading, so only append
+  // category/message detail when there's something the printer/protocol reported.
+  const knownSource = r.initiated_by === "spooler" || r.initiated_by === "gcode";
+  const detail = knownSource
     ? (r.message || "")
     : (r.message || _REASON_CATEGORY_LABEL[r.category] || _REASON_CATEGORY_LABEL.unknown);
   return `

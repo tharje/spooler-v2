@@ -78,6 +78,8 @@ export type Printer = {
 	server_time: number;
 	filament_g: number;
 	filament_planned_g: number | null;
+	// True when filament_g/filament_mm are the slicer's estimate (no extrusion counter on the printer).
+	filament_estimated?: boolean;
 	gcode_pauses: { layer: number; z?: number | string }[];
 	nozzle_temp: number;
 	nozzle_target: number;
@@ -222,7 +224,7 @@ export type FileInfo = {
 
 export type Reason = {
 	kind?: 'pause' | 'stop' | 'error';
-	initiated_by?: 'spooler' | 'printer' | 'unknown';
+	initiated_by?: 'spooler' | 'printer' | 'gcode' | 'unknown';
 	category?: string;
 	message?: string;
 	action?: string;

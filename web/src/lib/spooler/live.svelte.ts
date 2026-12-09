@@ -3,6 +3,7 @@
 
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
+import type { LedgerItem } from './spools';
 import type { PowerMessage, Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
 
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
@@ -31,6 +32,9 @@ class Live {
 	printers = $state<Record<string, Printer>>({});
 	spools = $state<Spool[]>([]);
 	queue = $state<QueueJob[]>([]);
+	// Filament deductions Spoolman hasn't taken yet (spoolman_ledger.py), and how many need a person.
+	ledger = $state<LedgerItem[]>([]);
+	ledgerAttention = $state(0);
 	user = $state<string | null>(null);
 	perms = $state<string[]>([]);
 	// The advanced-control dialog: the printer it is open for.
@@ -127,6 +131,7 @@ class Live {
 		if (this.enabled('webhook_buttons')) this.send({ action: 'list_buttons' });
 		this.loadSpools();
 		this.loadQueue();
+		this.loadLedger();
 	}
 
 	handle(msg: { type: string; [k: string]: unknown }) {
@@ -218,6 +223,8 @@ class Live {
 				break;
 			case 'ledger_update':
 				this.loadSpools();
+				if (typeof msg.attention === 'number') this.ledgerAttention = msg.attention;
+				this.loadLedger();
 				break;
 			// A print was logged: a queued job may have finished, as app-core.js reloads it.
 			case 'history_entry':
@@ -364,6 +371,19 @@ class Live {
 	async loadSpools() {
 		const r = await fetch('/api/spoolman/api/v1/spool').catch(() => null);
 		if (r?.ok) this.spools = await r.json();
+	}
+
+	async loadLedger() {
+		if (!this.enabled('spoolman')) {
+			this.ledger = [];
+			this.ledgerAttention = 0;
+			return;
+		}
+		const r = await fetch('/api/spoolman-ledger').catch(() => null);
+		if (!r?.ok) return;
+		const d = await r.json();
+		this.ledger = d.items ?? [];
+		this.ledgerAttention = d.summary?.attention ?? 0;
 	}
 
 	async loadQueue() {

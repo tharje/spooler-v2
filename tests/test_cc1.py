@@ -163,3 +163,107 @@ async def test_start_without_an_answer_counts_as_sent(printer, monkeypatch):
     sent = _start_acks(printer, monkeypatch, [None])
     assert await printer.start_print_file("a.gcode") is True
     assert len(sent) == 1
+
+
+# ── liveness: a powered-off CC1 leaves the WebSocket open ───────────────────
+# A power cut sends no FIN, WebSocket pings are off (the CC1 firmware ignores
+# them), so only the kernel's TCP retransmission gave up: measured at about
+# 16 minutes of a stale "connected" on a real CC1.
+
+class _FakeWs:
+    def __init__(self):
+        self.sent = []
+        self.closed = False
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+    async def close(self):
+        self.closed = True
+
+
+def _fast_liveness(monkeypatch, printer):
+    import printers.cc1 as cc1_mod
+    monkeypatch.setattr(cc1_mod, "POLL_INTERVAL_S", 0.01)
+    monkeypatch.setattr(cc1_mod, "STATUS_EVERY_S", 0.03)
+    monkeypatch.setattr(cc1_mod, "STATUS_SILENCE_S", 0.05)
+    printer.ws = _FakeWs()
+    broadcasts = []
+
+    async def fake_broadcast():
+        broadcasts.append(printer.connected)
+
+    monkeypatch.setattr(printer, "_broadcast_state", fake_broadcast)
+    return broadcasts
+
+
+async def _run_poller(printer, seconds, keep_talking=False):
+    import time
+    task = asyncio.create_task(printer._keepalive_poller())
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not task.done():
+        if keep_talking:
+            printer.last_seen = time.time()
+        await asyncio.sleep(0.01)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+async def test_a_silent_cc1_is_marked_disconnected_and_its_socket_closed(printer, monkeypatch):
+    import time
+    broadcasts = _fast_liveness(monkeypatch, printer)
+    ws = printer.ws
+    printer.last_seen = time.time() - 1
+
+    await _run_poller(printer, 0.2)
+
+    assert printer.connected is False
+    assert broadcasts == [False]
+    assert ws.closed, "the dead socket must be closed so the reconnect loop takes over"
+
+
+async def test_a_cc1_that_keeps_answering_stays_connected(printer, monkeypatch):
+    import time
+    broadcasts = _fast_liveness(monkeypatch, printer)
+    printer.last_seen = time.time()
+
+    await _run_poller(printer, 0.2, keep_talking=True)
+
+    assert printer.connected is True
+    assert broadcasts == []
+    assert not printer.ws.closed
+    # Still asks for status, at the slower STATUS_EVERY_S cadence, not every tick.
+    asked = [m for m in printer.ws.sent if m["Data"]["Cmd"] == 0]
+    assert 2 <= len(asked) < 15
+
+
+async def test_connecting_counts_as_hearing_from_the_cc1(printer, monkeypatch):
+    """last_seen from before a power cut must not make a fresh connection look
+    silent and drop it at once."""
+    import printers.cc1 as cc1_mod
+    old = 1000.0
+    printer.last_seen = old
+    printer.connected = False
+
+    class _Ws(_FakeWs):
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    async def fake_connect(url, **kw):
+        return _Ws()
+
+    async def no_broadcast():
+        pass
+
+    monkeypatch.setattr(cc1_mod, "ws_connect", fake_connect)
+    monkeypatch.setattr(printer, "_broadcast_state", no_broadcast)
+    monkeypatch.setattr(printer, "_sync_spoolman_locations", lambda: None)
+    await printer.connect()
+
+    assert printer.last_seen is not None and printer.last_seen > old

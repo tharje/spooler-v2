@@ -99,13 +99,20 @@ const REASON_CATEGORY: Record<string, string> = {
 	sensor: 'Sensor fault', hardware: 'Hardware fault', connection: 'Lost communication with a printer part', system: 'System error',
 	filament_feed: 'Filament feed problem', filament_tangle: 'Filament tangled', user: 'User action', unknown: 'Reason not yet identified'
 };
-const REASON_BY: Record<string, string> = { spooler: 'from Spooler', printer: 'reported by printer', unknown: 'from printer screen, app, or unknown source' };
+const REASON_BY: Record<string, string> = {
+	spooler: 'from Spooler',
+	printer: 'reported by printer',
+	gcode: 'planned in the g-code',
+	unknown: 'from printer screen, app, or unknown source'
+};
 
 /** Why the printer paused, stopped or failed, as renderReasonBox() in public/app-core.js
- *  words it. A pause from Spooler has an obvious cause, so no "not yet identified". */
+ *  words it. A pause from Spooler or one the file planned has a known cause, so no
+ *  "not yet identified". */
 export function reasonText(r: Reason) {
 	const by = REASON_BY[r.initiated_by ?? 'unknown'] ?? REASON_BY.unknown;
-	const detail = r.initiated_by === 'spooler' ? r.message || '' : r.message || REASON_CATEGORY[r.category ?? 'unknown'] || REASON_CATEGORY.unknown;
+	const knownSource = r.initiated_by === 'spooler' || r.initiated_by === 'gcode';
+	const detail = knownSource ? r.message || '' : r.message || REASON_CATEGORY[r.category ?? 'unknown'] || REASON_CATEGORY.unknown;
 	return { title: REASON_KIND[r.kind ?? ''] ?? 'Notice', by, detail };
 }
 
@@ -126,9 +133,11 @@ export function cameraSrc(p: Printer): string | null {
 /** "3.56 m · 10.6 / 25.6 g": metres used, and grams against the slicer's plan. */
 export function filament(p: Printer): string | null {
 	if (!p.filament_g && !p.filament_planned_g && !p.filament_mm) return null;
-	const used = (p.filament_g ?? 0).toFixed(1);
-	const grams = p.filament_planned_g ? `${used} / ${p.filament_planned_g.toFixed(1)} g` : `~${used} g`;
-	return p.filament_mm ? `${(p.filament_mm / 1000).toFixed(2)} m · ${grams}` : grams;
+	// An estimate (the printer reports no extrusion counter) says so with a ~.
+	const about = p.filament_estimated ? '~' : '';
+	const used = `${about}${(p.filament_g ?? 0).toFixed(1)}`;
+	const grams = p.filament_planned_g ? `${used} / ${p.filament_planned_g.toFixed(1)} g` : `${about || '~'}${(p.filament_g ?? 0).toFixed(1)} g`;
+	return p.filament_mm ? `${about}${(p.filament_mm / 1000).toFixed(2)} m · ${grams}` : grams;
 }
 
 export type SlotView = {
