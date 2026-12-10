@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, model, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
+import { ago, cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, isStale, model, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -239,5 +239,25 @@ describe('pauses', () => {
 
 	it('has no next pause once the last one is behind', () => {
 		expect(pauses(printer({ ...file, state: 'printing', layer: 120, progress: 80, time_remaining: 900 })).next).toBeNull();
+	});
+});
+
+describe('stale data', () => {
+	// last_seen and the clock are the server's: a browser clock that is off must not matter.
+	const now = 1_800_000_000;
+	it('flags a printing printer that has been quiet for over 30 s', () => {
+		expect(isStale(printer({ state: 'printing', last_seen: now - 31 }), now)).toBe(true);
+		expect(isStale(printer({ state: 'printing', last_seen: now - 5 }), now)).toBe(false);
+	});
+	it('gives an idle printer 2 minutes', () => {
+		expect(isStale(printer({ state: 'idle', last_seen: now - 100 }), now)).toBe(false);
+		expect(isStale(printer({ state: 'idle', last_seen: now - 200 }), now)).toBe(true);
+	});
+	it('is never stale when the printer is not connected or has no last_seen', () => {
+		expect(isStale(printer({ connected: false, last_seen: now - 9999 }), now)).toBe(false);
+		expect(isStale(printer({ last_seen: undefined }), now)).toBe(false);
+	});
+	it('says how long ago in s, m and h', () => {
+		expect([ago(5), ago(200), ago(7200), ago(-4)]).toEqual(['5s ago', '3m ago', '2h ago', '0s ago']);
 	});
 });
