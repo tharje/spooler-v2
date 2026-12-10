@@ -68,6 +68,7 @@ needs on top of it.
 - Test the buttons and flows against a mock Spooler with made-up printers and pictures, never someone's real printer. Start it with `python scripts/mock_spooler.py` (see CONTRIBUTING).
 - Check a new page in light and dark mode and at 360 px before asking for review.
 - `docs/demo/` is the maintainer's demo build of `web/`; a PR never edits or regenerates it.
+- **3.x frontend compatibility (proposal #163/#182, `docs/frontend-compatibility.md`):** one `web/` tree, no `ui-v3` branch. 2.5 is the last 2.x line — maintenance only, frontend fixes may still land — and the compatibility anchor: those fixes merge forward into `v3`, and no 3.0 features (including the slot host) go onto 2.5. 3.0 keeps the 2.5 API and ports for one minor (#186) and adds plugin UI only through an additive, versioned `/api/ui` slot contract. The 2.5 UI treats a missing endpoint as contract 0 and ignores unknown slots; core slots are declarative and rendered by Spooler components, never plugin HTML/JS. Read that note before changing either side.
 
 ## Testing
 
