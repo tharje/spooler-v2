@@ -103,7 +103,7 @@ async def test_picture_saved_and_history_flagged(printer, monkeypatch):
     await printer._save_print_picture(i)
     assert persistence.snapshot_path(i).read_bytes() == JPEG
     assert persistence.load_history()[0]["snapshot"] is True
-    assert {"type": "history_snapshot", "id": i} in printer.broadcasts
+    assert {"type": "history_snapshot", "id": i, "printer_id": "pid1"} in printer.broadcasts
 
 
 @pytest.mark.asyncio

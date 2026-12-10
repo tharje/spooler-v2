@@ -159,6 +159,8 @@ async def broadcast_to_browsers(msg: dict) -> None:
     pid = msg.get("printer_id")
     if pid is None and isinstance(msg.get("printer"), dict):
         pid = msg["printer"].get("id")
+    if pid is None and isinstance(msg.get("entry"), dict):
+        pid = msg["entry"].get("printer_id")      # a history entry
     data = json.dumps(msg)
     dead = set()
     for client in list(browser_clients):
