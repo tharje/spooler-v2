@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import auth
-from auth import current_user
+from auth import current_user, has_permission
 from backup import (
     BACKUP_DIR, RestoreError, create_backup_zip, list_auto_backups, restore_from_zip,
 )
@@ -271,7 +271,8 @@ class AdminMixin(HandlerBase):
     def _handle_diagnostics(self):
         qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         data = diagnostics.build_report(qs.get("printer", [""])[0],
-                                        self._visible_printer_ids()).encode("utf-8")
+                                        self._visible_printer_ids(),
+                                        include_logs=has_permission(self, "maintenance")).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-diagnostics.txt"')

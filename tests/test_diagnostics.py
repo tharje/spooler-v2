@@ -70,3 +70,15 @@ def test_report_says_when_filesystem_detection_is_unavailable(monkeypatch, tmp_p
 
     assert ("Data store filesystem: unknown "
             "(filesystem detection is not available on this platform)") in report
+
+
+def test_the_log_tee_is_omitted_on_request(monkeypatch):
+    monkeypatch.setattr(state, "printers", {})
+    diagnostics._buffer.clear()
+    diagnostics._buffer.append("12:00:00 printing secret-part.gcode now")
+
+    without = diagnostics.build_report(include_logs=False)
+
+    assert "secret-part.gcode" not in without
+    assert "log lines omitted" in without
+    assert "secret-part.gcode" in diagnostics.build_report()      # default keeps the tee

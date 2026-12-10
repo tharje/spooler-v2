@@ -187,14 +187,20 @@ def printer_summary(p) -> dict:
 
 
 def build_report(printer_id: str | None = None,
-                 visible_printer_ids: set[str] | None = None) -> str:
+                 visible_printer_ids: set[str] | None = None,
+                 include_logs: bool = True) -> str:
     """printer_id None/"" = all printers, "none" = no printer, otherwise
     only the printer with that id.
 
     `visible_printer_ids` is the authenticated caller's set: when given, the
     report only covers those printers and records use report-local printer
     names (`printer_1`), never raw ids. None means no filter (direct callers
-    and tests)."""
+    and tests).
+
+    `include_logs` controls the free-text log tee. The HTTP handler only sets
+    it for callers with the `maintenance` permission: a log line cannot be
+    attributed to a printer reliably, so a restricted caller gets a note
+    instead of lines that may mention printers it may not see."""
     secrets = _known_secrets()
     features = {f["key"]: f["enabled"] for f in describe_all()}
     allowed = None if visible_printer_ids is None else set(visible_printer_ids)
@@ -231,6 +237,17 @@ def build_report(printer_id: str | None = None,
     else:
         fs_line = ("Data store filesystem: unknown "
                    "(filesystem detection is not available on this platform)")
+    if include_logs:
+        log_section = [
+            f"== Last {LOG_LINES} log lines (redacted) ==",
+            redact("\n".join(recent_log_lines()), secrets),
+        ]
+    else:
+        log_section = [
+            "== Log lines ==",
+            "(log lines omitted: the free-text log can mention printers outside your visibility; "
+            "a user with the maintenance permission gets the full tee)",
+        ]
     parts = [
         "Spooler diagnostics",
         f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}",
@@ -251,8 +268,7 @@ def build_report(printer_id: str | None = None,
         "== Recent records (newest last) ==",
         "\n".join(_record_lines(record_ids, labels)) or "(none)",
         "",
-        f"== Last {LOG_LINES} log lines (redacted) ==",
-        redact("\n".join(recent_log_lines()), secrets),
+        *log_section,
         "",
     ]
     return "\n".join(parts)
