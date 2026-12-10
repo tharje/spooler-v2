@@ -163,3 +163,43 @@ def test_the_api_still_answers_401_signed_out(signed_out):
 def test_the_request_page_stays_open(signed_out):
     head, _ = _get("/ask")
     assert _status(head) != "302"
+
+
+# ── changelog.json: the version, and the footer's "what's new" ───────────────
+
+def test_the_changelog_is_served_from_the_file_the_server_reads_the_version_from(build, tmp_path, monkeypatch):
+    import persistence
+    f = tmp_path / "changelog.json"
+    f.write_text('[{"version": "9.9.9", "date": "2030-01-01", "changes": []}]')
+    monkeypatch.setattr(persistence, "CHANGELOG_FILE", f)
+    head, body = _get("/changelog.json?v=1")
+    assert _status(head) == "200" and "application/json" in head and "no-cache" in head
+    assert body == f.read_bytes()
+    assert persistence.current_version() == "9.9.9"
+
+
+def test_the_changelog_is_served_without_a_web_build_too(tmp_path, monkeypatch):
+    import persistence
+    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path / "nothing-built")
+    monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
+    monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: False)
+    f = tmp_path / "changelog.json"
+    f.write_text('[{"version": "9.9.9"}]')
+    monkeypatch.setattr(persistence, "CHANGELOG_FILE", f)
+    head, body = _get("/changelog.json")
+    assert _status(head) == "200" and body == f.read_bytes()
+
+
+def test_a_signed_out_browser_does_not_get_the_changelog(build, monkeypatch):
+    monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: False)
+    head, _ = _get("/changelog.json")
+    assert _status(head) == "302" and "/login" in head
+
+
+def test_the_version_file_lives_at_the_repo_root():
+    """Release tooling (docker.yml, the smoke test, install-web.sh) reads it
+    from here, so it does not depend on which frontend is shipped."""
+    import persistence
+    root = http_handler.Path(http_handler.__file__).parent
+    assert (root / "changelog.json") == persistence.CHANGELOG_FILE
+    assert persistence.CHANGELOG_FILE.is_file()

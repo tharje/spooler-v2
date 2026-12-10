@@ -54,7 +54,7 @@ def checkout(tmp_path):
     (repo / "public").mkdir()
     (repo / "web").mkdir()
     shutil.copy(ROOT / "scripts" / "install-web.sh", repo / "scripts")
-    (repo / "public" / "changelog.json").write_text(json.dumps([{"version": TAG[1:]}]))
+    (repo / "changelog.json").write_text(json.dumps([{"version": TAG[1:]}]))
     return repo
 
 

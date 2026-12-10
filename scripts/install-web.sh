@@ -22,7 +22,7 @@ if git -C "$DIR" rev-parse --git-dir >/dev/null 2>&1; then
     REPO="$(git -C "$DIR" remote get-url origin 2>/dev/null \
             | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')"
 else
-    TAG="v$(python3 -c "import json; print(json.load(open('$DIR/public/changelog.json'))[0]['version'])" 2>/dev/null)"
+    TAG="v$(python3 -c "import json; print(json.load(open('$DIR/changelog.json'))[0]['version'])" 2>/dev/null)"
     REPO=""
 fi
 [ "$TAG" = "v" ] && TAG=""
