@@ -6,6 +6,7 @@
 	import { Bug, TriangleAlert } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import ChangelogDialog from './ChangelogDialog.svelte';
+	import { RELEASES_URL } from './project';
 	import ReportDialog from './ReportDialog.svelte';
 
 	type Entry = { version: string; date: string; changes: string[] };
@@ -25,7 +26,7 @@
 		loginOff = sec?.auth_enabled === false;
 	});
 
-	const releaseUrl = $derived(update?.url && /^https:\/\/github\.com\//.test(update.url) ? update.url : 'https://github.com/tharje/spooler-v2/releases');
+	const releaseUrl = $derived(update?.url && /^https:\/\/github\.com\//.test(update.url) ? update.url : RELEASES_URL);
 	async function skip() {
 		if (!update) return;
 		await fetch('/api/update-skip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: update.version }) }).catch(() => {});

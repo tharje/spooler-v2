@@ -16,10 +16,11 @@ import urllib.request
 
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write, current_version
+from project import LATEST_RELEASE_API, RELEASES_URL
 
 log = logging.getLogger(__name__)
 
-RELEASE_URL = "https://api.github.com/repos/tharje/spooler-v2/releases/latest"
+RELEASE_URL = LATEST_RELEASE_API
 CHECK_EVERY_S = 24 * 3600
 NOTES_MAX = 600
 _FILE = DATA_DIR / "update_check.json"
@@ -78,7 +79,7 @@ def fetch_latest(timeout: float = 10.0) -> dict | None:
         return None
     url = str(data.get("html_url") or "")
     if not url.startswith("https://github.com/"):
-        url = "https://github.com/tharje/spooler-v2/releases"
+        url = RELEASES_URL
     return {"version": version, "url": url, "notes": str(data.get("body") or "")[:NOTES_MAX]}
 
 

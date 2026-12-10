@@ -8,10 +8,10 @@
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
 	import { toast } from 'svelte-sonner';
 	import { live } from './live.svelte';
+	import { NEW_ISSUE_URL } from './project';
 
 	let { open = $bindable(false), version }: { open: boolean; version: string } = $props();
 
-	const ISSUES_URL = 'https://github.com/tharje/spooler-v2/issues/new';
 	const URL_BUDGET = 7000; // GitHub rejects very long prefilled URLs
 
 	const printers = $derived(Object.values(live.printers));
@@ -42,7 +42,7 @@
 	function issueUrl() {
 		const head = `${desc.trim() || '_(no description)_'}\n\n${env()}\n\n<details><summary>Diagnostics</summary>\n\n\`\`\`\n`;
 		const tail = '\n```\n</details>\n';
-		const make = (d: string) => `${ISSUES_URL}?title=${encodeURIComponent('[Bug] ' + title.trim())}&body=${encodeURIComponent(head + d + tail)}`;
+		const make = (d: string) => `${NEW_ISSUE_URL}?title=${encodeURIComponent('[Bug] ' + title.trim())}&body=${encodeURIComponent(head + d + tail)}`;
 		let lines = diag.split('\n');
 		let url = make(lines.join('\n'));
 		while (url.length > URL_BUDGET && lines.length > 20) {
