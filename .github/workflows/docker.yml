@@ -71,6 +71,7 @@ jobs:
           tags="$(scripts/docker-tags.sh "$GITHUB_REF" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$changelog_version" "$image")"
           echo "Publishing: $tags"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@v6
         with:
@@ -78,3 +79,4 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.tags.outputs.tags }}
+          build-args: SPOOLER_IMAGE=${{ steps.tags.outputs.image }}

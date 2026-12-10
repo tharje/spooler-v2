@@ -711,7 +711,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
                     "server_settings": _server_settings_readonly(),
                 })
         elif self.path == "/api/update-status":
-            self._json({"update": update_check.status()})
+            self._json(update_check.footer_notices())
         elif self.path == "/api/api-tokens":
             if self._require("apitokens.manage"):
                 self._json({"tokens": api_tokens.list_tokens(), "max": api_tokens.MAX_TOKENS})
