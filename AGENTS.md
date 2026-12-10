@@ -26,6 +26,7 @@ needs on top of it.
 - Branch from `dev`, open the PR against `dev`. `main` holds releases.
 - **Red first.** Every fix or feature comes with a test that fails without it. A bug report needs that failing test before the claim.
 - One change per PR. No drive-by refactors, reformatting or unrelated fixes.
+- **Review findings.** Fix a hard finding (a documented-standard breach or a definite defect) immediately, before pushing the fix. Keep a debatable finding out of the change and open a separate ticket for a later review and fix.
 - Commit message: one sentence about what changes for the user. The changelog is written when a release is cut, not per PR; the PR description says what changes for the user.
 - Releases are cut by the maintainer; agents open PRs and stop there.
 - Never force-push `dev`, `main`, or a branch someone else has committed to or is reviewing; merge `dev` in instead.
