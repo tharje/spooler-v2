@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from features import is_enabled, requires_feature
-from persistence import load_history, snapshot_path, update_history_entry
+from persistence import get_history_entry, load_history, snapshot_path, update_history_entry
 from spoolman import get_spool_index
 
 log = logging.getLogger(__name__)
@@ -88,18 +88,24 @@ class ExternalRoutesMixin(HandlerBase):
     def _apply_reference(self, entry_id: str, body) -> tuple:
         """Shared by the browser and the external API: set one print's
         reference number. Returns (status, payload)."""
+        entry = get_history_entry(entry_id) if entry_id else None
+        if entry is None:
+            return 404, {"error": "No such print"}
         if not isinstance(body, dict) or set(body) - {"reference"}:
             return 400, {"error": "Only 'reference' can be changed"}
         try:
             fields = {"reference": stats.clean_reference(body.get("reference"))}
         except ValueError as e:
             return 400, {"error": str(e)}
-        if not entry_id or not update_history_entry(entry_id, fields):
+        if not update_history_entry(entry_id, fields):
             return 404, {"error": "No such print"}
         loop = http_common.ws_loop()
         if loop is not None:
             asyncio.run_coroutine_threadsafe(
-                state.broadcast_to_browsers({"type": "history_update", "id": entry_id, "fields": fields}),
+                state.broadcast_to_browsers({
+                    "type": "history_update", "id": entry_id,
+                    "printer_id": entry.get("printer_id"), "fields": fields,
+                }),
                 loop,
             )
         return 200, {"ok": True, **fields}
@@ -108,7 +114,8 @@ class ExternalRoutesMixin(HandlerBase):
     def _handle_history_update(self):
         """Edit the user-owned fields of one print. Only `reference` for now."""
         entry_id = urllib.parse.unquote(self.path[len("/api/history/"):].split("?")[0])
-        if not any(e.get("id") == entry_id for e in self._visible_history(load_history())):
+        entry = get_history_entry(entry_id)
+        if entry is None or (entry.get("printer_id") and not self._can_see_printer(entry["printer_id"])):
             self._json({"error": "No such print"}, 404)
             return
         try:
@@ -387,8 +394,10 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("print_snapshot")
     def _handle_snapshot(self):
         entry_id = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
-        visible = {e.get("id") for e in self._visible_history(load_history())}
-        path = snapshot_path(entry_id) if entry_id in visible else None
+        entry = get_history_entry(entry_id)
+        visible = entry is not None and not (
+            entry.get("printer_id") and not self._can_see_printer(entry["printer_id"]))
+        path = snapshot_path(entry_id) if visible else None
         try:
             data = path.read_bytes() if path else None
         except OSError:

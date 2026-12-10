@@ -137,6 +137,12 @@ def load_history() -> list:
         return []
 
 
+def get_history_entry(entry_id: str) -> dict | None:
+    """One history entry by id, or None. The JSON file has no index, so this
+    reads the file once; the 3.x store makes it a single row read."""
+    return next((e for e in load_history() if e.get("id") == entry_id), None)
+
+
 def load_tray_map() -> dict:
     try:
         return json.loads(TRAY_MAP_FILE.read_text())

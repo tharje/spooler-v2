@@ -189,8 +189,8 @@ class _Req:
         import json
         return json.dumps(self._body).encode() if not isinstance(self._body, bytes) else self._body
 
-    def _visible_history(self, history):
-        return history
+    def _can_see_printer(self, printer_id):
+        return True
 
     def _json(self, data, code=200):
         self.out = (code, data)
@@ -216,6 +216,35 @@ def test_patch_sets_clears_and_validates_reference():
     assert _patch(i, b"not json")[0] == 400
     assert _patch("c" * 32, {"reference": "1"})[0] == 404
     assert "hacked" not in str(persistence.load_history())
+
+
+async def test_reference_update_broadcasts_the_printer_id(monkeypatch):
+    import asyncio
+
+    import http_common
+    import http_handler
+    import persistence
+    import state
+
+    entry_id = "d" * 32
+    persistence.append_history({"id": entry_id, "printer_id": "p1", "filename": "x"})
+    sent = []
+
+    async def fake_broadcast(msg):
+        sent.append(msg)
+
+    monkeypatch.setattr(state, "broadcast_to_browsers", fake_broadcast)
+    http_common.set_ws_loop(asyncio.get_running_loop())
+    try:
+        status, _ = http_handler.SPHandler._apply_reference(
+            _Req(f"/api/history/{entry_id}", {"reference": "7"}), entry_id, {"reference": "7"})
+        await asyncio.sleep(0.02)
+    finally:
+        http_common.set_ws_loop(None)
+
+    assert status == 200
+    assert sent == [{"type": "history_update", "id": entry_id,
+                     "printer_id": "p1", "fields": {"reference": "7"}}]
 
 
 def test_patch_refused_when_statistics_feature_is_off():
