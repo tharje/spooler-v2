@@ -1,4 +1,4 @@
-// What the queue page keeps while the app is open, as app-queue.js keeps it
+// What the queue page keeps while the app is open, as the previous interface kept it
 // in module variables: the filters and whether Add to queue is folded out.
 // (List or board is kept on the device, in localStorage.)
 class QueueUi {

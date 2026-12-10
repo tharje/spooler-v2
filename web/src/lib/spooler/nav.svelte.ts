@@ -1,7 +1,5 @@
 // The menu, shared by the sidebar (wide screens), the slide-in menu and the
-// tab bar (phones). A page that isn't in the new frontend yet opens in the
-// current one (public/, which takes the page from the #hash), so no menu item
-// is dead while the pages move over one by one.
+// tab bar (phones).
 import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, CircleUser } from '@lucide/svelte';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';

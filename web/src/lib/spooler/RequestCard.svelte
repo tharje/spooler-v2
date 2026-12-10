@@ -1,6 +1,6 @@
 <script lang="ts">
 	// A print request in the queue's Inbox, like reqInboxCardHtml() in
-	// public/app-requests.js: approve or decline a new one (with an optional
+	// the previous interface: approve or decline a new one (with an optional
 	// note they see), then give an approved one its g-code, which puts it in
 	// the queue, or link a job that is already there.
 	import * as Card from '#lib/components/ui/card/index.js';

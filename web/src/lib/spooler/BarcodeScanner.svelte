@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Reads a spool's barcode with the camera, like openScanner() in
-	// public/app-spools.js, with html5-qrcode (loaded only when it opens). The
+	// the previous interface, with html5-qrcode (loaded only when it opens). The
 	// live camera needs HTTPS; without it, or without a camera, a photo of the
 	// barcode is read instead.
 	import * as Dialog from '#lib/components/ui/dialog/index.js';

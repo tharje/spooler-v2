@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Add a printer: scan the network, or enter it by hand. Like the printers
-	// panel in public/index.html; ws_handler.py checks printers.manage.
+	// panel in the previous interface; ws_handler.py checks printers.manage.
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';

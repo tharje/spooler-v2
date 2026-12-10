@@ -1,6 +1,6 @@
 // The service logbook (/api/service, service.py): parts that count down by
 // print hours or days, what was done, and the printer's error codes. Pure
-// logic for the Service page, as public/app-service.js does it.
+// logic for the Service page, as the previous interface did it.
 
 import { NEW_ISSUE_URL } from './project';
 

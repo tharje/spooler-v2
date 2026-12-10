@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Services and data, as the current settings page (public/app-integrations.js):
+	// Services and data, as the previous settings page:
 	// MQTT, Spoolman (with the filament catalogue), the slicer, Obico and the
 	// picture collection, where each value comes from, Test connection, Save,
 	// and the server setup that only .env can change.

@@ -34,7 +34,7 @@ const job = (over: Partial<QueueJob> & { id: string }): QueueJob => ({
 });
 const timed = (id: string, secs: number, over: Partial<QueueJob> = {}) => job({ id, print_info: { print_time: secs }, ...over });
 
-// The same cases as tests/test_job_queue.py runs against queueSchedule() in public/app-queue.js.
+// The same cases as tests/test_job_queue.py once ran against queueSchedule() in the previous interface.
 describe('queueSchedule', () => {
 	it('runs the queue after the print on now', () => {
 		const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'printing', time_remaining: 600 } };

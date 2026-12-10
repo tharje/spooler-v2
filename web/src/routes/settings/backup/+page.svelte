@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Backup, as the current settings page (public/app-settings.js): download
+	// Backup, as the previous settings page: download
 	// one, restore from a file, and the automatic backups with their interval.
 	import { onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';

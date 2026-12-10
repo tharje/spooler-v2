@@ -1,5 +1,5 @@
 <script lang="ts">
-	// One print, as _renderPrintDetail() in public/app-stats.js: the picture
+	// One print, as _renderPrintDetail() in the previous interface: the picture
 	// taken when it ended, its reference number (editable), what is known about
 	// it, and its pauses. The print is /stats/print?id=<history id>.
 	import { page } from '$app/state';

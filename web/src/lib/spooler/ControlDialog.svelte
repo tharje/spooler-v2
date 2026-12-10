@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Advanced control: temperatures, fans, axes and calibration. The server
 	// decides what is allowed (control.py); this only lays it out, like
-	// public/app-control.js.
+	// the previous interface.
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';

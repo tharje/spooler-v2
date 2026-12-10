@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The queue as a board, like _boardHtml() in public/app-queue.js: Inbox →
+	// The queue as a board, like _boardHtml() in the previous interface: Inbox →
 	// Waiting (the job ready on a printer first, then the queue in order) →
 	// Printing (a lane per printer) → Check it (printed, no verdict yet) →
 	// Finished. A waiting card can be dragged to another place, or onto a

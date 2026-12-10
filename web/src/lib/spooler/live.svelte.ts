@@ -1,5 +1,5 @@
 // Live state from Spooler: the same WebSocket and API the current frontend
-// (public/app-core.js) uses. One shared instance; components read it.
+// (the previous interface) used. One shared instance; components read it.
 
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
@@ -15,7 +15,7 @@ const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
 // In development the page runs on Vite's port and the API is proxied (see
 // vite.config.ts). The WebSocket goes straight to Spooler: the session cookie
 // is set for the host, not the port, so logging in on Spooler first is enough.
-// In production, the same choice as public/app-core.js: Spooler takes the
+// In production, the same choice as the previous interface: Spooler takes the
 // WebSocket on its own port, and a reverse proxy (Tailscale Serve, Caddy,
 // nginx) passes it on; only Spooler's own HTTPS port can't, and has a WSS port.
 function wsUrl(): string {
@@ -222,7 +222,7 @@ class Live {
 				if (typeof msg.attention === 'number') this.ledgerAttention = msg.attention;
 				this.loadLedger();
 				break;
-			// A print was logged: a queued job may have finished, as app-core.js reloads it.
+			// A print was logged: a queued job may have finished, as the previous interface reloaded it.
 			case 'history_entry':
 				if (this.enabled('job_queue')) this.loadQueue();
 				// The print hours grew, so a reminder may have come due.

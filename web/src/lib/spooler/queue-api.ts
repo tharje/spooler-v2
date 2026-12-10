@@ -1,5 +1,5 @@
 // The queue's API calls (job_queue.py through http_handler.py), as _queueCall()
-// in public/app-queue.js: a failed call becomes a toast, and the queue reloads.
+// in the previous interface: a failed call becomes a toast, and the queue reloads.
 import { toast } from 'svelte-sonner';
 import { live } from './live.svelte';
 import type { QueueJob } from './types';

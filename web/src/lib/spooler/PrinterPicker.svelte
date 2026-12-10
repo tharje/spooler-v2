@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Which printers a user or role sees: "*" (all), a list of ids, or null
-	// (inherit the role's, offered for a user only). As _printerPicker() in public/app-users.js.
+	// (inherit the role's, offered for a user only). As _printerPicker() in the previous interface.
 	import { untrack } from 'svelte';
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
 

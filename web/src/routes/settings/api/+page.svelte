@@ -1,5 +1,5 @@
 <script lang="ts">
-	// API access, as the current settings page (public/app-integrations.js):
+	// API access, as the previous settings page:
 	// keys for other programs, each with a scope; a key opens only the
 	// external API, the slicer upload or the request page, nothing else.
 	import { onMount } from 'svelte';

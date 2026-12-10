@@ -13,7 +13,7 @@ const list = [
 	sp(5, 'Polymaker', 'PLA', 'PolyLite Blue', '3b82f6', 1000, 'Shelf A')
 ];
 
-// The same grouping as _spoolGroups() in public/app-spools.js.
+// The same grouping as _spoolGroups() in the previous interface.
 describe('spool groups', () => {
 	it('stacks spools of one brand, material, name and colour, least left first', () => {
 		const g = spoolGroups(list);

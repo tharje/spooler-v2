@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The service book, as public/app-service.js: one card per printer with its
+	// The service book, as the previous interface: one card per printer with its
 	// print hours and the parts that need service soonest. A card opens that
 	// printer's parts, logbook and error codes (/service/printer?id=…).
 	import { resolve } from '$app/paths';

@@ -1,5 +1,5 @@
 // What the spool page keeps while the app is open, as _spoolView in
-// public/app-spools.js: the search, the material, "low / empty", and which stacks are open.
+// the previous interface: the search, the material, "low / empty", and which stacks are open.
 import { SvelteSet } from 'svelte/reactivity';
 
 class SpoolsUi {

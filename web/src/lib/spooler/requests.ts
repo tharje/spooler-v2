@@ -1,4 +1,4 @@
-// Print requests as the queue's Inbox shows them, like public/app-requests.js:
+// Print requests as the queue's Inbox shows them, like the previous interface:
 // whoever handles requests meets the new and approved ones there, beside the
 // files sent from a slicer. Pure, so it is tested on its own.
 import type { PrintRequest, QueueJob } from './types';
@@ -75,7 +75,7 @@ export function requestSteps(stage: string): Step[] {
 export type RequestAction = 'withdraw' | 'remove' | 'inbox' | 'approve' | 'decline' | 'done' | 'unlink' | 'reopen' | 'delete';
 
 /**
- * The buttons a request gets, like public/app-requests.js. "mine" is whoever
+ * The buttons a request gets, like the previous interface. "mine" is whoever
  * asked; "list" is whoever handles requests while the queue is on (new and
  * approved ones are handled in its Inbox); "board" is the same while the
  * queue is off, so approving and declining happen here.

@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Print requests, as public/app-requests.js: anyone with "print.request" asks
+	// Print requests, as the previous interface: anyone with "print.request" asks
 	// for a print with a link and/or a model file or picture, and follows it to
 	// the end. Whoever has "requests.manage" sees everyone's: with the queue on,
 	// new and approved ones are handled in the queue's Inbox and the rest is

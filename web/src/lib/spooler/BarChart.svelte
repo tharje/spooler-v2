@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The Stats page's bar chart, as _renderStatsChart() in public/app-stats.js:
+	// The Stats page's bar chart, as _renderStatsChart() in the previous interface:
 	// one series in the theme's primary colour, bars at most 24 px wide with a
 	// rounded top, hairline grid lines. It is drawn at the card's real width, so
 	// the text keeps its size on a phone. Every bar's slot can be hovered and

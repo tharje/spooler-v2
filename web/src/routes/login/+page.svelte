@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Signing in, as public/login.html: the first start creates the first
+	// Signing in, as the previous interface: the first start creates the first
 	// account (it becomes the admin, /api/setup); after that, /api/login.
 	// Afterwards you land on the page you were going to (?next=).
 	import { onMount } from 'svelte';
