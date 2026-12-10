@@ -147,27 +147,87 @@ async def test_print_ended_closes_the_queued_job_with_its_end_state(tmp_path, en
     assert job["error"] == ("Nozzle clog" if status == "error" else None)
 
 
-async def test_a_queued_print_takes_its_reference_project_and_note_into_the_history(tmp_path):
+async def test_a_queued_print_labels_its_history_entry_after_the_write(tmp_path):
     import job_queue
-    import persistence
     features.set_enabled("job_queue", True)
     features.set_enabled("file_upload", True)
     await _queued_printing_job(tmp_path)
     job_id = job_queue.list_jobs()[0]["id"]
     job_queue.update_job(job_id, {"reference": "ORD-1042", "project": "Garmin", "note": "tree support"})
     state.publish("print_started", printer_id="p1", data={"filename": "a.gcode", "job_id": job_id})
-    await state.publish_now("print_ended", printer_id="p1", data={"end_state": "complete", "error": None})
+    await state.publish_now("print_ended", printer_id="p1",
+                            data={"end_state": "complete", "error": None})
+
     entry = {"id": "h1", "filename": "a.gcode", "queue_job_id": job_id}
-    await state.publish_now("print_logging", printer_id="p1", data={"entry": entry})
-    assert entry == {"id": "h1", "filename": "a.gcode", "queue_job_id": job_id,
-                     "reference": "ORD-1042", "project": "Garmin", "note": "tree support"}
-    # the entry is saved; a later change on the job follows it there
     persistence.append_history(entry)
+    await state.publish_now("print_record_changed", printer_id="p1", data={"print_id": "h1"})
+
+    saved = next(e for e in persistence.load_history() if e["id"] == "h1")
+    assert (saved["reference"], saved["project"], saved["note"]) == ("ORD-1042", "Garmin", "tree support")
+    assert job_queue.list_jobs()[0]["history_id"] == "h1"
+
+    # a later change on the job follows it there
     job_queue.update_job(job_id, {"reference": "ORD-1043"})
     saved = next(e for e in persistence.load_history() if e["id"] == "h1")
     assert saved["reference"] == "ORD-1043" and saved["project"] == "Garmin"
     job_queue.update_job(job_id, {"result": "failed"})               # the person's own verdict goes along too
     assert next(e for e in persistence.load_history() if e["id"] == "h1")["verdict"] == "failed"
+
+
+async def test_the_label_join_reads_the_saved_entry_and_never_the_live_one(tmp_path):
+    """The queue joins by queue_job_id in the stored entry: the dict the printer
+    built is not touched, and the join does not depend on an event arriving
+    before the write."""
+    import job_queue
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    await _queued_printing_job(tmp_path)
+    job_id = job_queue.list_jobs()[0]["id"]
+    job_queue.update_job(job_id, {"reference": "ORD-1042"})
+
+    # The same event before the write finds nothing and writes nothing.
+    await state.publish_now("print_record_changed", printer_id="p1", data={"print_id": "h1"})
+    assert persistence.load_history() == []
+
+    entry = {"id": "h1", "filename": "a.gcode", "queue_job_id": job_id, "revision": 0}
+    persistence.append_history(entry)
+    await state.publish_now("print_record_changed", printer_id="p1", data={"print_id": "h1"})
+
+    assert entry == {"id": "h1", "filename": "a.gcode", "queue_job_id": job_id, "revision": 0}
+    saved = persistence.load_history()[0]
+    assert saved["reference"] == "ORD-1042"
+
+
+async def test_a_print_without_a_history_row_does_not_leave_a_dangling_id(tmp_path):
+    """A queue print that was stopped before anything was written has no entry;
+    the job must not point at an id no page can open."""
+    import job_queue
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    await _queued_printing_job(tmp_path)
+    job_id = job_queue.list_jobs()[0]["id"]
+    state.publish("print_started", printer_id="p1", data={"filename": "", "job_id": job_id})
+    await state.publish_now("print_ended", printer_id="p1",
+                            data={"end_state": "cancelled", "error": None})
+    await state.publish_now("print_record_changed", printer_id="p1", data={"print_id": "h1"})
+
+    assert "history_id" not in job_queue.list_jobs()[0]
+    assert persistence.load_history() == []
+
+
+async def test_labelling_twice_does_not_keep_bumping_the_revision(tmp_path):
+    import job_queue
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    await _queued_printing_job(tmp_path)
+    job_id = job_queue.list_jobs()[0]["id"]
+    job_queue.update_job(job_id, {"reference": "ORD-1042"})
+    persistence.append_history({"id": "h1", "filename": "a.gcode", "queue_job_id": job_id})
+
+    for _ in range(2):
+        await state.publish_now("print_record_changed", printer_id="p1", data={"print_id": "h1"})
+
+    assert persistence.load_history()[0]["revision"] == 1
 
 
 async def test_the_entry_base_builds_is_labeled_and_announced(tmp_path, monkeypatch):
@@ -183,6 +243,12 @@ async def test_the_entry_base_builds_is_labeled_and_announced(tmp_path, monkeypa
     job_queue.update_job(job_id, {"reference": "ORD-1042"})
 
     monkeypatch.setattr("printers.base.get_spool_density", lambda printer_id: 1.24)
+    sent = []
+
+    async def fake_broadcast(msg):
+        sent.append(msg)
+
+    monkeypatch.setattr(state, "broadcast_to_browsers", fake_broadcast)
     seen = []
     off = prints.subscribe(lambda payload: seen.append(
         (payload["print_id"], [e["id"] for e in persistence.load_history()])))
@@ -204,6 +270,9 @@ async def test_the_entry_base_builds_is_labeled_and_announced(tmp_path, monkeypa
     assert entry["reference"] == "ORD-1042"
     assert job_queue.list_jobs()[0]["history_id"] == entry["id"]
     assert seen[-1][0] == entry["id"] and entry["id"] in seen[-1][1]
+    # The browser gets the stored, labelled record, not the dict built before it.
+    broadcast = next(m for m in sent if m["type"] == "history_entry")
+    assert broadcast["entry"]["reference"] == "ORD-1042"
 
 
 async def test_a_runout_notifies_the_print_registry():
@@ -216,9 +285,10 @@ async def test_a_runout_notifies_the_print_registry():
 
 
 async def test_a_print_not_from_the_queue_gets_no_labels(tmp_path):
-    entry = {"id": "h2", "filename": "manual.gcode"}
-    await state.publish_now("print_logging", printer_id="p9", data={"entry": entry})
-    assert entry == {"id": "h2", "filename": "manual.gcode"}
+    persistence.append_history({"id": "h2", "filename": "manual.gcode"})
+    await state.publish_now("print_record_changed", printer_id="p9", data={"print_id": "h2"})
+    assert persistence.load_history() == [
+        {"id": "h2", "filename": "manual.gcode", "revision": 0}]
 
 
 # ── auto-light ───────────────────────────────────────────────────────────────
