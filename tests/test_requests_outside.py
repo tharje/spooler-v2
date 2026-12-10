@@ -192,3 +192,40 @@ def test_a_queued_request_says_when_it_should_be_printed(monkeypatch):
     print_requests.act(req["id"], "link", "polly", job_id="j1")
     view = print_requests.public_view(req["token"])
     assert view["stage"] == "queued" and view["estimate"] == {"start": 100, "end": 7300}
+
+
+# ── the page itself: from the new frontend's files, not from public/ ─────────
+
+def test_the_request_page_comes_from_the_new_frontends_build(tmp_path, monkeypatch):
+    import http_handler
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "index.html").write_text("<!doctype html>")
+    (build / "ask.html").write_text("<!doctype html><title>from the build</title>")
+    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", build)
+    status, page = call("GET", "/ask")
+    assert status == 200 and b"from the build" in page
+
+
+def test_the_request_page_comes_from_web_static_without_a_build(tmp_path, monkeypatch):
+    import http_handler
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "ask.html").write_text("<!doctype html><title>from static</title>")
+    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path / "nothing-built")
+    monkeypatch.setattr(http_handler, "WEB_STATIC_DIR", static)
+    status, page = call("GET", "/ask")
+    assert status == 200 and b"from static" in page
+
+
+def test_the_request_page_is_sent_with_the_privacy_headers():
+    """The token is in the page's address: no referrer, no sniffing, never cached."""
+    h = object.__new__(http_handler.SPHandler)
+    h.command, h.path, h.request_version, h.requestline = "GET", "/ask", "HTTP/1.1", "GET /ask HTTP/1.1"
+    h.headers = type("H", (dict,), {"get": lambda self, k, d=None: dict.get(self, k, d)})({})
+    h.client_address = ("10.0.0.8", 1234)
+    h.rfile, h.wfile = io.BytesIO(b""), io.BytesIO()
+    h.server = type("S", (), {})()
+    h.do_GET()
+    head = h.wfile.getvalue().partition(b"\r\n\r\n")[0].decode()
+    assert "Referrer-Policy: no-referrer" in head and "X-Content-Type-Options: nosniff" in head and "no-cache" in head

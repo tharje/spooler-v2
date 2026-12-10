@@ -11,7 +11,8 @@ export default defineConfig({
 	server: {
 		proxy: {
 			'/api': process.env.SPOOLER_URL ?? 'http://localhost:8080',
-			'/changelog.json': process.env.SPOOLER_URL ?? 'http://localhost:8080'
+			'/changelog.json': process.env.SPOOLER_URL ?? 'http://localhost:8080',
+			'/ask': process.env.SPOOLER_URL ?? 'http://localhost:8080'
 		}
 	},
 	plugins: [
