@@ -69,6 +69,22 @@ def test_get_and_recent_read_the_history_newest_first():
     assert [r["print_id"] for r in prints.recent(5)] == ["h2", "h1"]
 
 
+def test_query_returns_filtered_records():
+    persistence.append_history({"id": "q1", "printer_id": "p1", "filename": "a.gcode",
+                                "material": "PLA", "timestamp": "2026-12-09T10:00:00",
+                                "end_state": "complete"})
+    persistence.append_history({"id": "q2", "printer_id": "p2", "filename": "b.gcode",
+                                "material": "PETG", "timestamp": "2026-12-09T11:00:00",
+                                "end_state": "error"})
+
+    records = prints.query(material="PLA")
+
+    assert [r["print_id"] for r in records] == ["q1"]
+    assert records[0]["ended_at"] == "2026-12-09T10:00:00"
+    assert records[0]["state"] == "finished" and records[0]["end_state"] == "complete"
+    assert [r["print_id"] for r in prints.query(result="error")] == ["q2"]
+
+
 def test_an_old_history_entry_without_a_job_id_is_still_readable():
     persistence.append_history({"id": "old", "filename": "old.gcode"})
     rec = prints.get("old")

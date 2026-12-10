@@ -144,6 +144,98 @@ def test_entries_without_an_id_get_their_own_row():
     assert len({e["id"] for e in history}) == 2
 
 
+# ── querying the history ────────────────────────────────────────────────────
+
+def _query_fixture():
+    entries = [
+        {"id": "a" * 32, "printer_id": "p1", "filename": "Cube.gcode", "reference": "042",
+         "material": "PLA", "timestamp": "2026-10-05T09:00:00", "end_state": "complete"},
+        {"id": "b" * 32, "printer_id": "p2", "filename": "box.gcode", "reference": "7",
+         "material": "PETG", "timestamp": "2026-10-06T10:00:00", "end_state": "error"},
+        {"id": "c" * 32, "printer_id": "p1", "filename": "old.gcode", "completed": False,
+         "timestamp": "2026-10-06T23:30:00"},
+        {"id": "d" * 32, "printer_id": None, "filename": "ancient.gcode"},
+        {"id": "e" * 32, "printer_id": None, "filename": "unattributed.gcode",
+         "timestamp": "2026-10-05T12:00:00", "end_state": "complete"},
+    ]
+    for entry in entries:
+        persistence.append_history(entry)
+    return entries
+
+
+def test_query_filters_and_order():
+    _query_fixture()
+    cases = [
+        ({}, ["a" * 32, "e" * 32, "b" * 32, "c" * 32]),
+        ({"printer_id": "p1"}, ["a" * 32, "c" * 32]),
+        ({"from_ts": "2026-10-06", "to_ts": "2026-10-06"}, ["b" * 32, "c" * 32]),
+        ({"result": "cancelled"}, ["c" * 32]),
+        ({"material": "PETG"}, ["b" * 32]),
+        ({"text": "cube"}, ["a" * 32]),
+        ({"reference": "7"}, ["b" * 32]),
+        ({"ended_after": "2026-10-06T09:00:00"}, ["b" * 32, "c" * 32]),
+        ({"newest_first": True}, ["c" * 32, "b" * 32, "e" * 32, "a" * 32]),
+        ({"newest_first": True, "limit": 1}, ["c" * 32]),
+    ]
+    for kwargs, expected in cases:
+        assert [e["id"] for e in persistence.query_history(**kwargs)] == expected, kwargs
+
+
+def test_query_by_visible_set_keeps_entries_without_a_printer():
+    _query_fixture()
+    assert [e["id"] for e in persistence.query_history(printer_ids={"p2"})] == [
+        "e" * 32, "b" * 32]
+    assert [e["id"] for e in persistence.query_history(printer_ids=set())] == ["e" * 32]
+
+
+def test_the_query_columns_follow_an_update():
+    print_id = "a" * 32
+    persistence.append_history({"id": print_id, "printer_id": "p1", "filename": "old.gcode",
+                                "reference": "1", "material": "PLA", "end_state": "complete",
+                                "timestamp": "2026-10-05T09:00:00"})
+
+    assert [e["id"] for e in persistence.query_history(material="PLA")] == [print_id]
+
+    assert persistence.update_history_entry(print_id, {
+        "filename": "new.gcode", "reference": "9", "material": "ABS", "end_state": "error"})
+
+    assert [e["id"] for e in persistence.query_history(material="ABS")] == [print_id]
+    assert [e["id"] for e in persistence.query_history(result="error")] == [print_id]
+    assert [e["id"] for e in persistence.query_history(text="new")] == [print_id]
+    assert [e["id"] for e in persistence.query_history(reference="9")] == [print_id]
+    assert persistence.query_history(material="PLA") == []
+
+
+def test_a_version_3_store_is_backfilled_for_queries(tmp_path):
+    db = tmp_path / "v3.db"
+    entry = {"id": "a", "printer_id": "p1", "timestamp": "2026-10-05T09:00:00",
+             "end_state": "error", "filename": "x.gcode", "material": "PLA"}
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                printer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'finished',
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta(key, value) VALUES ('history_imported', '1');
+            """
+        )
+        conn.execute("INSERT INTO prints(id, printer_id, state, data) VALUES (?, ?, ?, ?)",
+                     ("a", "p1", "finished", json.dumps(entry)))
+        conn.execute("PRAGMA user_version=3")
+        conn.commit()
+
+    assert [e["id"] for e in _for(db, tmp_path).query(printer_id="p1", result="error")] == ["a"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+        assert conn.execute(
+            "SELECT result, filename, material FROM prints").fetchone() == ("error", "x.gcode", "PLA")
+
+
 # ── the running print ───────────────────────────────────────────────────────
 
 def _acct(print_id, **fields):
