@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -670,9 +671,6 @@ def _read_legacy(legacy_file: Path, what: str) -> list | None:
         raw = legacy_file.read_bytes()
     except FileNotFoundError:
         return []
-    except OSError as e:
-        _log.warning("[Store] Could not read %s (%s); leaving it alone", legacy_file.name, e)
-        return None
     return _parse_legacy(raw, legacy_file, what)
 
 
@@ -690,9 +688,11 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
     it already has). A stat check skips the read when the file did not change;
     the digest tells a rewrite with the same content from new entries.
 
-    The flag is written even when the file is missing, so a restore while
-    stopped does not import a file behind the store's back. A corrupt file is
-    not flagged, so a fixed one is picked up on the next start.
+    The flag is written even when the file is missing; a file that appears
+    later is imported then, because that is how a 2.x run (or a copy while
+    Spooler was stopped) leaves its prints. A backup restore goes through
+    ``after_restore``, which imports the restored file in the same step. A
+    corrupt file is not flagged, so a fixed one is picked up on the next start.
     """
     imported_before = conn.execute(
         "SELECT 1 FROM meta WHERE key = ?", (_IMPORTED_KEY,)).fetchone() is not None
@@ -704,19 +704,13 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
                 conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                              (_IMPORTED_KEY, "1"))
         return 0
-    except OSError as e:
-        _log.warning("[Store] Could not read %s (%s); leaving it alone", history_file.name, e)
-        return 0
-    stat_key = f"{stat.st_mtime_ns}:{stat.st_size}"
+    # ctime catches a copy that preserved mtime (cp -p, rsync -t).
+    stat_key = f"{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}"
     stored_digest = _meta(conn, _IMPORTED_DIGEST_KEY)
     if imported_before and stored_digest is not None \
             and _meta(conn, _IMPORTED_STAT_KEY) == stat_key:
         return 0
-    try:
-        raw = history_file.read_bytes()
-    except OSError as e:
-        _log.warning("[Store] Could not read %s (%s); leaving it alone", history_file.name, e)
-        return 0
+    raw = history_file.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if imported_before and stored_digest == digest:
         with conn:
@@ -743,20 +737,25 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
             )
             imported += cur.rowcount
         if max_entries > 0:
-            count = conn.execute(
-                "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
-            overflow = max(0, count - max_entries)
-            if overflow:
-                conn.execute(
-                    "DELETE FROM prints WHERE seq IN "
-                    "(SELECT seq FROM prints WHERE state != 'running' ORDER BY seq LIMIT ?)",
-                    (overflow,))
-        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                     (_IMPORTED_KEY, "1"))
-        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                     (_IMPORTED_DIGEST_KEY, digest))
-        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                     (_IMPORTED_STAT_KEY, stat_key))
+            rows = conn.execute(
+                "SELECT seq, data FROM prints WHERE state != 'running'").fetchall()
+            overflow = len(rows) - max_entries
+            if overflow > 0:
+                # Oldest print time first, not seq: a re-imported row gets a new
+                # seq, so seq would keep a stale old print and drop a newer one.
+                def _ended_at(row) -> float:
+                    try:
+                        value = json.loads(row[1]).get("timestamp")
+                        return datetime.fromisoformat(str(value)).timestamp() if value else 0
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return 0
+
+                drop = sorted(rows, key=lambda row: (_ended_at(row), row[0]))[:overflow]
+                conn.executemany("DELETE FROM prints WHERE seq = ?",
+                                 [(row[0],) for row in drop])
+        for key, value in ((_IMPORTED_KEY, "1"), (_IMPORTED_DIGEST_KEY, digest),
+                           (_IMPORTED_STAT_KEY, stat_key)):
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value))
     if imported:
         _log.info("[Store] Imported %d history entr%s from %s",
                   imported, "y" if imported == 1 else "ies", history_file.name)

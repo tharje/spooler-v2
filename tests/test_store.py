@@ -81,12 +81,20 @@ def test_new_entries_without_ids_are_imported_without_duplicating():
 def test_a_store_from_before_the_digest_still_picks_up_a_new_entry():
     persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
     persistence.load_history()
+    # A released store had the import flag and nothing else.
     with sqlite3.connect(persistence.STORE_FILE) as conn:
-        conn.execute("DELETE FROM meta WHERE key LIKE 'history_imported_%'")
+        conn.execute("DELETE FROM meta WHERE key != 'history_imported'")
 
     persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}, {"id": "b" * 32}]))
 
     assert [e["id"] for e in _restarted().load_history()] == ["a" * 32, "b" * 32]
+
+
+def test_a_history_file_that_appears_after_the_first_start_is_imported():
+    assert persistence.load_history() == []
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
+
+    assert [e["id"] for e in _restarted().load_history()] == ["a" * 32]
 
 
 def test_a_reimport_respects_the_history_cap(monkeypatch):
@@ -98,6 +106,22 @@ def test_a_reimport_respects_the_history_cap(monkeypatch):
 
     persistence.HISTORY_FILE.write_text(json.dumps([
         {"id": "a" * 32}, {"id": "b" * 32}, {"id": "c" * 32},
+    ]))
+
+    assert [e["id"] for e in _restarted().load_history()] == ["b" * 32, "c" * 32]
+
+
+def test_a_reimport_keeps_the_newest_prints_by_time_not_insertion_order(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    persistence.append_history({"id": "b" * 32, "timestamp": "2026-10-06T09:00:00"})
+    persistence.append_history({"id": "c" * 32, "timestamp": "2026-10-07T09:00:00"})
+
+    # 2.x's stale file ends with an old print. It must not push b out just
+    # because its row got the newest seq during the merge.
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"id": "b" * 32, "timestamp": "2026-10-06T09:00:00"},
+        {"id": "c" * 32, "timestamp": "2026-10-07T09:00:00"},
+        {"id": "a" * 32, "timestamp": "2026-10-01T09:00:00"},
     ]))
 
     assert [e["id"] for e in _restarted().load_history()] == ["b" * 32, "c" * 32]
