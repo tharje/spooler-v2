@@ -31,7 +31,7 @@ for _ in $(seq 1 60); do
 done
 [ -n "$body" ] || fail "/api/health did not answer within 60 s"
 
-expected="$(python3 -c "import json; print(json.load(open('public/changelog.json'))[0]['version'])")"
+expected="$(python3 -c "import json; print(json.load(open('changelog.json'))[0]['version'])")"
 python3 - "$body" "$expected" <<'PY' || fail "unexpected /api/health answer"
 import json, sys
 d = json.loads(sys.argv[1])
