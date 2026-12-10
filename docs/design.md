@@ -80,6 +80,13 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 - A destructive action always asks first, with the shared confirm dialog (`ask()`).
 - Results show as a toast (svelte-sonner): short, one line where possible.
 
+### Plugin slots (proposal)
+
+Plugin-provided UI follows the slot contract in `docs/frontend-compatibility.md`: the server
+describes a slot, Spooler's own components render it, and a plugin never injects HTML or JavaScript
+into a core slot. Everything a slot renders follows this guide (light and dark, 360 px, theme
+tokens, labels). Custom elements and iframes are the explicit escape hatch from #182.
+
 ## CSS rules
 
 - No inline `style` attributes.
