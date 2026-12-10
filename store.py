@@ -3,8 +3,10 @@
 One connection, WAL, and the schema version in ``PRAGMA user_version``. The
 ``prints`` table holds one row per print: a finished print (the list that used
 to be ``history.json``) and, while one is running, that print's session row
-with ``state = 'running'``. ``history.json`` is read once, on first open, and
-never written again; see ``persistence`` for the functions callers use.
+with ``state = 'running'``. ``history.json`` is imported on first open and
+never written; a start after a 2.x downgrade merges the entries that file
+gained (by id, never overwriting); see ``persistence`` for the functions
+callers use.
 
 ``Store`` is the value object for one data directory: the paths and the history
 cap, plus the history/running-print operations. ``persistence`` constructs and
@@ -39,6 +41,8 @@ import ledger_store
 SCHEMA_VERSION = 3
 
 _IMPORTED_KEY = "history_imported"
+_IMPORTED_DIGEST_KEY = "history_imported_digest"
+_IMPORTED_STAT_KEY = "history_imported_stat"
 _ACTIVE_IMPORTED_KEY = "active_prints_imported"
 _LEDGER_IMPORTED_KEY = "ledger_imported"
 
@@ -646,15 +650,11 @@ def _with_id(entry: dict, *, stable: bool = False) -> dict:
     return {**entry, "id": _import_id(entry) if stable else uuid.uuid4().hex}
 
 
-def _read_legacy(legacy_file: Path, what: str) -> list | None:
+def _parse_legacy(raw: bytes, legacy_file: Path, what: str) -> list | None:
     """A 2.x JSON list, or None when it can't be read (retry next start)."""
     try:
-        raw = legacy_file.read_text()
-    except FileNotFoundError:
-        return []
-    try:
         entries = json.loads(raw)
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
         _log.warning("[Store] Could not read %s (%s); leaving it alone", legacy_file.name, e)
         return None
     if not isinstance(entries, list):
@@ -664,17 +664,66 @@ def _read_legacy(legacy_file: Path, what: str) -> list | None:
     return entries
 
 
-def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: int) -> int:
-    """Import history.json if this store has not done it yet. Returns the count.
+def _read_legacy(legacy_file: Path, what: str) -> list | None:
+    """A 2.x JSON list, or None when it can't be read (retry next start)."""
+    try:
+        raw = legacy_file.read_bytes()
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        _log.warning("[Store] Could not read %s (%s); leaving it alone", legacy_file.name, e)
+        return None
+    return _parse_legacy(raw, legacy_file, what)
 
-    The flag is written even when the file is missing, so a file that appears
-    later (a restore while stopped, say) is not imported behind the store's
-    back. A corrupt file is not flagged, so a fixed one is picked up on the
-    next start.
+
+def _meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: int) -> int:
+    """Import history.json, and re-import entries a 2.x downgrade appended.
+
+    The first import runs once; the file is never written. A 2.x downgrade
+    appends to the same file, so a later start merges only the ids the store
+    does not have yet (`INSERT OR IGNORE`: the store never overwrites a print
+    it already has). A stat check skips the read when the file did not change;
+    the digest tells a rewrite with the same content from new entries.
+
+    The flag is written even when the file is missing, so a restore while
+    stopped does not import a file behind the store's back. A corrupt file is
+    not flagged, so a fixed one is picked up on the next start.
     """
-    if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_IMPORTED_KEY,)).fetchone():
+    imported_before = conn.execute(
+        "SELECT 1 FROM meta WHERE key = ?", (_IMPORTED_KEY,)).fetchone() is not None
+    try:
+        stat = history_file.stat()
+    except FileNotFoundError:
+        if not imported_before:
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                             (_IMPORTED_KEY, "1"))
         return 0
-    entries = _read_legacy(history_file, "history")
+    except OSError as e:
+        _log.warning("[Store] Could not read %s (%s); leaving it alone", history_file.name, e)
+        return 0
+    stat_key = f"{stat.st_mtime_ns}:{stat.st_size}"
+    stored_digest = _meta(conn, _IMPORTED_DIGEST_KEY)
+    if imported_before and stored_digest is not None \
+            and _meta(conn, _IMPORTED_STAT_KEY) == stat_key:
+        return 0
+    try:
+        raw = history_file.read_bytes()
+    except OSError as e:
+        _log.warning("[Store] Could not read %s (%s); leaving it alone", history_file.name, e)
+        return 0
+    digest = hashlib.sha256(raw).hexdigest()
+    if imported_before and stored_digest == digest:
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                         (_IMPORTED_STAT_KEY, stat_key))
+        return 0
+    entries = _parse_legacy(raw, history_file, "history")
     if entries is None:
         return 0
     if len(entries) > max_entries:
@@ -693,8 +742,21 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
                 (entry["id"], entry.get("printer_id"), json.dumps(entry)),
             )
             imported += cur.rowcount
+        if max_entries > 0:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
+            overflow = max(0, count - max_entries)
+            if overflow:
+                conn.execute(
+                    "DELETE FROM prints WHERE seq IN "
+                    "(SELECT seq FROM prints WHERE state != 'running' ORDER BY seq LIMIT ?)",
+                    (overflow,))
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                      (_IMPORTED_KEY, "1"))
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                     (_IMPORTED_DIGEST_KEY, digest))
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                     (_IMPORTED_STAT_KEY, stat_key))
     if imported:
         _log.info("[Store] Imported %d history entr%s from %s",
                   imported, "y" if imported == 1 else "ies", history_file.name)
@@ -720,7 +782,11 @@ def _read_active_file(path: Path) -> dict | None:
 
 
 def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path) -> int:
-    """Import spoolman_ledger.json once; the same one-way rule as history.json."""
+    """Import spoolman_ledger.json once and leave it alone.
+
+    Unlike history.json, ledger rows are never re-imported: a downgrade writes
+    to this file too and would need reconciling by hand, which the README says.
+    """
     if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_LEDGER_IMPORTED_KEY,)).fetchone():
         return 0
     entries = _read_legacy(ledger_file, "ledger")

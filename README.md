@@ -252,7 +252,7 @@ Settings → **Backup** lets you download a zip of what Spooler keeps, and resto
 - download `GET /api/history/export`, or in the container run `docker compose exec spooler python3 server.py --export-history history.json`;
 - put the file at `DATA_DIR/history.json`, next to `spooler.db`. 2.x reads that file and ignores the database.
 
-Prints recorded after the export exist only in the database.
+Prints recorded after the export exist only in the database. When 3.0 starts again after the 2.x run, it imports the prints 2.x added to `history.json` by id; it never overwrites a print it already has, and leaves the file as 2.x wrote it.
 
 The export covers history only. The Spoolman retry ledger also lives in `spooler.db` in 3.0; 2.x reads `DATA_DIR/spoolman_ledger.json`, which the 3.x one-time import leaves untouched and therefore stale. Before downgrading, reconcile that ledger by hand (or remove `spoolman_ledger.json` so 2.x starts with an empty one) so 3.x deductions are not sent to Spoolman again.
 
