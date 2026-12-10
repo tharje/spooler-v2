@@ -53,3 +53,8 @@ def test_a_page_the_build_no_longer_matches_stops_the_build():
 
 def test_the_demo_is_built_for_its_address_on_github_pages():
     assert build_demo.BASE == "/spooler-v2/demo"
+
+
+def test_the_request_page_is_not_part_of_the_demo():
+    """It asks a Spooler server for prints; the demo has none, so the page would only fail."""
+    assert {"ask.html", "sw.js", "manifest.json"} <= build_demo.LEAVE_OUT
