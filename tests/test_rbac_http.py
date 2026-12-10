@@ -346,6 +346,108 @@ def test_admin_diagnostics_cover_all_printers(two_printers):
 
     assert status == 200
     assert "Hidden print" in report and "printer_2" in report
+def _print_history(entry_id, printer_id, filename, owner=None):
+    import persistence
+    persistence.append_history({
+        "id": entry_id, "timestamp": "2026-12-09T10:00:00", "printer_id": printer_id,
+        "printer_name": printer_id, "filename": filename, "end_state": "complete",
+        "filament_g": 1.0, "print_time_s": 60, "owner": owner,
+    })
+
+
+def test_history_lists_only_visible_printers(two_printers):
+    import persistence
+    _print_history("a" * 32, "p1", "mine.gcode")
+    _print_history("b" * 32, "p2", "theirs.gcode")
+    worker = _restricted_user()
+
+    status, data = _call("GET", "/api/history", worker)
+    users.create_user("boss", "secret1", "admin")
+    admin_status, admin_data = _call("GET", "/api/history", _session("boss"))
+
+    assert status == 200 and [e["filename"] for e in data] == ["mine.gcode"]
+    assert admin_status == 200 and len(admin_data) == 2
+    assert [e["filename"] for e in persistence.load_history()] == ["mine.gcode", "theirs.gcode"]
+
+
+def test_the_me_stats_only_count_visible_printers(two_printers):
+    _print_history("a" * 32, "p1", "mine.gcode", owner="worker")
+    _print_history("b" * 32, "p2", "theirs.gcode", owner="worker")
+    worker = _restricted_user()
+
+    status, data = _call("GET", "/api/me", worker)
+
+    assert status == 200 and data["stats"]["prints"] == 1
+
+
+def test_stats_and_the_csv_only_count_visible_printers(two_printers):
+    _print_history("a" * 32, "p1", "mine.gcode")
+    _print_history("b" * 32, "p2", "theirs.gcode")
+    worker = _restricted_user()
+
+    status, data = _call("GET", "/api/stats?from=2026-01-01&to=2026-12-31", worker)
+    status_csv, _, body = _raw_call("GET", "/api/history.csv?from=2026-01-01&to=2026-12-31", worker)
+
+    assert status == 200 and set(data["by_printer"]) == {"p1"}
+    assert status_csv == 200 and b"mine.gcode" in body and b"theirs.gcode" not in body
+
+
+def test_a_hidden_prints_reference_cannot_be_changed(two_printers):
+    import persistence
+    _print_history("b" * 32, "p2", "theirs.gcode")
+    worker = _restricted_user()
+
+    status, _ = _call("PATCH", f"/api/history/{'b' * 32}", worker, {"reference": "1"})
+
+    assert status == 404 and persistence.load_history()[0].get("reference") is None
+
+
+def test_history_pictures_need_visibility_of_the_prints_printer(two_printers):
+    import persistence
+    _print_history("a" * 32, "p1", "mine.gcode")
+    _print_history("b" * 32, "p2", "theirs.gcode")
+    assert persistence.save_snapshot("a" * 32, b"mine")
+    assert persistence.save_snapshot("b" * 32, b"theirs")
+    worker = _restricted_user()
+
+    status, _, body = _raw_call("GET", f"/api/snapshot/{'a' * 32}", worker)
+    hidden, _, hidden_body = _raw_call("GET", f"/api/snapshot/{'b' * 32}", worker)
+
+    assert status == 200 and body == b"mine"
+    assert hidden == 404 and b"theirs" not in hidden_body
+
+
+def test_the_thumbnail_of_a_hidden_printer_is_not_fetched(two_printers, monkeypatch):
+    import http_proxy
+    import state
+
+    class _Connection:
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            class _Response:
+                status = 200
+
+                def read(self, *args):
+                    return b"png"
+
+                def getheader(self, *args):
+                    return "image/png"
+
+            return _Response()
+
+        def close(self):
+            pass
+
+    p2 = state.printers["p2"]
+    p2.printer_type, p2.ip = "cc1", "192.0.2.20"
+    monkeypatch.setattr(http_proxy.http.client, "HTTPConnection", lambda *a, **k: _Connection())
+    worker = _restricted_user()
+
+    status, _, _ = _raw_call("GET", "/api/thumbnail/p2/x.gcode", worker)
+
+    assert status == 404
 
 
 def test_per_user_printer_override_in_api(two_printers):

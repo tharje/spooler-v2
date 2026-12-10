@@ -28,8 +28,9 @@ DEMO = ROOT / "docs" / "demo"
 BASE = "/spooler-v2/demo"
 # The demo's own files; everything else in docs/demo/ is the build of web/.
 OWN = {"demo-shim.js", "demo.css", "demo-data.js", "data", "README.md"}
-# Not in the demo: there is no server behind it, so no installed app, service worker or push.
-LEAVE_OUT = {"sw.js", "manifest.json"}
+# Not in the demo: there is no server behind it, so no installed app, service worker or push, and the
+# request page (ask.html) has nothing to ask.
+LEAVE_OUT = {"sw.js", "manifest.json", "ask.html"}
 
 
 def page_html(html: str) -> str:

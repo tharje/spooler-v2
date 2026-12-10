@@ -1116,7 +1116,8 @@ class PrinterConnection:
             loop = asyncio.get_running_loop()
             if await loop.run_in_executor(None, save_snapshot, entry_id, jpeg) and \
                await loop.run_in_executor(None, update_history_entry, entry_id, {"snapshot": True}):
-                await state.broadcast_to_browsers({"type": "history_snapshot", "id": entry_id})
+                await state.broadcast_to_browsers(
+                    {"type": "history_snapshot", "id": entry_id, "printer_id": self.id})
             else:
                 from persistence import delete_snapshots
                 delete_snapshots([entry_id])   # entry vanished meanwhile
