@@ -32,6 +32,14 @@ Sign in on Spooler (http://localhost:8080) first. The session cookie belongs to 
 - `src/routes/layout.css`: the theme: Spooler's dark colours and orange accent
 - `static/icon.svg`: Spooler's logo
 
+## Compatibility with 3.0
+
+The 2.5 build is the compatibility anchor. 3.0 keeps the 2.5 API and ports for one minor and
+adds plugin UI only through a versioned, additive `/api/ui` slot contract. The frontend must treat
+a missing `/api/ui` as contract 0 (no slots) and ignore unknown slots, components and fields; no
+page may depend on a 3.0-only field. The full design, branch rule and the two mock profiles are in
+[`docs/frontend-compatibility.md`](../docs/frontend-compatibility.md).
+
 ## Testing without a printer
 
 The buttons send real commands. To try them safely, start the mock Spooler (`python scripts/mock_spooler.py`, made-up printers and data) and point the dev server at it: `SPOOLER_URL=http://localhost:8090 VITE_SPOOLER_WS=ws://localhost:8091/ npm run dev`.
