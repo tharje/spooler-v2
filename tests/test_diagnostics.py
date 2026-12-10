@@ -60,3 +60,13 @@ def test_report_names_a_network_data_directory(monkeypatch, tmp_path):
 
     monkeypatch.setattr(diagnostics.store, "filesystem_type", lambda path, *a: "ext4")
     assert "Data store filesystem: ext4" in diagnostics.build_report()
+
+
+def test_report_says_when_filesystem_detection_is_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(diagnostics.persistence, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(diagnostics.store, "filesystem_type", lambda path, *a: None)
+
+    report = diagnostics.build_report()
+
+    assert ("Data store filesystem: unknown "
+            "(filesystem detection is not available on this platform)") in report

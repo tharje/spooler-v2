@@ -421,6 +421,44 @@ def test_filesystem_type_is_none_without_proc(tmp_path):
     assert store.filesystem_type(tmp_path, tmp_path / "missing") is None
 
 
+def test_macos_mounts_pick_the_longest_mount():
+    output = (
+        "/dev/disk3s1 on / (apfs, local, journaled)\n"
+        "server:/export on /Volumes/nas (nfs, nodev)\n"
+        "//sam@server/share on /Volumes/My Share (smbfs, nodev, nosuid)\n"
+        "map auto_home on /System/Volumes/Data/home (autofs, automounted)\n"
+    )
+
+    assert store._macos_filesystem_type(Path("/Users/sam"), output) == "apfs"
+    assert store._macos_filesystem_type(Path("/Volumes/nas/projects/x"), output) == "nfs"
+    assert store._macos_filesystem_type(Path("/Volumes/My Share/x.gcode"), output) == "smbfs"
+    assert store._macos_filesystem_type(Path("/nfs-only/x"), "server:/x on /nfs-only (nfs)\n") == "nfs"
+    assert store._macos_filesystem_type(Path("/nowhere"), "") is None
+
+
+def test_windows_drive_types_map_remote_and_local():
+    assert store._windows_filesystem_type(Path("C:/data"), lambda root: 3) == "local"
+    assert store._windows_filesystem_type(Path("E:/usb"), lambda root: 2) == "local"
+    assert store._windows_filesystem_type(Path("Z:/share"), lambda root: 4) == "remote"
+    assert store._windows_filesystem_type(Path(r"\\server\share\data"), lambda root: 0) == "remote"
+    assert store._windows_filesystem_type(Path("Q:/gone"), lambda root: 1) is None
+
+
+def test_network_filesystems_include_the_platform_names():
+    assert {"remote", "afpfs", "webdav"} <= store.NETWORK_FILESYSTEMS
+
+
+def test_filesystem_type_uses_the_platform_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(store.sys, "platform", "darwin")
+    monkeypatch.setattr(store, "_macos_filesystem_type", lambda path: "smbfs")
+    assert store.filesystem_type(tmp_path) == "smbfs"
+    assert store.network_filesystem(tmp_path) == "smbfs"
+
+    monkeypatch.setattr(store.sys, "platform", "win32")
+    monkeypatch.setattr(store, "_windows_filesystem_type", lambda path: "remote")
+    assert store.filesystem_type(tmp_path) == "remote"
+
+
 def test_backup_to_makes_one_clean_copy(tmp_path):
     persistence.append_history({"id": "a" * 32, "filename": "a.gcode", "printer_id": "p1"})
     ledger.add("a" * 32, "p1", 7, 1.0, 30.0)
