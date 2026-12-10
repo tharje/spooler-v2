@@ -20,7 +20,9 @@ HISTORY_FILE  = DATA_DIR / "history.json"
 TRAY_MAP_FILE = DATA_DIR / "tray_map.json"
 RAW_DIR       = DATA_DIR / "raw"
 
-CHANGELOG_FILE = Path(__file__).parent / "public" / "changelog.json"
+# The version, and what the footer's "what's new" shows. At the repo root so release
+# tooling and either frontend read the same file.
+CHANGELOG_FILE = Path(__file__).parent / "changelog.json"
 
 
 def current_version() -> str:

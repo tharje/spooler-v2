@@ -805,7 +805,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             # favicon, kofi logo, etc. rendered without /spoolman/ prefix).
             path_part = self.path.lstrip("/").split("?")[0] or "index.html"
             local = PUBLIC_DIR / path_part
-            if local.is_file():
+            if path_part == "changelog.json":
+                self._serve_file(persistence.CHANGELOG_FILE)     # the footer's "what's new"
+            elif local.is_file():
                 super().do_GET()
             elif proxy_spoolman_enabled() and Path(path_part).suffix:
                 self._proxy_spoolman_ui("GET", self.path.split("?")[0])
