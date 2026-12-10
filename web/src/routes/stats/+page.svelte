@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Stats & history, as public/app-stats.js: an overview of a period (totals,
+	// Stats & history, as the previous interface: an overview of a period (totals,
 	// a chart per day, week or month, filament by material and printer, how
 	// prints ended and why they stopped) and the list of every print in it.
 	// The numbers come from /api/stats; the list is /api/history, filtered here.

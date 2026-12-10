@@ -1,5 +1,5 @@
 <script lang="ts">
-	// A printer's error codes, as the panel in public/app-service.js: the
+	// A printer's error codes, as the panel in the previous interface: the
 	// errors it reported in past prints, and the code reference for its type,
 	// searchable by number. A code asked for (from the printer card) is opened,
 	// marked and scrolled to.

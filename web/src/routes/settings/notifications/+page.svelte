@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Notifications, as the current settings page (public/app-settings.js). An
+	// Notifications, as the previous settings page. An
 	// admin (settings.manage) edits the shared setup: channels, thresholds,
 	// pictures and the events those channels get; their own devices follow it.
 	// Everyone else picks only which events reach their own devices and channels.

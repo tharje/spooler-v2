@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The spools in Spoolman, as public/app-spools.js: what is left of each kind,
+	// The spools in Spoolman, as the previous interface: what is left of each kind,
 	// which printer it is on, the deductions still waiting for Spoolman, and
 	// adding or removing a spool.
 	import { onMount } from 'svelte';

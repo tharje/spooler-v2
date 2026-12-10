@@ -1,4 +1,4 @@
-// The spool page's logic, as public/app-spools.js: spools of one kind stacked
+// The spool page's logic, as the previous interface: spools of one kind stacked
 // together, what is low or empty, the filters, where each spool is, and the
 // deductions still waiting for Spoolman. Pure, so it is tested on its own.
 import type { Spool } from './types';

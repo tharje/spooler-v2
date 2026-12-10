@@ -1,6 +1,6 @@
 <script lang="ts">
 	// One webhook or power button's editor, as _buttonEditorHtml() in
-	// public/app-settings.js. Its fields are local state, so a background
+	// the previous interface. Its fields are local state, so a background
 	// refresh of the button list never wipes what is being typed (#133).
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { Button } from '#lib/components/ui/button/index.js';

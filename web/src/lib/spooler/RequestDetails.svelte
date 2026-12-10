@@ -1,5 +1,5 @@
 <script lang="ts">
-	// What a print request says, like _reqDetailsHtml() in public/app-requests.js:
+	// What a print request says, like _reqDetailsHtml() in the previous interface:
 	// when it's needed and when it should be printed, the link, colour, material
 	// and number, the note, pictures and files, the queue job, the reply and a
 	// problem. Shared by the queue's Inbox card and the Requests page; compact

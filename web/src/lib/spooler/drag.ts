@@ -1,5 +1,5 @@
 // Dragging cards on the queue board, for mouse and touch alike, as the pointer
-// code in public/app-queue.js: a mouse drags once it has moved a few pixels, a
+// code in the previous interface: a mouse drags once it has moved a few pixels, a
 // finger after holding the card for a moment, so the page still scrolls.
 // A card has data-drag and data-job; a drop zone has data-drop (and
 // data-printer for a printer's lane). Buttons and fields in a card never drag.

@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Spools of one kind as one stack, like the groups in renderSpoolPanel()
-	// (public/app-spools.js): colour, brand and name, material, how many reels,
+	// (the previous interface): colour, brand and name, material, how many reels,
 	// which printers, what is left; it opens to the reels, each removable.
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Collapsible from '#lib/components/ui/collapsible/index.js';

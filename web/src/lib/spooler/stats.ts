@@ -1,4 +1,4 @@
-// The Stats page's logic, as public/app-stats.js: the period and filters, the
+// The Stats page's logic, as the previous interface: the period and filters, the
 // print list, and the words and numbers it shows. The totals and the chart's
 // series come from /api/stats (stats.py); this only draws them.
 import { categoryLabel, initiatorLabel } from './view';

@@ -1,5 +1,5 @@
 <script lang="ts">
-	// "Me": the signed-in user's own page, as public/app-me.js: who I am, my
+	// "Me": the signed-in user's own page, as the previous interface: who I am, my
 	// prints and records, milestones, what I may do, notifications and devices,
 	// my queue jobs and commands, and the account.
 	import { onMount } from 'svelte';

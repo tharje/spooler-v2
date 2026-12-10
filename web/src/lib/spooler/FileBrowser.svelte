@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The files on a printer: print one (with options), queue it, delete it, or
-	// upload a new one. Like the file browser in public/app-files.js.
+	// upload a new one. Like the file browser in the previous interface.
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Checkbox } from '#lib/components/ui/checkbox/index.js';

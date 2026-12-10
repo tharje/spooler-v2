@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Users and roles, as public/app-users.js. Shown to users.manage; every
+	// Users and roles, as the previous interface. Shown to users.manage; every
 	// write goes through /api/users and /api/roles, which the server guards too.
 	import { onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';

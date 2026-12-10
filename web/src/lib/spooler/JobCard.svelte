@@ -1,7 +1,7 @@
 <script lang="ts">
 	// One queue job, in the list and on the board: what the file is, what it
 	// needs, where it is, and what can be done with it. Like _jobHtml() in
-	// public/app-queue.js; the actions only show to those the server lets do them.
+	// the previous interface; the actions only show to those the server lets do them.
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';

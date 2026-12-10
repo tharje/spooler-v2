@@ -1,4 +1,4 @@
-// The queue page's logic, as public/app-queue.js has it: the schedule, the
+// The queue page's logic, as the previous interface had it: the schedule, the
 // filters, the texts on a job card, and how jobs split into the list's
 // sections and the board's columns. Pure, so it is tested on its own.
 import type { QueueJob, QueueTool } from './types';
@@ -256,7 +256,7 @@ export function projectColours(names: string[]): Record<string, number> {
 }
 
 /** "Done ~14:30", "Done tomorrow 02:10" or "Done Dec 9, 08:10" for a time in ms,
- *  at least a minute ahead, like formatFinishAt() in public/app-core.js. */
+ *  at least a minute ahead, like formatFinishAt() in the previous interface. */
 export function finishAt(ms: number, now = Date.now()): string {
 	const at = new Date(Math.max(ms, now + 60_000));
 	const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
