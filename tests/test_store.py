@@ -24,7 +24,7 @@ def test_appending_writes_a_row_and_not_the_json_file():
     assert not persistence.HISTORY_FILE.exists()
 
 
-def test_legacy_history_is_imported_once_and_left_untouched():
+def test_legacy_history_is_imported_and_left_untouched():
     entries = [{"id": "a" * 32, "filename": "a.gcode"}, {"filename": "old.gcode"}]
     persistence.HISTORY_FILE.write_text(json.dumps(entries))
     before = persistence.HISTORY_FILE.read_text()
@@ -35,9 +35,117 @@ def test_legacy_history_is_imported_once_and_left_untouched():
     assert len(loaded[1]["id"]) == 32          # backfilled on import, as the old migration did
     assert persistence.HISTORY_FILE.read_text() == before
 
-    # The import is a one-way door: editing the file afterwards changes nothing.
-    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "b" * 32, "filename": "b.gcode"}]))
-    assert persistence.load_history() == loaded
+
+def _restarted() -> store.Store:
+    """A fresh store object, the way the next start opens the same files."""
+    return store.Store(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                       persistence.LEDGER_FILE, persistence.ACTIVE_FILE,
+                       persistence.HISTORY_MAX_ENTRIES)
+
+
+def test_new_entries_from_a_2x_downgrade_are_imported_without_overwriting():
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"id": "a" * 32, "filename": "a.gcode"},
+        {"filename": "old.gcode"},
+    ]))
+    imported = persistence.load_history()
+    assert [e["filename"] for e in imported] == ["a.gcode", "old.gcode"]
+
+    # 2.x ran on the exported file: it appended b and edited a (which must not
+    # overwrite what 3.x has), while old's id stays deterministic.
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"id": "a" * 32, "filename": "a-edited-in-2x.gcode"},
+        {"filename": "old.gcode"},
+        {"id": "b" * 32, "filename": "b.gcode"},
+    ]))
+
+    after = _restarted().load_history()
+
+    assert [e["filename"] for e in after] == ["a.gcode", "old.gcode", "b.gcode"]
+    assert [e["id"] for e in after[:2]] == [e["id"] for e in imported]
+
+
+def test_new_entries_without_ids_are_imported_without_duplicating():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"filename": "old.gcode"}]))
+    assert len(persistence.load_history()) == 1
+
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"filename": "old.gcode"}, {"filename": "new.gcode"},
+    ]))
+
+    after = _restarted().load_history()
+    assert [e["filename"] for e in after] == ["old.gcode", "new.gcode"]
+    assert all(len(e["id"]) == 32 for e in after)
+
+
+def test_a_store_from_before_the_digest_still_picks_up_a_new_entry():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
+    persistence.load_history()
+    # A released store had the import flag and nothing else.
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        conn.execute("DELETE FROM meta WHERE key != 'history_imported'")
+
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}, {"id": "b" * 32}]))
+
+    assert [e["id"] for e in _restarted().load_history()] == ["a" * 32, "b" * 32]
+
+
+def test_a_history_file_that_appears_after_the_first_start_is_imported():
+    assert persistence.load_history() == []
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
+
+    assert [e["id"] for e in _restarted().load_history()] == ["a" * 32]
+
+
+def test_a_reimport_respects_the_history_cap(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"id": "a" * 32}, {"id": "b" * 32},
+    ]))
+    assert [e["id"] for e in persistence.load_history()] == ["a" * 32, "b" * 32]
+
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"id": "a" * 32}, {"id": "b" * 32}, {"id": "c" * 32},
+    ]))
+
+    assert [e["id"] for e in _restarted().load_history()] == ["b" * 32, "c" * 32]
+
+
+def test_a_reimport_keeps_the_newest_prints_by_time_not_insertion_order(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    persistence.append_history({"id": "b" * 32, "timestamp": "2026-10-06T09:00:00"})
+    persistence.append_history({"id": "c" * 32, "timestamp": "2026-10-07T09:00:00"})
+
+    # 2.x's stale file ends with an old print. It must not push b out just
+    # because its row got the newest seq during the merge.
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"id": "b" * 32, "timestamp": "2026-10-06T09:00:00"},
+        {"id": "c" * 32, "timestamp": "2026-10-07T09:00:00"},
+        {"id": "a" * 32, "timestamp": "2026-10-01T09:00:00"},
+    ]))
+
+    assert [e["id"] for e in _restarted().load_history()] == ["b" * 32, "c" * 32]
+
+
+def test_rewriting_an_unchanged_file_does_not_import_again():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
+    store_ = persistence.get_store()
+    assert store_.import_history() == 1
+
+    persistence.HISTORY_FILE.write_text(persistence.HISTORY_FILE.read_text())
+
+    assert store_.import_history() == 0
+
+
+def test_a_corrupt_file_after_the_import_is_retried_not_flagged():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
+    assert [e["id"] for e in persistence.load_history()] == ["a" * 32]
+
+    persistence.HISTORY_FILE.write_text("{not json")
+    assert [e["id"] for e in _restarted().load_history()] == ["a" * 32]
+
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}, {"id": "b" * 32}]))
+    assert [e["id"] for e in _restarted().load_history()] == ["a" * 32, "b" * 32]
 
 
 def test_import_runs_twice_without_duplicating():
