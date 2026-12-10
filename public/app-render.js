@@ -196,13 +196,24 @@ function renderPrinter(printer) {
         const remaining  = linked && Number.isFinite(linked.remaining)
           ? ` · ${Math.round(linked.remaining)} g` : "";
         const label      = (t.filament_type || "?") + remaining;
-        const linkedChip = linked
+        // Canvas auto-link asks which spool is in the slot: several match its
+        // new record, or the linked one only differs in color.
+        const ask        = (printer.tray_choices || {})[String(t.tray_id)] || [];
+        // Filament is loaded but no spool is linked: a print isn't booked anywhere.
+        const unlinked   = !ask.length && !linked && (t.status === 1 || t.status === 2) && featureEnabled("spoolman");
+        const linkedChip = ask.length
+          ? `<div class="canvas-tray-spool canvas-tray-warn-text">Which spool?</div>`
+          : unlinked
+          ? `<div class="canvas-tray-spool canvas-tray-warn-text">No spool linked</div>`
+          : linked
           ? `<div class="canvas-tray-spool" title="${escAttr(linked.name)}">
                <span class="canvas-tray-spool-name"><span class="canvas-tray-spool-dot" style="background:${escAttr(linked.color)}"></span>${escHtml(linked.name)}</span>
              </div>`
           : `<div class="canvas-tray-spool canvas-tray-spool-empty">No spool</div>`;
-        return `<div class="canvas-tray${active ? " canvas-tray-active" : ""}"
-                     title="${escAttr(fullName || label)}"
+        return `<div class="canvas-tray${active ? " canvas-tray-active" : ""}${ask.length || unlinked ? " canvas-tray-warn" : ""}"
+                     title="${escAttr(ask.length ? `Which spool is in slot ${t.tray_id + 1}? Pick it`
+                       : unlinked ? `Slot ${t.tray_id + 1} is loaded, but no spool is linked: its filament isn't tracked`
+                       : fullName || label)}"
                      onclick="openTrayPicker('${escAttr(pid)}', ${t.tray_id})">
           ${spoolGauge(color, linked?.pct, t.tray_id + 1)}
           <div class="canvas-tray-label">${escHtml(label)}</div>

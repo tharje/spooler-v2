@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A card of labelled horizontal bars, each the share of the largest value:
 	// filament by material, or by printer. The value is always written out too.
-	import * as Card from '$lib/components/ui/card/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
 	import type { BarRow } from './stats';
 
 	let { title, rows }: { title: string; rows: BarRow[] } = $props();

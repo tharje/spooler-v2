@@ -8,7 +8,7 @@ DELETE /api/requests/<id>                  managers, or the requester while it's
 POST   /api/requests/<id>/files?name=      a model file or picture as the raw body
 GET    /api/requests/<id>/files/<name>     download one (pictures are shown inline)
 
-From outside, with no login (the request page, public/ask.html):
+From outside, with no login (the request page, web/static/ask.html):
 GET    /ask                                the request page
 GET    /api/public/requests/<token>        one request by its follow-link token
 and through the external API with a key (http_external.py):
@@ -189,10 +189,24 @@ class RequestsMixin(HandlerBase):
         self._json({"error": "Not found"}, 404)
         return False
 
+    @staticmethod
+    def _ask_page_file() -> Path | None:
+        """The request page is one file of the new frontend (web/static/ask.html): from the
+        build when there is one, from the source folder otherwise."""
+        import http_handler
+        for folder in (http_handler.WEB_BUILD_DIR, http_handler.WEB_STATIC_DIR):
+            if (folder / "ask.html").is_file():
+                return folder / "ask.html"
+        return None
+
     def _handle_ask_page(self):
         if not self._requests_public_on():
             return
-        data = (Path(__file__).parent / "public" / "ask.html").read_bytes()
+        page = self._ask_page_file()
+        if page is None:
+            self._json({"error": "Not found"}, 404)
+            return
+        data = page.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))

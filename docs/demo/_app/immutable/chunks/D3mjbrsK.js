@@ -1,0 +1,1 @@
+import{Nt as e,ht as t,jt as n}from"./C0OwNv2L.js";var r=new class{#e=e(null);get current(){return t(this.#e)}set current(e){n(this.#e,e,!0)}ask(e){return this.current?.resolve(!1),new Promise(t=>this.current={...e,resolve:t})}answer(e){this.current?.resolve(e),this.current=null}},i=e=>r.ask(e);export{r as n,i as t};

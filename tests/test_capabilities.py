@@ -67,3 +67,9 @@ def test_the_drivers_that_report_a_layer_declare_it():
     assert "layer" in PRINTER_TYPES["cc2"].capabilities
     assert "layer" in PRINTER_TYPES["moonraker"].capabilities
     assert "layer" not in PRINTER_TYPES["prusa"].capabilities   # it hardcodes 0
+
+
+def test_only_the_tested_canvas_declares_what_its_slot_records_mean():
+    """Canvas auto-link trusts a changed slot record; that was tested on a CC2 only."""
+    assert "canvas_records" in PRINTER_TYPES["cc2"].capabilities
+    assert "canvas_records" not in PRINTER_TYPES["cc1"].capabilities

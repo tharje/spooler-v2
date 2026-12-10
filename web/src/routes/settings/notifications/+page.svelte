@@ -6,18 +6,18 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Switch } from '$lib/components/ui/switch/index.js';
-	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Camera, ChevronRight, LoaderCircle } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { subscribePush, unsubscribePush } from '$lib/spooler/push';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { subscribePush, unsubscribePush } from '#lib/spooler/push.js';
 
 	type Param = { name: string; label: string; def: number; min: number; max: number };
 	type Ev = { key: string; label: string; desc: string; image?: boolean; param?: Param; perm?: string };

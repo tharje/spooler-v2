@@ -2,8 +2,8 @@
 	// One part in the service book, counting down to its next service: full on
 	// the printer's page (with Reset and Remove), compact on the overview. The
 	// state is in words as well as colour: "Due" with an icon, or what is left.
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Progress } from '$lib/components/ui/progress/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Progress } from '#lib/components/ui/progress/index.js';
 	import { Cog, Droplet, Ellipsis, Pipette, RotateCcw, Ruler, Sparkles, Trash2, TriangleAlert, Wrench } from '@lucide/svelte';
 	import { everyText, kindLabel, partLeft, partStatus, partTone, urgent, type Part } from './service';
 

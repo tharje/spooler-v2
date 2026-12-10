@@ -84,6 +84,16 @@ def test_canonical_tray_spools_is_empty_without_links(monkeypatch):
     assert _p({}).to_dict()["tray_spools"] == []
 
 
+def test_the_card_carries_the_slots_waiting_for_a_spool_pick(monkeypatch):
+    """Canvas auto-link's open questions (several spools match a slot) ride on
+    the printer payload, so both frontends can ask on the card."""
+    import state
+    monkeypatch.setattr(state, "tray_choices", {"p1": {"2": [1, 22]}})
+    assert _p({}).to_dict()["tray_choices"] == {"2": [1, 22]}
+    monkeypatch.setattr(state, "tray_choices", {})
+    assert _p({}).to_dict()["tray_choices"] == {}
+
+
 def test_canonical_tray_slots_report_the_hardware_count():
     """Consumers gate tray entities on this, so they need no brand check."""
     from printers.cc1 import CC1Connection

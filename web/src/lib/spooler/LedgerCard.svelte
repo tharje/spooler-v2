@@ -3,8 +3,8 @@
 	// public/app-spools.js: Spooler writes every deduction to a ledger before
 	// sending it, and this lets you retry or discard what is stuck. What
 	// Spoolman already has is done and isn't listed.
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import { toast } from 'svelte-sonner';
 	import { live } from './live.svelte';
 	import { ask } from './confirm.svelte';

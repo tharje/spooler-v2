@@ -3,14 +3,14 @@
 	// print hours and the parts that need service soonest. A card opens that
 	// printer's parts, logbook and error codes (/service/printer?id=…).
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import { ChevronRight, TriangleAlert } from '@lucide/svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { service } from '$lib/spooler/service.svelte';
-	import { dueCount, printerParts } from '$lib/spooler/service';
-	import ServicePart from '$lib/spooler/ServicePart.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { service } from '#lib/spooler/service.svelte.js';
+	import { dueCount, printerParts } from '#lib/spooler/service.js';
+	import ServicePart from '#lib/spooler/ServicePart.svelte';
 
 	const on = $derived(live.enabled('service_log'));
 	const d = $derived(service.book);

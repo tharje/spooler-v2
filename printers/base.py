@@ -582,6 +582,9 @@ class PrinterConnection:
             # by spoolman.rebuild_tray_spools). A memory read: the printer
             # layer never talks to Spoolman. [] when no tray is linked.
             "tray_spools":     list(state.tray_spools.get(self.id) or []),
+            # Slots whose spool a person is asked to pick, with the spools
+            # to pick from ({str(tray_id): [spool ids]}); {} when none.
+            "tray_choices":    {k: list(v) for k, v in (state.tray_choices.get(self.id) or {}).items()},
         }
 
     def print_context(self) -> dict:
@@ -1113,7 +1116,8 @@ class PrinterConnection:
             loop = asyncio.get_running_loop()
             if await loop.run_in_executor(None, save_snapshot, entry_id, jpeg) and \
                await loop.run_in_executor(None, update_history_entry, entry_id, {"snapshot": True}):
-                await state.broadcast_to_browsers({"type": "history_snapshot", "id": entry_id})
+                await state.broadcast_to_browsers(
+                    {"type": "history_snapshot", "id": entry_id, "printer_id": self.id})
             else:
                 from persistence import delete_snapshots
                 delete_snapshots([entry_id])   # entry vanished meanwhile

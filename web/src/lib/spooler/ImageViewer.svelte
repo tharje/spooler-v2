@@ -4,10 +4,10 @@
 	// A queue job's picture also says what the print is, and can start it: on
 	// the printer it is ready on, or on any free printer that fits, even when
 	// the job isn't first in the queue. Moving it in the queue stays on the card.
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import { ChevronLeft, ChevronRight, ExternalLink } from '@lucide/svelte';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Play } from '@lucide/svelte';
 	import { viewer } from './viewer.svelte';
 	import { live } from './live.svelte';

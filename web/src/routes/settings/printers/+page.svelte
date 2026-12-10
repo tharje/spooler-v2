@@ -1,18 +1,18 @@
 <script lang="ts">
 	// Printers: add, edit and remove, as the current settings page's printers
 	// page (public/app-settings.js). The server checks printers.manage.
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Switch } from '$lib/components/ui/switch/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Plus, Search, Pencil } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
-	import AddPrinterDialog from '$lib/spooler/AddPrinterDialog.svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import AddPrinterDialog from '#lib/spooler/AddPrinterDialog.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
 
 	const TYPE_LABEL: Record<string, string> = {
 		cc1: 'CC1 – Centauri Carbon 1 (WebSocket/SDCP)',

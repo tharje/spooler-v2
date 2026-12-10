@@ -24,6 +24,7 @@ RUN pip install --no-cache-dir websockets==17.1 aiomqtt bcrypt pywebpush
 COPY *.py ./
 COPY printers/ printers/
 COPY public/ public/
+COPY changelog.json ./
 COPY --from=web /web/build web/build/
 
 # Runtime data lives in /data (mounted as volume)

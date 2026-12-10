@@ -95,6 +95,8 @@ export type Printer = {
 	tray_slots: number;
 	canvas: { active_tray: number; trays: CanvasTray[] } | null;
 	tray_spools: TraySpool[];
+	// Slots Canvas auto-link asks about, with the spools to pick from ({"tray id": [spool ids]}).
+	tray_choices?: Record<string, number[]>;
 };
 
 // A Spoolman spool, as /api/spoolman/api/v1/spool returns it.

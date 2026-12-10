@@ -1,5 +1,5 @@
 <script lang="ts">
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
 
 	let { open = $bindable(false), changelog }: { open: boolean; changelog: { version: string; date: string; changes: string[] }[] } = $props();
 </script>

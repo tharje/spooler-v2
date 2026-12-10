@@ -3,10 +3,10 @@
 	// leveling (CC1/CC2), and on a CC2 with a Canvas which slot feeds each tool.
 	// Like openPrintOpts() in public/app-files.js: for a file on the printer
 	// (live.printFile), or for a queue job ready on its printer (live.printJob).
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Switch } from '$lib/components/ui/switch/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Clock, Package, Layers, TriangleAlert } from '@lucide/svelte';
 	import { live } from './live.svelte';

@@ -20,7 +20,9 @@ HISTORY_FILE  = DATA_DIR / "history.json"
 TRAY_MAP_FILE = DATA_DIR / "tray_map.json"
 RAW_DIR       = DATA_DIR / "raw"
 
-CHANGELOG_FILE = Path(__file__).parent / "public" / "changelog.json"
+# The version, and what the footer's "what's new" shows. At the repo root so release
+# tooling and either frontend read the same file.
+CHANGELOG_FILE = Path(__file__).parent / "changelog.json"
 
 
 def current_version() -> str:
@@ -133,6 +135,12 @@ def load_history() -> list:
         return json.loads(HISTORY_FILE.read_text())
     except Exception:
         return []
+
+
+def get_history_entry(entry_id: str) -> dict | None:
+    """One history entry by id, or None. The JSON file has no index, so this
+    reads the file once; the 3.x store makes it a single row read."""
+    return next((e for e in load_history() if e.get("id") == entry_id), None)
 
 
 def load_tray_map() -> dict:

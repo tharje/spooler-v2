@@ -268,7 +268,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             all_printers=len(visible) == len(state.printers),
             jobs=job_queue.list_jobs(),
             commands=control.read_log(ids, {pid: p.name for pid, p in state.printers.items()}, limit=200),
-            subs=list(push._push_subs), history=persistence.load_history(),
+            subs=list(push._push_subs),
+            history=self._visible_history(persistence.load_history()),
             events_own=own is not None, events_on=events_on,
             channels_on=len(user_channels.active(user)) if user else 0,
             sessions=auth.user_session_count(user) if user else 0)
@@ -280,6 +281,24 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         if not user:
             return set(state.printers)
         return users.visible_printer_ids(user, list(state.printers))
+
+    def _visible_history(self, history: list) -> list:
+        """Only the prints of printers this caller may see.
+
+        The candidates come from the history itself, not from the connected
+        printers, so a printer that was removed or is offline keeps its prints
+        with the users who may see it. An entry with no printer id (older
+        history) is left in: it cannot be attributed to one.
+        """
+        if not AUTH_ENABLED:
+            return history
+        user = current_user(self)
+        if not user:
+            return history
+        printer_ids = {e.get("printer_id") for e in history if e.get("printer_id")}
+        visible = users.visible_printer_ids(user, printer_ids)
+        return [e for e in history
+                if not e.get("printer_id") or e["printer_id"] in visible]
 
     def _require_printer(self, printer_id: str) -> bool:
         """Guard a per-printer endpoint; 403 (as 'not found' so hidden printers
@@ -446,13 +465,13 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             return
         # Camera endpoints sit above the session gate: they carry their own
         # guards — per-user visibility (with the session check the global gate
-        # would have done). The snapshot URL is the LIVE CAMERA STILL (it
-        # carries a printer id, which the print-history handler could never
-        # serve); the signed-in browser keeps using it for print-history
-        # pictures. Home Assistant gets the camera through MQTT instead.
+        # would have done). The snapshot URL carries a print's history id; the
+        # handler resolves its printer and checks visibility. Home Assistant
+        # gets the camera through MQTT instead.
         if self.path.startswith("/api/snapshot/"):
-            pid = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
-            if self._check_auth() and self._require_printer(pid):
+            # The id is a print's history id, not a printer id: the handler
+            # resolves it and checks whether its printer is visible.
+            if self._check_auth():
                 self._handle_snapshot()
             return
         if self.path.startswith("/api/camera/"):
@@ -708,7 +727,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             visible = self._visible_printer_ids()
             self._json([p.to_dict() for p in state.printers.values() if p.id in visible])
         elif self.path == "/api/history":
-            self._json(load_history())
+            self._json(self._visible_history(load_history()))
         elif self.path == "/api/queue":
             self._handle_queue_list()
         elif self.path.startswith("/api/queue/") and self.path.split("?")[0].endswith("/thumbnail"):
@@ -786,7 +805,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             # favicon, kofi logo, etc. rendered without /spoolman/ prefix).
             path_part = self.path.lstrip("/").split("?")[0] or "index.html"
             local = PUBLIC_DIR / path_part
-            if local.is_file():
+            if path_part == "changelog.json":
+                self._serve_file(persistence.CHANGELOG_FILE)     # the footer's "what's new"
+            elif local.is_file():
                 super().do_GET()
             elif proxy_spoolman_enabled() and Path(path_part).suffix:
                 self._proxy_spoolman_ui("GET", self.path.split("?")[0])

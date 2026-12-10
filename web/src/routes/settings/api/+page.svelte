@@ -3,15 +3,15 @@
 	// keys for other programs, each with a scope; a key opens only the
 	// external API, the slicer upload or the request page, nothing else.
 	import { onMount } from 'svelte';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Switch } from '$lib/components/ui/switch/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Copy, KeyRound, Plus } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
 
 	type Token = { id: string; name: string; scope: string; hint: string; created: string; last_used?: string | null };
 	const SCOPES = [
