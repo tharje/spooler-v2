@@ -51,3 +51,15 @@ def test_feature_registered_and_endpoint_gated():
     import http_handler
     assert features.FEATURES["report_problem"].default is True
     assert http_handler.SPHandler._handle_diagnostics._feature_gate == "report_problem"
+
+
+def test_the_log_tee_is_omitted_on_request(monkeypatch):
+    monkeypatch.setattr(state, "printers", {})
+    diagnostics._buffer.clear()
+    diagnostics._buffer.append("12:00:00 printing secret-part.gcode now")
+
+    without = diagnostics.build_report(include_logs=False)
+
+    assert "secret-part.gcode" not in without
+    assert "log lines omitted" in without
+    assert "secret-part.gcode" in diagnostics.build_report()      # default keeps the tee
