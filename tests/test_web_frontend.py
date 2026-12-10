@@ -1,5 +1,5 @@
-"""http_handler.py — `/` serves the new frontend (web/build); the current one
-moves to /old/ for a release, and comes back at / when web/ isn't built."""
+"""http_handler.py — `/` serves the frontend (web/build); the old addresses go to it, and a
+checkout that has not built it says how to."""
 
 import io
 
@@ -16,7 +16,7 @@ def _get(path, accept="text/html"):
     h.client_address = ("10.0.0.9", 1234)
     h.rfile, h.wfile = io.BytesIO(b""), io.BytesIO()
     h.server = type("S", (), {})()
-    h.directory = str(http_handler.PUBLIC_DIR)
+    h.directory = str(http_common.WEB_BUILD_DIR)
     h.do_GET()
     head, _, body = h.wfile.getvalue().partition(b"\r\n\r\n")
     return head.decode(), body
@@ -88,12 +88,19 @@ def test_new_redirects_to_the_same_page_at_root(build):
         assert _status(head) == "301" and f"Location: {to}\r" in head + "\r", (path, head)
 
 
-def test_the_current_frontend_is_at_old(build):
-    head, body = _get("/old/")
-    assert _status(head) == "200" and b"app-core.js" in body and "no-cache" in head
-    head, body = _get("/old/style.css")
-    assert _status(head) == "200" and body
-    assert _status(_get("/old")[0]) == "301"
+def test_the_old_frontends_addresses_go_to_the_same_page_at_root(build):
+    """The previous interface (/old/) is gone; a bookmark to it lands on the page that replaced it."""
+    for path, to in (("/old", "/"), ("/old/", "/"), ("/old/index.html", "/"), ("/old/style.css", "/"),
+                     ("/old/queue?x=1", "/queue?x=1")):
+        head, _ = _get(path)
+        assert _status(head) == "301" and f"Location: {to}\r" in head + "\r", (path, head)
+
+
+def test_the_old_frontends_folder_is_gone():
+    from pathlib import Path
+    root = Path(http_handler.__file__).parent
+    assert not (root / "public").exists()
+    assert not (root / "asset_versions.py").exists()
 
 
 def test_our_pages_win_over_the_spoolman_proxy(build, monkeypatch):
@@ -107,15 +114,18 @@ def test_our_pages_win_over_the_spoolman_proxy(build, monkeypatch):
     assert called == ["/"]
 
 
-def test_without_a_build_root_is_the_current_frontend(tmp_path, monkeypatch):
+def test_without_a_build_the_pages_say_how_to_build_it(tmp_path, monkeypatch):
     monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "missing")
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
-    head, body = _get("/")
-    assert _status(head) == "200" and b"app-core.js" in body
+    monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: False)
+    for path in ("/", "/login", "/queue"):
+        head, body = _get(path)
+        assert _status(head) == "503" and "text/html" in head, (path, head)
+        assert b"npm run build" in body and b"install-web.sh" in body and b"Docker" in body
 
 
 def test_without_a_build_the_app_files_still_come_from_web_static(tmp_path, monkeypatch):
-    """The installed app's files live in web/static now; the current frontend at / still needs them."""
+    """The installed app's files live in web/static, so they are there even before a build."""
     monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "missing")
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     for path in ("/sw.js", "/manifest.json", "/icon-192.png", "/icon.svg"):
@@ -144,7 +154,7 @@ def test_the_files_it_needs_open_too(signed_out):
 
 
 def test_every_other_page_sends_you_to_sign_in_and_back(signed_out):
-    for path, back in (("/", "/"), ("/queue", "/queue"), ("/me", "/me"), ("/old/", "/old/"),
+    for path, back in (("/", "/"), ("/queue", "/queue"), ("/me", "/me"),
                        ("/settings/users?x=1", "/settings/users%3Fx%3D1")):
         head, body = _get(path)
         assert _status(head) == "302" and f"Location: /login?next={back}" in head, (path, head)

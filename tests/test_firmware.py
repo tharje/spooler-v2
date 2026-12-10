@@ -1,9 +1,6 @@
 """I4 / T5: firmware versions, the tested list, the yellow notice, change tracking."""
 
 import json
-import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -180,47 +177,3 @@ def test_a_change_is_logged_and_announced_and_survives_a_restart(tested, quiet, 
 def test_the_notification_event_is_wired_to_a_setting():
     import notify
     assert notify.EVENT_SETTING["firmware_changed"] == "firmware"
-
-
-# ── the notice on the card (runs the real frontend code under node) ──────────
-
-PUBLIC = Path(__file__).resolve().parent.parent / "public"
-
-
-class _AppJs:
-    """The frontend is split over public/app-*.js; the blocks tested here are found in the whole."""
-    @staticmethod
-    def read_text():
-        return "\n".join(p.read_text() for p in sorted(PUBLIC.glob("app-*.js")))
-
-
-APP_JS = _AppJs()
-
-
-def _badge(printer: dict) -> str:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
-    block = re.search(r"// firmware-badge:begin(.*?)// firmware-badge:end", APP_JS.read_text(), re.S).group(1)
-    prelude = "function escAttr(s){return String(s).replace(/\"/g,'&quot;').replace(/'/g,'&#39;')}\n"
-    out = subprocess.run([node, "-e", prelude + block + f"process.stdout.write(firmwareBadgeHtml({json.dumps(printer)}))"],
-                         capture_output=True, text=True, timeout=20)
-    assert out.returncode == 0, out.stderr
-    return out.stdout
-
-
-def test_notice_shows_only_for_untested_firmware():
-    shown = _badge({"firmware_version": "V9", "firmware_tested": False})
-    assert "untested firmware" in shown and "github.com/tharje/spooler-v2/issues" in shown
-    assert "V9 has not been tested" in shown
-    assert _badge({"firmware_version": "V0.4.0-o", "firmware_tested": True}) == ""
-    assert _badge({"firmware_version": None, "firmware_tested": None}) == ""
-    assert _badge({"firmware_version": "", "firmware_tested": False}) == ""
-
-
-def test_notice_cannot_break_out_of_its_attributes_with_a_hostile_version_string():
-    shown = _badge({"firmware_version": "x\" onmouseover=\"alert(1)' onfocus='y", "firmware_tested": False})
-    # six attributes (class, href, target, rel, title, aria-label) -> exactly 12 quote characters survive,
-    # i.e. the version's own quotes were all escaped and no new attribute was created
-    assert shown.count('"') == 12
-    assert re.findall(r' ([a-z-]+)="', shown) == ["class", "href", "target", "rel", "title", "aria-label"]

@@ -51,7 +51,6 @@ def _tarball(files: dict[str, str]) -> bytes:
 def checkout(tmp_path):
     repo = tmp_path / "spooler"
     (repo / "scripts").mkdir(parents=True)
-    (repo / "public").mkdir()
     (repo / "web").mkdir()
     shutil.copy(ROOT / "scripts" / "install-web.sh", repo / "scripts")
     (repo / "changelog.json").write_text(json.dumps([{"version": TAG[1:]}]))

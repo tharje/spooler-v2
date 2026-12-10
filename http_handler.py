@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 import os
-import asset_versions
 import diagnostics
 import state
 from auth import (
@@ -122,15 +121,22 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
-# The new frontend's directories live in http_common.py: the /ask page
+# The frontend's directories live in http_common.py: the /ask page
 # (http_requests) needs them too, and importing this module for them made an
 # import cycle (issue #224).
-# The current frontend: at /old/ while the new one is at /, at / otherwise.
-PUBLIC_DIR = Path(__file__).parent / "public"
-# What a signed-out browser may load of the new frontend: the sign-in page,
+# What a signed-out browser may load of the frontend: the sign-in page,
 # the files it is built from, and what an installed app fetches on its own.
 _WEB_OPEN = ("/login", "/login.html", "/icon.svg", "/favicon.ico", "/sw.js", "/manifest.json",
              "/icon-192.png", "/icon-512.png")
+
+
+_NOT_BUILT_HTML = (
+    "<!doctype html><meta charset=utf-8><title>Spooler: the interface is not built</title>"
+    "<body style='font:16px/1.5 system-ui;max-width:40rem;margin:3rem auto;padding:0 1rem'>"
+    "<h1>The interface is not built yet</h1>"
+    "<p>Spooler's pages are built from <code>web/</code>. The Docker image has them built. "
+    "From a checkout, run <code>scripts/install-web.sh</code> to download the build of the latest release, "
+    "or <code>cd web &amp;&amp; npm ci &amp;&amp; npm run build</code>, then reload this page.</p>")
 
 
 def _web_built() -> bool:
@@ -158,10 +164,10 @@ def _web_target(raw_path: str) -> Path | None:
 
 
 class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
-    """Serve static files from ./public and handle /api/ calls."""
+    """Serve the frontend (web/build) and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(PUBLIC_DIR), **kwargs)
+        super().__init__(*args, directory=str(http_common.WEB_BUILD_DIR), **kwargs)
 
     def log_message(self, fmt, *args):
         pass  # silence access log
@@ -188,14 +194,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         self.end_headers()
         self.wfile.write(data)
 
-    def _serve_current_index(self) -> None:
-        """public/index.html, never cached: it's the only thing that names
-        which ?v= of each script/stylesheet to load, so a stale cached copy
-        keeps a browser/PWA on old JS forever even after every versioned
-        asset underneath has already updated. The ?v= is each file's content
-        hash, stamped here (asset_versions)."""
-        data = asset_versions.stamp((PUBLIC_DIR / "index.html").read_text(), PUBLIC_DIR).encode()
-        self.send_response(200)
+    def _serve_not_built(self) -> None:
+        """A checkout that has not built the frontend: say how, instead of a blank page."""
+        data = _NOT_BUILT_HTML.encode()
+        self.send_response(503)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
@@ -500,13 +502,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._serve_web()
             return
         if self.path in ("/login", "/login.html"):
-            login_file = PUBLIC_DIR / "login.html"
-            data = login_file.read_bytes() if login_file.exists() else b"Login page not found"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            self._serve_not_built()
             return
         if self.path in ("/manifest.json", "/icon.svg", "/sw.js", "/favicon.ico", "/icon-192.png", "/icon-512.png"):
             # The installed app's files, at the same addresses as ever, so an installed
@@ -627,18 +623,13 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         if not self._check_auth():
             return
 
-        # The current frontend, at /old/ for one release while the new one is at /.
-        if _web_built() and (bare == "/old" or bare.startswith("/old/")):
-            rel = bare[len("/old/"):]
-            if bare == "/old":
-                self.send_response(301)
-                self.send_header("Location", "/old/")
-                self.end_headers()
-            elif rel in ("", "index.html"):
-                self._serve_current_index()
-            else:
-                self.path = "/" + rel + (f"?{query}" if query else "")
-                super().do_GET()
+        # The previous interface (/old/) is gone: a bookmark lands on the page that replaced it.
+        if bare == "/old" or bare.startswith("/old/"):
+            rel = bare[len("/old"):].lstrip("/")
+            rel = "" if rel in ("index.html", "style.css") or rel.startswith("app-") else rel
+            self.send_response(301)
+            self.send_header("Location", "/" + rel + (f"?{query}" if query else ""))
+            self.end_headers()
             return
 
         # The new frontend's own pages and files come first, ahead of the
@@ -707,7 +698,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
                     "server_settings": _server_settings_readonly(),
                 })
         elif self.path == "/api/update-status":
-            self._json({"update": update_check.status()})
+            self._json(update_check.footer_notices())
         elif self.path == "/api/api-tokens":
             if self._require("apitokens.manage"):
                 self._json({"tokens": api_tokens.list_tokens(), "max": api_tokens.MAX_TOKENS})
@@ -803,19 +794,17 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             if _web_built():
                 self._serve_web()
             else:
-                self._serve_current_index()
+                self._serve_not_built()
         elif _web_built() and not Path(self.path.split("?")[0]).suffix:
             self._serve_web()           # one of the app's own routes, on reload
+        elif not _web_built() and not Path(self.path.split("?")[0]).suffix:
+            self._serve_not_built()
         else:
-            # Other root/directory paths fall through via super(). Static assets
-            # not in public/ are proxied to Spoolman when enabled (handles
-            # favicon, kofi logo, etc. rendered without /spoolman/ prefix).
+            # Other paths with a file name: the changelog, or Spoolman's static assets
+            # when it is proxied (favicon, kofi logo and so on, rendered without /spoolman/).
             path_part = self.path.lstrip("/").split("?")[0] or "index.html"
-            local = PUBLIC_DIR / path_part
             if path_part == "changelog.json":
                 self._serve_file(persistence.CHANGELOG_FILE)     # the footer's "what's new"
-            elif local.is_file():
-                super().do_GET()
             elif proxy_spoolman_enabled() and Path(path_part).suffix:
                 self._proxy_spoolman_ui("GET", self.path.split("?")[0])
             else:
