@@ -150,9 +150,9 @@ def _wire_prints() -> None:
             print_id = record["print_id"] if record else None
         prints.notify(payload["printer_id"], print_id)
 
-    # print_logging fires before the entry is appended, and print_ended while
-    # the record is still running. The finished record is announced by
-    # print_record_changed after the write (and again after the spools update).
+    # print_ended fires while the record is still running. The finished record
+    # is announced by print_record_changed after the write (and again after
+    # the spools update), so a re-read finds it.
     for event in ("print_started", "print_paused", "print_complete", "print_cancelled",
                   "print_error", "filament_runout", "print_record_changed"):
         state.subscribe(event, changed)
@@ -164,14 +164,18 @@ def _wire_job_queue() -> None:
 
     async def ended(payload: dict) -> None:
         data = payload["data"]
-        job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"))
+        job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"),
+                              print_id=data.get("print_id"))
 
-    async def logging(payload: dict) -> None:
-        job_queue.label_history_entry(payload["data"]["entry"])
+    async def labelled(payload: dict) -> None:
+        """The entry exists now: join the job named in it by its id."""
+        print_id = (payload.get("data") or {}).get("print_id")
+        if print_id:
+            await asyncio.to_thread(job_queue.label_history_entry, print_id)
 
     state.subscribe("print_started", started)
     state.subscribe("print_ended", ended)
-    state.subscribe("print_logging", logging)
+    state.subscribe("print_record_changed", labelled)
 
 
 def _wire_auto_light() -> None:
