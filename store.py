@@ -6,7 +6,13 @@ to be ``history.json``) and, while one is running, that print's session row
 with ``state = 'running'``. ``history.json`` is read once, on first open, and
 never written again; see ``persistence`` for the functions callers use.
 
-The connection is shared (``check_same_thread=False``) and every public call
+``Store`` is the value object for one data directory: the paths and the history
+cap, plus the history/running-print operations. ``persistence`` constructs and
+caches it and stays the facade. The ledger's table and operations live in
+``ledger_store``; its rows are written in the same transaction as the print
+they belong to.
+
+The connection is shared (``check_same_thread=False``) and every operation
 takes one module lock, so printer tasks ending in worker threads and the
 asyncio loop can't interleave a read with a half-finished write.
 """
@@ -20,47 +26,18 @@ import os
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+
+import ledger_store
 
 SCHEMA_VERSION = 3
 
 _IMPORTED_KEY = "history_imported"
 _ACTIVE_IMPORTED_KEY = "active_prints_imported"
 _LEDGER_IMPORTED_KEY = "ledger_imported"
-
-# One definition of the ledger row: the DDL, the insert and the upsert all come
-# from this list, so a new column is added in one place.
-_LEDGER_FIELDS = ("id", "history_id", "printer_id", "spool_id", "grams", "mm", "created_at",
-                  "status", "attempts", "last_error", "sent_at", "next_try_at", "location", "note")
-_LEDGER_COLUMNS = ", ".join(_LEDGER_FIELDS)
-_LEDGER_PLACEHOLDERS = ", ".join("?" for _ in _LEDGER_FIELDS)
-_LEDGER_INSERT = f"INSERT OR IGNORE INTO ledger({_LEDGER_COLUMNS}) VALUES ({_LEDGER_PLACEHOLDERS})"
-_LEDGER_UPSERT = (
-    f"INSERT INTO ledger({_LEDGER_COLUMNS}) VALUES ({_LEDGER_PLACEHOLDERS}) "
-    "ON CONFLICT(id) DO UPDATE SET "
-    + ", ".join(f"{field} = excluded.{field}" for field in _LEDGER_FIELDS if field != "id")
-)
-_LEDGER_SCHEMA = """
-CREATE TABLE IF NOT EXISTS ledger (
-    id          TEXT PRIMARY KEY,
-    history_id  TEXT NOT NULL,
-    printer_id  TEXT,
-    spool_id    INTEGER,
-    grams       REAL NOT NULL,
-    mm          REAL NOT NULL,
-    created_at  INTEGER,
-    status      TEXT NOT NULL,
-    attempts    INTEGER NOT NULL DEFAULT 0,
-    last_error  TEXT,
-    sent_at     INTEGER,
-    next_try_at INTEGER,
-    location    TEXT,
-    note        TEXT
-);
-CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at);
-CREATE INDEX IF NOT EXISTS ledger_history ON ledger(history_id);
-"""
 
 
 _log = logging.getLogger(__name__)
@@ -94,6 +71,256 @@ def _locked_store():
                 _db_lock.release()
             return
         _db_lock.release()
+
+
+@dataclass
+class Store(ledger_store.LedgerOps):
+    """One data directory: where the store and its 2.x imports live, and the
+    history cap. Constructed by ``persistence`` (tests patch its constants)."""
+
+    db_path: Path
+    history_file: Path
+    ledger_file: Path
+    active_file: Path
+    max_entries: int
+    _opened: bool = field(default=False, init=False, repr=False, compare=False)
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """The open connection while holding the store lock."""
+        with _locked_store():
+            yield _open(self.db_path)
+
+    def open(self) -> None:
+        """Create/migrate the schema and run the one-time 2.x imports.
+
+        Idempotent; startup calls it explicitly, and an operation that is the
+        first thing to touch the store in a process/test calls it too.
+        """
+        if self._opened:
+            return
+        with self.connection() as conn:
+            _ensure_imported(conn, self.history_file, self.max_entries)
+            _ensure_ledger_imported(conn, self.ledger_file)
+        self._opened = True
+
+    # ── history ─────────────────────────────────────────────────────────────
+
+    def import_history(self) -> int:
+        """Run the one-time history import explicitly. Safe to call twice."""
+        with self.connection() as conn:
+            return _ensure_imported(conn, self.history_file, self.max_entries)
+
+    def import_ledger(self) -> int:
+        """Run the one-time ledger import explicitly. Safe to call twice."""
+        with self.connection() as conn:
+            return _ensure_ledger_imported(conn, self.ledger_file)
+
+    def load_history(self) -> list:
+        """The finished prints, oldest first."""
+        self.open()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT data FROM prints WHERE state != 'running' ORDER BY seq").fetchall()
+        return _decode_history(rows)
+
+    def recent_history(self, limit: int) -> list:
+        """The newest `limit` finished prints, newest first, without decoding the rest."""
+        if limit <= 0:
+            return []
+        self.open()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT data FROM prints WHERE state != 'running' ORDER BY seq DESC LIMIT ?",
+                (limit,)).fetchall()
+        return _decode_history(rows)
+
+    def get_history_entry(self, entry_id: str) -> dict | None:
+        self.open()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT data FROM prints WHERE id = ? AND state != 'running'",
+                (entry_id,)).fetchone()
+        decoded = _decode_history([row] if row is not None else [])
+        return decoded[0] if decoded else None
+
+    def append_history(self, entry: dict, ledger_entries: list | None = None) -> list:
+        """Append one print; return the entries that fell off the retention cap.
+
+        `ledger_entries` are written in the same transaction, so a print can never
+        end up in history without the deductions that belong to it.
+        """
+        entry = _with_id(entry)
+        entry.setdefault("revision", 0)
+        self.open()
+        with self.connection() as conn:
+            dropped = []
+            with conn:
+                # Re-appending an id that is already finished (a retried orphan)
+                # updates it in place and keeps its place in the list. A running
+                # row must move to the end, so it still goes through REPLACE.
+                updated = conn.execute(
+                    "UPDATE prints SET printer_id = ?, data = ? "
+                    "WHERE id = ? AND state = 'finished'",
+                    (entry.get("printer_id"), json.dumps(entry), entry["id"]))
+                if updated.rowcount == 0:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO prints(id, printer_id, state, data) "
+                        "VALUES (?, ?, 'finished', ?)",
+                        (entry["id"], entry.get("printer_id"), json.dumps(entry)))
+                for ledger_entry in ledger_entries or []:
+                    ledger_store.insert(conn, ledger_entry)
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
+                overflow = max(0, count - self.max_entries)
+                if overflow:
+                    rows = conn.execute(
+                        "SELECT data FROM prints WHERE state != 'running' "
+                        "ORDER BY seq LIMIT ?", (overflow,)).fetchall()
+                    conn.execute(
+                        "DELETE FROM prints WHERE seq IN "
+                        "(SELECT seq FROM prints WHERE state != 'running' "
+                        "ORDER BY seq LIMIT ?)", (overflow,))
+                    dropped = [json.loads(data) for (data,) in rows]
+        return dropped
+
+    def update_history_entry(self, entry_id: str, fields: dict) -> bool:
+        """Merge `fields` into one finished entry. False if it is no longer in the
+        store (or is still the running row)."""
+        self.open()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT data FROM prints WHERE id = ? AND state != 'running'",
+                (entry_id,)).fetchone()
+            if row is None:
+                return False
+            entry = json.loads(row[0])
+            entry.update(fields)
+            entry["revision"] = int(entry.get("revision") or 0) + 1
+            with conn:
+                conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
+                             (json.dumps(entry), entry_id))
+            return True
+
+    def attach_deductions(self, print_id: str, spools: list, ledger_entries: list) -> bool:
+        """Attach `spools` to a finished print and write its ledger entries in one
+        transaction. False (and nothing written) if the print is not there."""
+        self.open()
+        with self.connection() as conn:
+            with conn:
+                row = conn.execute(
+                    "SELECT data FROM prints WHERE id = ? AND state != 'running'",
+                    (print_id,)).fetchone()
+                if row is None:
+                    return False
+                entry = json.loads(row[0])
+                entry["spools"] = spools
+                entry["revision"] = int(entry.get("revision") or 0) + 1
+                conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
+                             (json.dumps(entry), print_id))
+                for ledger_entry in ledger_entries:
+                    ledger_store.insert(conn, ledger_entry)
+            return True
+
+    def backfill_ids(self) -> int:
+        """Give an id to any row that predates them. The import already does this for
+        history.json, so this only catches a hand-edited store; it is a no-op."""
+        changed = 0
+        self.open()
+        with self.connection() as conn:
+            for seq, data in conn.execute("SELECT seq, data FROM prints").fetchall():
+                entry = json.loads(data)
+                if entry.get("id"):
+                    continue
+                entry["id"] = uuid.uuid4().hex
+                with conn:
+                    conn.execute("UPDATE prints SET id = ?, data = ? WHERE seq = ?",
+                                 (entry["id"], json.dumps(entry), seq))
+                changed += 1
+        return changed
+
+    # ── the running print ───────────────────────────────────────────────────
+
+    def save_running(self, printer_id: str, data: dict) -> None:
+        """Write this printer's running print. One row per print: a second save
+        updates it, and a finished row with the same id is never overwritten."""
+        print_id = data.get("print_id") if isinstance(data, dict) else None
+        if not print_id:
+            raise ValueError("a running print needs a print_id")
+        self.open()
+        with self.connection() as conn, conn:
+            # A missed end must not leave a second invisible running row.
+            conn.execute(
+                "DELETE FROM prints WHERE printer_id = ? AND state = 'running' AND id != ?",
+                (printer_id, print_id))
+            conn.execute(
+                "INSERT INTO prints(id, printer_id, state, data) "
+                "VALUES (?, ?, 'running', ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "printer_id = excluded.printer_id, state = 'running', data = excluded.data "
+                "WHERE prints.state = 'running'",
+                (print_id, printer_id, json.dumps(data)))
+
+    def load_running(self, printer_id: str) -> dict | None:
+        self.open()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT data FROM prints WHERE printer_id = ? AND state = 'running' "
+                "ORDER BY seq DESC LIMIT 1", (printer_id,)).fetchone()
+        return _decode_row(row)
+
+    def load_running_by_id(self, print_id: str) -> tuple[str, dict] | None:
+        self.open()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT printer_id, data FROM prints WHERE id = ? AND state = 'running'",
+                (print_id,)).fetchone()
+        if row is None:
+            return None
+        data = _decode_row((row[1],))
+        return None if data is None else (row[0], data)
+
+    def clear_running(self, printer_id: str) -> None:
+        self.open()
+        with self.connection() as conn, conn:
+            conn.execute(
+                "DELETE FROM prints WHERE printer_id = ? AND state = 'running'",
+                (printer_id,))
+
+    def import_active(self) -> int:
+        """Import 2.x's running print once, so an upgrade mid-print keeps its
+        accounting and the filament is still deducted when the print ends."""
+        self.open()
+        with self.connection() as conn:
+            if conn.execute("SELECT 1 FROM meta WHERE key = ?",
+                            (_ACTIVE_IMPORTED_KEY,)).fetchone():
+                return 0
+            entries = _read_active_file(self.active_file)
+            if entries is None:
+                return 0
+            imported = 0
+            with conn:
+                for printer_id, data in entries.items():
+                    if not isinstance(data, dict) or not data.get("print_id"):
+                        continue
+                    already = conn.execute(
+                        "SELECT 1 FROM prints WHERE printer_id = ? AND state = 'running'",
+                        (printer_id,)).fetchone()
+                    if already:
+                        # A 3.x running row is newer than the 2.x file.
+                        continue
+                    cur = conn.execute(
+                        "INSERT OR IGNORE INTO prints(id, printer_id, state, data) "
+                        "VALUES (?, ?, 'running', ?)",
+                        (data["print_id"], printer_id, json.dumps(data)))
+                    imported += cur.rowcount
+                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                             (_ACTIVE_IMPORTED_KEY, "1"))
+            if imported:
+                _log.info("[Store] Imported the running print of %d printer(s) from %s",
+                          imported, self.active_file.name)
+            return imported
+
 
 
 def close() -> None:
@@ -310,7 +537,7 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
-    conn.executescript(_LEDGER_SCHEMA)
+    conn.executescript(ledger_store.SCHEMA)
 
 
 def _migrate_v1(conn: sqlite3.Connection) -> None:
@@ -330,7 +557,7 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
 
 def _migrate_v2(conn: sqlite3.Connection) -> None:
     """Add the ledger table (slice 3)."""
-    conn.executescript(_LEDGER_SCHEMA)
+    conn.executescript(ledger_store.SCHEMA)
 
 
 def _import_id(entry: dict) -> str:
@@ -419,42 +646,6 @@ def _read_active_file(path: Path) -> dict | None:
     return entries
 
 
-def import_active(db_path: Path, history_file: Path, max_entries: int,
-                  active_file: Path) -> int:
-    """Import 2.x's running print once, so an upgrade mid-print keeps its
-    accounting and the filament is still deducted when the print ends."""
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_ACTIVE_IMPORTED_KEY,)).fetchone():
-            return 0
-        entries = _read_active_file(active_file)
-        if entries is None:
-            return 0
-        imported = 0
-        with conn:
-            for printer_id, data in entries.items():
-                if not isinstance(data, dict) or not data.get("print_id"):
-                    continue
-                already = conn.execute(
-                    "SELECT 1 FROM prints WHERE printer_id = ? AND state = 'running'",
-                    (printer_id,)).fetchone()
-                if already:
-                    # A 3.x running row is newer than the 2.x file.
-                    continue
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO prints(id, printer_id, state, data) "
-                    "VALUES (?, ?, 'running', ?)",
-                    (data["print_id"], printer_id, json.dumps(data)))
-                imported += cur.rowcount
-            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                         (_ACTIVE_IMPORTED_KEY, "1"))
-        if imported:
-            _log.info("[Store] Imported the running print of %d printer(s) from %s",
-                      imported, active_file.name)
-        return imported
-
-
 def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path) -> int:
     """Import spoolman_ledger.json once; the same one-way rule as history.json."""
     if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_LEDGER_IMPORTED_KEY,)).fetchone():
@@ -469,7 +660,7 @@ def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path) -> int:
                 continue
             if not entry.get("status"):
                 continue
-            cur = conn.execute(_LEDGER_INSERT, _ledger_values(entry))
+            cur = ledger_store.insert(conn, entry)
             imported += cur.rowcount
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                      (_LEDGER_IMPORTED_KEY, "1"))
@@ -477,58 +668,6 @@ def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path) -> int:
         _log.info("[Store] Imported %d ledger entr%s from %s",
                   imported, "y" if imported == 1 else "ies", ledger_file.name)
     return imported
-
-
-def import_ledger(db_path: Path, ledger_file: Path) -> int:
-    """Run the one-time ledger import explicitly. Safe to call twice."""
-    with _locked_store():
-        return _ensure_ledger_imported(_open(db_path), ledger_file)
-
-
-def import_history(db_path: Path, history_file: Path, max_entries: int) -> int:
-    """Run the one-time import explicitly (startup, tests). Safe to call twice."""
-    with _locked_store():
-        return _ensure_imported(_open(db_path), history_file, max_entries)
-
-
-def load_history(db_path: Path, history_file: Path, max_entries: int) -> list:
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        rows = conn.execute(
-            "SELECT data FROM prints WHERE state != 'running' ORDER BY seq").fetchall()
-    history = []
-    for (data,) in rows:
-        try:
-            history.append(json.loads(data))
-        except json.JSONDecodeError:
-            _log.warning("[Store] Skipping an unreadable print row")
-    return history
-
-
-def recent_history(db_path: Path, history_file: Path, max_entries: int, limit: int) -> list:
-    """The newest `limit` finished prints, newest first, without decoding the rest."""
-    if limit <= 0:
-        return []
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        rows = conn.execute(
-            "SELECT data FROM prints WHERE state != 'running' ORDER BY seq DESC LIMIT ?",
-            (limit,)).fetchall()
-    return _decode_history(rows)
-
-
-def get_history_entry(db_path: Path, history_file: Path, max_entries: int,
-                      entry_id: str) -> dict | None:
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        row = conn.execute(
-            "SELECT data FROM prints WHERE id = ? AND state != 'running'",
-            (entry_id,)).fetchone()
-    decoded = _decode_history([row] if row is not None else [])
-    return decoded[0] if decoded else None
 
 
 def _decode_history(rows) -> list:
@@ -541,222 +680,6 @@ def _decode_history(rows) -> list:
     return decoded
 
 
-def append_history(db_path: Path, history_file: Path, max_entries: int,
-                   entry: dict, ledger_entries: list | None = None) -> list:
-    """Append one print; return the entries that fell off the retention cap.
-
-    `ledger_entries` are written in the same transaction, so a print can never
-    end up in history without the deductions that belong to it.
-    """
-    entry = _with_id(entry)
-    entry.setdefault("revision", 0)
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        dropped = []
-        with conn:
-            # Re-appending an id that is already finished (a retried orphan)
-            # updates it in place and keeps its place in the list. A running
-            # row must move to the end, so it still goes through REPLACE.
-            updated = conn.execute(
-                "UPDATE prints SET printer_id = ?, data = ? "
-                "WHERE id = ? AND state = 'finished'",
-                (entry.get("printer_id"), json.dumps(entry), entry["id"]))
-            if updated.rowcount == 0:
-                conn.execute(
-                    "INSERT OR REPLACE INTO prints(id, printer_id, state, data) "
-                    "VALUES (?, ?, 'finished', ?)",
-                    (entry["id"], entry.get("printer_id"), json.dumps(entry)))
-            for ledger_entry in ledger_entries or []:
-                _insert_ledger(conn, ledger_entry)
-            count = conn.execute(
-                "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
-            overflow = max(0, count - max_entries)
-            if overflow:
-                rows = conn.execute(
-                    "SELECT data FROM prints WHERE state != 'running' "
-                    "ORDER BY seq LIMIT ?", (overflow,)).fetchall()
-                conn.execute(
-                    "DELETE FROM prints WHERE seq IN "
-                    "(SELECT seq FROM prints WHERE state != 'running' "
-                    "ORDER BY seq LIMIT ?)", (overflow,))
-                dropped = [json.loads(data) for (data,) in rows]
-    return dropped
-
-
-def update_history_entry(db_path: Path, history_file: Path, max_entries: int,
-                         entry_id: str, fields: dict) -> bool:
-    """Merge `fields` into one finished entry. False if it is no longer in the
-    store (or is still the running row)."""
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        row = conn.execute(
-            "SELECT data FROM prints WHERE id = ? AND state != 'running'",
-            (entry_id,)).fetchone()
-        if row is None:
-            return False
-        entry = json.loads(row[0])
-        entry.update(fields)
-        entry["revision"] = int(entry.get("revision") or 0) + 1
-        with conn:
-            conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
-                         (json.dumps(entry), entry_id))
-        return True
-
-
-def attach_deductions(db_path: Path, history_file: Path, max_entries: int,
-                      print_id: str, spools: list, ledger_entries: list) -> bool:
-    """Attach `spools` to a finished print and write its ledger entries in one
-    transaction. False (and nothing written) if the print is not there."""
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        with conn:
-            row = conn.execute(
-                "SELECT data FROM prints WHERE id = ? AND state != 'running'",
-                (print_id,)).fetchone()
-            if row is None:
-                return False
-            entry = json.loads(row[0])
-            entry["spools"] = spools
-            entry["revision"] = int(entry.get("revision") or 0) + 1
-            conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
-                         (json.dumps(entry), print_id))
-            for ledger_entry in ledger_entries:
-                _insert_ledger(conn, ledger_entry)
-        return True
-
-
-# ── the filament ledger ──────────────────────────────────────────────────────
-
-def _ledger_values(entry: dict) -> tuple:
-    return tuple(entry.get(field, 0 if field == "attempts" else None) for field in _LEDGER_FIELDS)
-
-
-def _insert_ledger(conn: sqlite3.Connection, entry: dict) -> None:
-    conn.execute(_LEDGER_INSERT, _ledger_values(entry))
-
-
-def _ledger_dict(row) -> dict:
-    return dict(zip(_LEDGER_FIELDS, row))
-
-
-def add_ledger_entry(db_path: Path, entry: dict) -> bool:
-    """Record one deduction. False if this print already has that spool's entry."""
-    with _locked_store():
-        conn = _open(db_path)
-        with conn:                  # commit on success, roll back a failed write
-            cur = conn.execute(_LEDGER_INSERT, _ledger_values(entry))
-        return cur.rowcount > 0
-
-
-def save_ledger_entry(db_path: Path, entry: dict) -> None:
-    with _locked_store():
-        conn = _open(db_path)
-        with conn:
-            conn.execute(_LEDGER_UPSERT, _ledger_values(entry))
-
-
-def get_ledger(db_path: Path, entry_id: str) -> dict | None:
-    with _locked_store():
-        conn = _open(db_path)
-        row = conn.execute(
-            "SELECT " + ", ".join(_LEDGER_FIELDS) + " FROM ledger WHERE id = ?",
-            (entry_id,)).fetchone()
-    return None if row is None else _ledger_dict(row)
-
-
-def all_ledger(db_path: Path) -> list:
-    with _locked_store():
-        conn = _open(db_path)
-        rows = conn.execute(
-            "SELECT " + ", ".join(_LEDGER_FIELDS) + " FROM ledger ORDER BY rowid").fetchall()
-    return [_ledger_dict(row) for row in rows]
-
-
-def due_ledger(db_path: Path, now: float) -> list:
-    with _locked_store():
-        conn = _open(db_path)
-        rows = conn.execute(
-            "SELECT " + ", ".join(_LEDGER_FIELDS) + " FROM ledger "
-            "WHERE status IN ('pending', 'failed') AND next_try_at IS NOT NULL "
-            "AND next_try_at <= ? ORDER BY rowid", (now,)).fetchall()
-    return [_ledger_dict(row) for row in rows]
-
-
-def delete_ledger_entries(db_path: Path, entry_ids: list) -> int:
-    if not entry_ids:
-        return 0
-    with _locked_store():
-        conn = _open(db_path)
-        with conn:
-            cur = conn.execute(
-                "DELETE FROM ledger WHERE id IN (" + ", ".join("?" for _ in entry_ids) + ")",
-                tuple(entry_ids))
-        return cur.rowcount
-
-
-def save_running(db_path: Path, history_file: Path, max_entries: int,
-                 printer_id: str, data: dict) -> None:
-    """Write this printer's running print. One row per print: a second save
-    updates it, and a finished row with the same id is never overwritten."""
-    print_id = data.get("print_id") if isinstance(data, dict) else None
-    if not print_id:
-        raise ValueError("a running print needs a print_id")
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        with conn:
-            # A missed end must not leave a second invisible running row.
-            conn.execute(
-                "DELETE FROM prints WHERE printer_id = ? AND state = 'running' AND id != ?",
-                (printer_id, print_id))
-            conn.execute(
-                "INSERT INTO prints(id, printer_id, state, data) "
-                "VALUES (?, ?, 'running', ?) "
-                "ON CONFLICT(id) DO UPDATE SET "
-                "printer_id = excluded.printer_id, state = 'running', data = excluded.data "
-                "WHERE prints.state = 'running'",
-                (print_id, printer_id, json.dumps(data)))
-
-
-def load_running(db_path: Path, history_file: Path, max_entries: int,
-                 printer_id: str) -> dict | None:
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        row = conn.execute(
-            "SELECT data FROM prints WHERE printer_id = ? AND state = 'running' "
-            "ORDER BY seq DESC LIMIT 1", (printer_id,)).fetchone()
-    return _decode_row(row)
-
-
-def load_running_by_id(db_path: Path, history_file: Path, max_entries: int,
-                       print_id: str) -> tuple[str, dict] | None:
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        row = conn.execute(
-            "SELECT printer_id, data FROM prints WHERE id = ? AND state = 'running'",
-            (print_id,)).fetchone()
-    if row is None:
-        return None
-    data = _decode_row((row[1],))
-    return None if data is None else (row[0], data)
-
-
-def clear_running(db_path: Path, history_file: Path, max_entries: int,
-                  printer_id: str) -> None:
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        with conn:
-            conn.execute(
-                "DELETE FROM prints WHERE printer_id = ? AND state = 'running'",
-                (printer_id,))
-
-
 def _decode_row(row) -> dict | None:
     if row is None:
         return None
@@ -766,22 +689,3 @@ def _decode_row(row) -> dict | None:
         _log.warning("[Store] Skipping an unreadable running print row")
         return None
     return data if isinstance(data, dict) else None
-
-
-def backfill_ids(db_path: Path, history_file: Path, max_entries: int) -> int:
-    """Give an id to any row that predates them. The import already does this for
-    history.json, so this only catches a hand-edited store; it is a no-op."""
-    changed = 0
-    with _locked_store():
-        conn = _open(db_path)
-        _ensure_imported(conn, history_file, max_entries)
-        for seq, data in conn.execute("SELECT seq, data FROM prints").fetchall():
-            entry = json.loads(data)
-            if entry.get("id"):
-                continue
-            entry["id"] = uuid.uuid4().hex
-            with conn:
-                conn.execute("UPDATE prints SET id = ?, data = ? WHERE seq = ?",
-                             (entry["id"], json.dumps(entry), seq))
-            changed += 1
-    return changed

@@ -42,12 +42,24 @@ def test_legacy_history_is_imported_once_and_left_untouched():
 
 def test_import_runs_twice_without_duplicating():
     persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}, {"id": "b" * 32}]))
-    first = store.import_history(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                                 persistence.HISTORY_MAX_ENTRIES)
-    second = store.import_history(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                                  persistence.HISTORY_MAX_ENTRIES)
+    first = persistence.get_store().import_history()
+    second = persistence.get_store().import_history()
     assert (first, second) == (2, 0)
     assert len(_rows()) == 2
+
+
+def test_open_store_runs_the_one_time_history_and_ledger_imports():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32, "filename": "a.gcode"}]))
+    old = {"id": "h" * 32 + ":7", "history_id": "h" * 32, "printer_id": "p1", "spool_id": 7,
+           "grams": 12.5, "mm": 400.0, "created_at": 1000, "status": "pending", "attempts": 0,
+           "last_error": None, "sent_at": None, "next_try_at": 0, "location": "Workshop",
+           "note": None}
+    persistence.LEDGER_FILE.write_text(json.dumps([old]))
+
+    persistence.open_store()
+
+    assert [e["filename"] for e in persistence.load_history()] == ["a.gcode"]
+    assert ledger.get(old["id"]) == old
 
 
 def test_reimport_after_a_lost_flag_does_not_duplicate_entries_without_ids():
@@ -57,7 +69,11 @@ def test_reimport_after_a_lost_flag_does_not_duplicate_entries_without_ids():
     with sqlite3.connect(persistence.STORE_FILE) as conn:
         conn.execute("DELETE FROM meta WHERE key = 'history_imported'")
 
-    assert len(persistence.load_history()) == 1
+    # A restart opens the store again, now without the flag.
+    restarted = store.Store(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                            persistence.LEDGER_FILE, persistence.ACTIVE_FILE,
+                            persistence.HISTORY_MAX_ENTRIES)
+    assert len(restarted.load_history()) == 1
 
 
 def test_update_changes_one_row_and_keeps_the_order():
@@ -100,7 +116,7 @@ def test_a_newer_schema_is_refused(tmp_path):
     with sqlite3.connect(future) as conn:
         conn.execute(f"PRAGMA user_version={store.SCHEMA_VERSION + 1}")
     with pytest.raises(RuntimeError, match="schema version"):
-        store.load_history(future, tmp_path / "history.json", 10)
+        _for(future, tmp_path).load_history()
 
 
 def test_check_restore_file_accepts_a_real_store_and_refuses_damage_and_newer_schemas(tmp_path):
@@ -139,9 +155,13 @@ def _acct(print_id, **fields):
     return data
 
 
+def _for(db_path, tmp_path):
+    return store.Store(db_path, tmp_path / "history.json", tmp_path / "ledger.json",
+                       tmp_path / "active_prints.json", 1000)
+
+
 def _save_running(printer_id, data):
-    store.save_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                       persistence.HISTORY_MAX_ENTRIES, printer_id, data)
+    persistence.get_store().save_running(printer_id, data)
 
 
 def test_a_write_waits_for_a_restore_to_finish():
@@ -210,8 +230,7 @@ def test_a_corrupt_active_prints_file_is_retried_next_start():
 def test_a_running_print_is_a_row_and_not_history():
     data = _acct("r" * 32)
     _save_running("p1", data)
-    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                              persistence.HISTORY_MAX_ENTRIES, "p1") == data
+    assert persistence.get_store().load_running("p1") == data
     assert persistence.load_history() == []
     assert len(_rows()) == 1
 
@@ -219,8 +238,7 @@ def test_a_running_print_is_a_row_and_not_history():
 def test_saving_again_replaces_the_previous_running_row_for_that_printer():
     _save_running("p1", _acct("a" * 32))
     _save_running("p1", _acct("b" * 32, last_raw_mm=250.0))
-    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                              persistence.HISTORY_MAX_ENTRIES, "p1")["print_id"] == "b" * 32
+    assert persistence.get_store().load_running("p1")["print_id"] == "b" * 32
     assert len(_rows()) == 1
 
 
@@ -229,18 +247,15 @@ def test_a_finished_print_replaces_the_running_row():
     _save_running("p1", _acct(print_id))
     persistence.append_history({"id": print_id, "printer_id": "p1", "filename": "box.gcode",
                                 "end_state": "complete"})
-    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                              persistence.HISTORY_MAX_ENTRIES, "p1") is None
+    assert persistence.get_store().load_running("p1") is None
     assert [e["id"] for e in persistence.load_history()] == [print_id]
 
 
 def test_clearing_running_leaves_history_alone():
     persistence.append_history({"id": "h" * 32, "filename": "done.gcode"})
     _save_running("p1", _acct("r" * 32))
-    store.clear_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                        persistence.HISTORY_MAX_ENTRIES, "p1")
-    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                              persistence.HISTORY_MAX_ENTRIES, "p1") is None
+    persistence.get_store().clear_running("p1")
+    assert persistence.get_store().load_running("p1") is None
     assert len(persistence.load_history()) == 1
 
 
@@ -250,17 +265,14 @@ def test_running_rows_do_not_count_toward_retention(monkeypatch):
     persistence.append_history({"id": "a" * 32, "filename": "a"})
     persistence.append_history({"id": "b" * 32, "filename": "b"})
     assert [e["id"] for e in persistence.load_history()] == ["b" * 32]
-    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                              persistence.HISTORY_MAX_ENTRIES, "p1")["print_id"] == "r" * 32
+    assert persistence.get_store().load_running("p1")["print_id"] == "r" * 32
 
 
 def test_a_running_row_is_found_by_print_id():
     _save_running("p1", _acct("r" * 32))
-    found = store.load_running_by_id(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                                     persistence.HISTORY_MAX_ENTRIES, "r" * 32)
+    found = persistence.get_store().load_running_by_id("r" * 32)
     assert found[0] == "p1" and found[1]["print_id"] == "r" * 32
-    assert store.load_running_by_id(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                                    persistence.HISTORY_MAX_ENTRIES, "nope") is None
+    assert persistence.get_store().load_running_by_id("nope") is None
 
 
 def test_a_version_1_store_is_migrated(tmp_path):
@@ -281,7 +293,7 @@ def test_a_version_1_store_is_migrated(tmp_path):
         conn.execute("PRAGMA user_version=1")
         conn.commit()
 
-    history = store.load_history(db, tmp_path / "history.json", 1000)
+    history = _for(db, tmp_path).load_history()
 
     assert history == [{"id": "a", "printer_id": "p1"}]
     with sqlite3.connect(db) as conn:
@@ -355,9 +367,10 @@ def test_a_version_2_store_gains_the_ledger_table(tmp_path):
         conn.commit()
 
     entry = ledger.new_entry("h" * 32, "p1", 7, 1.0, 30.0)
-    assert store.add_ledger_entry(db, entry)
+    ledger_db = _for(db, tmp_path)
+    assert ledger_db.add_ledger_entry(entry)
 
-    assert store.get_ledger(db, entry["id"])["spool_id"] == 7
+    assert ledger_db.get_ledger(entry["id"])["spool_id"] == 7
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
 
@@ -371,7 +384,7 @@ def test_legacy_ledger_json_is_imported_once_and_left_alone():
     before = persistence.LEDGER_FILE.read_text()
 
     assert ledger.all_entries() == [old]
-    assert store.import_ledger(persistence.STORE_FILE, persistence.LEDGER_FILE) == 0
+    assert persistence.get_store().import_ledger() == 0
     assert persistence.LEDGER_FILE.read_text() == before
 
     persistence.LEDGER_FILE.write_text("[]")
@@ -429,5 +442,4 @@ def test_after_restore_drops_the_running_print():
     store.after_restore(persistence.STORE_FILE)
 
     assert persistence.load_history()[0]["id"] == "a" * 32
-    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                              persistence.HISTORY_MAX_ENTRIES, "p1") is None
+    assert persistence.get_store().load_running("p1") is None
