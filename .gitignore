@@ -27,3 +27,4 @@ raw/
 # Local-only working notes (not for the public repo)
 obico-protokoll-notat.md
 memory/
+node_modules/
