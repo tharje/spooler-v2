@@ -8,6 +8,9 @@ __pycache__/
 # identity keys, and other instance state. None of this belongs in git.
 printers.json
 history.json
+spooler.db
+spooler.db-wal
+spooler.db-shm
 tray_map.json
 auth.json
 api_tokens.json

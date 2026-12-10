@@ -8,6 +8,7 @@ field instead, or introduce /api/external/v2.
 
 import io
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -178,8 +179,9 @@ def test_stats(api):
     assert d["prints"] == 2 and d["results"]["error"] == 1
 
 
-def test_stats_on_an_empty_history_keeps_the_shape(api, tmp_path):
-    (tmp_path / "history.json").write_text("[]")
+def test_stats_on_an_empty_history_keeps_the_shape(api):
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        conn.execute("DELETE FROM prints")
     s, d = jcall("GET", f"{B1}/stats", api.read)
     conforms(d, STATS, "empty stats")
     assert d["prints"] == 0 and d["success_rate"] is None and d["avg_print_s"] is None

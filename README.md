@@ -235,13 +235,26 @@ Printer configs are saved and reconnect automatically on restart.
 
 ## Backup & restore
 
-Settings → **Backup** lets you download a zip of what Spooler keeps, and restore from one later: printers, history, spool-tray links, users and roles, feature switches and integration settings, notification settings and channels, webhook buttons, the print queue's jobs (with their projects, notes, priorities, due dates and reference numbers), print requests, the service log and the Spoolman retry ledger.
+Settings → **Backup** lets you download a zip of what Spooler keeps, and restore from one later: printers, history, spool-tray links, users and roles, feature switches and integration settings, notification settings and channels, webhook buttons, the print queue's jobs (with their projects, notes, priorities, due dates and reference numbers), print requests, the service log and the Spoolman retry ledger. The history and ledger live in `DATA_DIR/spooler.db`, so the zip carries a consistent snapshot of it (`VACUUM INTO`); a restore also drops any print that was still running when the backup was taken. An older 2.x backup without the database restores by re-importing its `history.json`.
+
+- **Keep `DATA_DIR` on local disk.** SQLite's write-ahead log is unsafe on an NFS/SMB share; Spooler logs a warning at startup and names the filesystem in the diagnostics report when it detects one.
 
 - **Include files** adds the large content too: the queue's g-code files and previews, the files sent with print requests, and the pictures of finished prints. Off by default; automatic backups leave them out.
 - Printer access codes (CC2 MQTT password, Moonraker/PrusaLink API key) are left out of the download by default — check **Include secrets** if you want them included.
 - Restoring overwrites current data with the backup's contents. A safety copy of whatever was there before is taken automatically first, in case you need to undo it.
 - Spooler **restarts immediately** after a successful restore to apply it everywhere — your browser will reconnect on its own after a few seconds.
 - Automatic backups are taken daily and before version upgrades, kept in `DATA_DIR/backups/` (last 7 by default — see `.env.example` for `SPOOLER_AUTO_BACKUP_DAILY` / `SPOOLER_BACKUP_KEEP`), and listed in the same Settings page for download.
+
+### Downgrading to 2.x
+
+3.0 keeps the history in `DATA_DIR/spooler.db`. Before running a 2.x image on the same data, export it as the old `history.json`:
+
+- download `GET /api/history/export`, or in the container run `docker compose exec spooler python3 server.py --export-history history.json`;
+- put the file at `DATA_DIR/history.json`, next to `spooler.db`. 2.x reads that file and ignores the database.
+
+Prints recorded after the export exist only in the database.
+
+The export covers history only. The Spoolman retry ledger also lives in `spooler.db` in 3.0; 2.x reads `DATA_DIR/spoolman_ledger.json`, which the 3.x one-time import leaves untouched and therefore stale. Before downgrading, reconcile that ledger by hand (or remove `spoolman_ledger.json` so 2.x starts with an empty one) so 3.x deductions are not sent to Spoolman again.
 
 ---
 

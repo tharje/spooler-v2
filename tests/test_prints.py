@@ -3,6 +3,7 @@
 import time
 
 import persistence
+import printaccount
 import prints
 import state
 from printaccount import PrintAccounting
@@ -102,6 +103,57 @@ def test_history_layer_fields_keep_a_reported_zero():
     assert rec["current_layer"] == 0 and rec["total_layers"] == 0
 
 
+def test_current_falls_back_to_the_stored_running_print():
+    p = PrinterConnection("p1", "192.0.2.5", "Workshop")
+    p.connected = False
+    p.status = {"PrintInfo": {"Status": 0}}          # nothing reported yet after a restart
+    state.printers["p1"] = p
+    acct = PrintAccounting(filename="box.gcode", started_at=time.time() - 60,
+                           job_id="job-9", owner="sam")
+    acct.observe(120.0)
+    printaccount.save_active("p1", acct)
+
+    rec = prints.current("p1")
+    assert rec["print_id"] == acct.print_id and rec["job_id"] == "job-9"
+    assert rec["printer_id"] == "p1" and rec["printer_name"] == "Workshop"
+    assert rec["filename"] == "box.gcode" and rec["owner"] == "sam"
+    assert rec["state"] is None and rec["end_state"] is None
+    assert rec["current_layer"] is None and rec["total_layers"] is None
+    assert rec["filament_mm"] == 120.0 and rec["filament_g"] > 0
+    assert rec["started_at"] is not None and rec["ended_at"] is None
+
+
+def test_current_without_the_printer_object_still_reads_the_store():
+    acct = PrintAccounting(filename="box.gcode", started_at=time.time() - 60)
+    printaccount.save_active("p9", acct)
+
+    rec = prints.current("p9")
+    assert rec["print_id"] == acct.print_id and rec["printer_id"] == "p9"
+    assert rec["printer_name"] is None
+
+
+def test_get_finds_the_stored_running_print():
+    acct = PrintAccounting(filename="box.gcode", started_at=time.time() - 60)
+    printaccount.save_active("p1", acct)
+
+    rec = prints.get(acct.print_id)
+    assert rec is not None and rec["print_id"] == acct.print_id and rec["state"] is None
+
+
+def test_a_finished_print_is_not_returned_as_running():
+    p = PrinterConnection("p1", "192.0.2.5", "Workshop")
+    p.connected = True
+    p.status = {"PrintInfo": {"Status": 0}}
+    state.printers["p1"] = p
+    acct = PrintAccounting(filename="box.gcode", started_at=time.time() - 60)
+    printaccount.save_active("p1", acct)
+    persistence.append_history({"id": acct.print_id, "printer_id": "p1",
+                                "filename": "box.gcode", "end_state": "complete"})
+
+    assert prints.current("p1") is None
+    assert prints.get(acct.print_id)["state"] == "finished"
+
+
 def test_a_subscriber_gets_the_ids_and_can_unsubscribe():
     seen = []
     unsubscribe = prints.subscribe(seen.append)
@@ -111,3 +163,10 @@ def test_a_subscriber_gets_the_ids_and_can_unsubscribe():
     unsubscribe()
     prints.notify("p1", "h2")
     assert len(seen) == 1
+
+
+def test_a_finished_record_carries_its_revision():
+    persistence.append_history({"id": "h1", "filename": "a.gcode", "end_state": "complete"})
+    assert prints.get("h1")["revision"] == 0
+    persistence.update_history_entry("h1", {"reference": "7"})
+    assert prints.get("h1")["revision"] == 1

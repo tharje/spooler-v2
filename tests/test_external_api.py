@@ -126,12 +126,25 @@ def test_repeated_failures_lock_the_address_out(history):
 def test_a_key_does_not_open_the_rest_of_spooler(history):
     enable()
     key, _ = api_tokens.create("x", "write")
-    for path in ("/api/printers", "/api/history", "/api/integrations", "/api/api-tokens", "/api/features"):
+    for path in ("/api/printers", "/api/history", "/api/history/export", "/api/integrations",
+                 "/api/api-tokens", "/api/features"):
         status, _, _ = call("GET", path, key)
         assert status in (401, 302), path
 
 
 # ── reading ──────────────────────────────────────────────────────────────────
+
+def test_history_export_is_the_old_history_file(history, monkeypatch):
+    monkeypatch.setattr("auth.AUTH_ENABLED", False)
+    status, hdrs, payload = call("GET", "/api/history/export")
+    assert status == 200
+    assert hdrs["content-type"] == "application/json; charset=utf-8"
+    assert hdrs["content-disposition"] == 'attachment; filename="history.json"'
+    exported = json.loads(payload)
+    assert [e["id"] for e in exported] == [A, B]          # oldest first, like the file
+    assert exported[0]["filename"] == "benchy.gcode" and exported[0]["end_state"] == "complete"
+    assert "seq" not in exported[0] and "state" not in exported[0]
+
 
 def test_history_list_filters_and_shape(history):
     enable()

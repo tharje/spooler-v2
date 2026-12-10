@@ -20,6 +20,8 @@ import time
 
 import state
 from features import _auth_on, describe_all
+import persistence
+import store
 from persistence import current_version
 
 LOG_LINES = 400
@@ -124,12 +126,17 @@ def build_report(printer_id: str | None = None) -> str:
     raw_status = {}
     for i, p in enumerate(selected, 1):
         raw_status[f"printer_{i}"] = redact(json.dumps(p.status, default=str)[:3000], secrets)
+    fs = store.filesystem_type(persistence.DATA_DIR)
+    fs_line = f"Data store filesystem: {fs or 'unknown'}"
+    if fs in store.NETWORK_FILESYSTEMS:
+        fs_line += " (NETWORK -- SQLite needs local disk)"
     parts = [
         "Spooler diagnostics",
         f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}",
         f"Spooler version: {current_version()}",
         f"Python: {platform.python_version()}  OS: {platform.system()} {platform.release()}",
         f"Login: {'on' if _auth_on() else 'OFF (AUTH_ENABLED=false)'}",
+        fs_line,
         "",
         "== Features ==",
         json.dumps(features, indent=2),

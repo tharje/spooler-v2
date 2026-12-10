@@ -186,6 +186,60 @@ def test_restore_rejects_invalid_backup_and_writes_nothing():
     assert json.loads((persistence.DATA_DIR / "printers.json").read_text()) == [{"id": "untouched"}]
 
 
+def test_restore_aborts_when_the_safety_backup_cannot_be_written(monkeypatch):
+    _write("printers.json", [{"id": "old"}])
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+    _write("printers.json", [{"id": "current"}])
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(backup, "create_backup_zip", broken)
+    with pytest.raises(backup.RestoreError, match="nothing was changed"):
+        backup.restore_from_zip(zip_path)
+    assert json.loads((persistence.DATA_DIR / "printers.json").read_text()) == [{"id": "current"}]
+
+
+def _zip_with_store(path, raw):
+    import hashlib
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("spooler.db", raw)
+        zf.writestr("manifest.json", json.dumps({
+            "spooler_version": persistence.current_version(),
+            "files": [{"name": "spooler.db", "sha256": hashlib.sha256(raw).hexdigest()}],
+        }))
+
+
+def test_restore_refuses_a_damaged_database_before_replacing_the_live_one():
+    persistence.append_history({"id": "a" * 32, "filename": "live.gcode"})
+    bad = persistence.DATA_DIR / "bad-store.zip"
+    _zip_with_store(bad, b"this is not a database")
+
+    with pytest.raises(backup.RestoreError, match="not usable"):
+        backup.restore_from_zip(bad)
+
+    assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
+
+
+def test_restore_refuses_a_database_from_a_newer_schema():
+    import sqlite3
+    import store
+
+    persistence.append_history({"id": "a" * 32, "filename": "live.gcode"})
+    newer = persistence.DATA_DIR / "newer.db"
+    with sqlite3.connect(newer) as conn:
+        conn.execute(f"PRAGMA user_version={store.SCHEMA_VERSION + 1}")
+        conn.execute("CREATE TABLE prints (id TEXT)")
+    bad = persistence.DATA_DIR / "newer-store.zip"
+    _zip_with_store(bad, newer.read_bytes())
+
+    with pytest.raises(backup.RestoreError, match="not usable"):
+        backup.restore_from_zip(bad)
+
+    assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
+
+
 # ── Automatic backups: retention, version-change, daily ─────────────────────
 
 def test_cleanup_old_backups_keeps_newest_by_mtime():
@@ -383,3 +437,76 @@ def test_every_file_spooler_writes_in_data_dir_is_backed_up_or_left_out_on_purpo
     missing = sorted(n for n in names if not _covered(n))
     assert missing == [], f"Not in the backup and not left out on purpose: {missing}"
 
+
+
+# ── the 3.x store in the zip ────────────────────────────────────────────────
+
+def test_the_backup_snapshots_the_store():
+    import sqlite3
+
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode", "printer_id": "p1"})
+    printaccount.save_active("p1", PrintAccounting(filename="running.gcode"))
+    zip_path = persistence.DATA_DIR / "b.zip"
+
+    manifest = backup.create_backup_zip(zip_path, include_secrets=True)
+
+    assert "spooler.db" in {f["name"] for f in manifest["files"]}
+    with zipfile.ZipFile(zip_path) as zf:
+        raw = zf.read("spooler.db")
+    copy = persistence.DATA_DIR / "snapshot.db"
+    copy.write_bytes(raw)
+    with sqlite3.connect(copy) as conn:
+        states = [row[0] for row in conn.execute("SELECT state FROM prints ORDER BY seq")]
+    assert states == ["finished", "running"]
+
+
+def test_restore_opens_the_restored_store():
+    import ledger
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.append_history({"id": "a" * 32, "filename": "old.gcode", "printer_id": "p1"})
+    ledger.add("a" * 32, "p1", 7, 1.0, 30.0)
+    printaccount.save_active("p1", PrintAccounting(filename="old.gcode"))
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+
+    persistence.append_history({"id": "b" * 32, "filename": "new.gcode", "printer_id": "p1"})
+    backup.restore_from_zip(zip_path)
+
+    assert [e["id"] for e in persistence.load_history()] == ["a" * 32]
+    assert [e["id"] for e in ledger.all_entries()] == ["a" * 32 + ":7"]
+    assert printaccount.load_active("p1") is None          # the restored running row is dropped
+
+
+def test_restoring_a_2x_backup_does_not_import_a_stale_local_running_print():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    _write("history.json", [{"id": "h" * 32, "filename": "old.gcode"}])
+    zip_path = persistence.DATA_DIR / "old.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="stale.gcode").to_dict()}))
+
+    backup.restore_from_zip(zip_path)
+
+    assert printaccount.migrate_active_prints() == 0
+    assert printaccount.load_active("p1") is None
+
+
+def test_restoring_a_2x_backup_drops_the_store():
+    _write("history.json", [{"id": "h" * 32, "filename": "old.gcode"}])
+    zip_path = persistence.DATA_DIR / "old.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)     # no store exists yet: a 2.x backup
+
+    persistence.append_history({"id": "n" * 32, "filename": "new.gcode"})
+    assert (persistence.DATA_DIR / "spooler.db").exists()
+
+    backup.restore_from_zip(zip_path)
+
+    # The database is rebuilt from the restored JSON; the newer print is gone.
+    assert [e["id"] for e in persistence.load_history()] == ["h" * 32]

@@ -1,0 +1,433 @@
+"""The SQLite store: one row per print, and history.json is imported once and
+then left alone."""
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+import ledger
+import persistence
+import store
+
+
+def _rows():
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        return conn.execute("SELECT id, data FROM prints ORDER BY seq").fetchall()
+
+
+def test_appending_writes_a_row_and_not_the_json_file():
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode"})
+    assert persistence.load_history() == [{"id": "a" * 32, "filename": "a.gcode", "revision": 0}]
+    assert len(_rows()) == 1
+    assert not persistence.HISTORY_FILE.exists()
+
+
+def test_legacy_history_is_imported_once_and_left_untouched():
+    entries = [{"id": "a" * 32, "filename": "a.gcode"}, {"filename": "old.gcode"}]
+    persistence.HISTORY_FILE.write_text(json.dumps(entries))
+    before = persistence.HISTORY_FILE.read_text()
+
+    loaded = persistence.load_history()
+
+    assert [e["filename"] for e in loaded] == ["a.gcode", "old.gcode"]
+    assert len(loaded[1]["id"]) == 32          # backfilled on import, as the old migration did
+    assert persistence.HISTORY_FILE.read_text() == before
+
+    # The import is a one-way door: editing the file afterwards changes nothing.
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "b" * 32, "filename": "b.gcode"}]))
+    assert persistence.load_history() == loaded
+
+
+def test_import_runs_twice_without_duplicating():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}, {"id": "b" * 32}]))
+    first = store.import_history(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                                 persistence.HISTORY_MAX_ENTRIES)
+    second = store.import_history(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                                  persistence.HISTORY_MAX_ENTRIES)
+    assert (first, second) == (2, 0)
+    assert len(_rows()) == 2
+
+
+def test_reimport_after_a_lost_flag_does_not_duplicate_entries_without_ids():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"filename": "old.gcode"}]))
+    assert len(persistence.load_history()) == 1
+
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        conn.execute("DELETE FROM meta WHERE key = 'history_imported'")
+
+    assert len(persistence.load_history()) == 1
+
+
+def test_update_changes_one_row_and_keeps_the_order():
+    for name in ("a", "b", "c"):
+        persistence.append_history({"id": name * 32, "filename": name + ".gcode"})
+
+    assert persistence.update_history_entry("b" * 32, {"verdict": "failed"})
+
+    history = persistence.load_history()
+    assert [e["filename"] for e in history] == ["a.gcode", "b.gcode", "c.gcode"]
+    assert history[1]["verdict"] == "failed" and history[1]["revision"] == 1
+    assert len(_rows()) == 3
+
+
+def test_reappending_a_finished_print_updates_it_in_place():
+    for name in ("a", "b"):
+        persistence.append_history({"id": name * 32, "filename": name + ".gcode"})
+    persistence.append_history({"id": "a" * 32, "filename": "a-retried.gcode"})
+
+    history = persistence.load_history()
+    assert [e["filename"] for e in history] == ["a-retried.gcode", "b.gcode"]
+
+
+def test_retention_deletes_old_rows(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    for name in ("a", "b", "c"):
+        persistence.append_history({"id": name * 32, "filename": name})
+    assert [e["filename"] for e in persistence.load_history()] == ["b", "c"]
+    assert len(_rows()) == 2
+
+
+def test_schema_version_is_pinned():
+    persistence.load_history()
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+
+
+def test_a_newer_schema_is_refused(tmp_path):
+    future = tmp_path / "future.db"
+    with sqlite3.connect(future) as conn:
+        conn.execute(f"PRAGMA user_version={store.SCHEMA_VERSION + 1}")
+    with pytest.raises(RuntimeError, match="schema version"):
+        store.load_history(future, tmp_path / "history.json", 10)
+
+
+def test_check_restore_file_accepts_a_real_store_and_refuses_damage_and_newer_schemas(tmp_path):
+    persistence.load_history()
+    store.check_restore_file(persistence.STORE_FILE)          # no raise
+
+    damaged = tmp_path / "damaged.db"
+    damaged.write_bytes(b"this is not a database")
+    with pytest.raises(ValueError, match="damaged"):
+        store.check_restore_file(damaged)
+
+    newer = tmp_path / "newer.db"
+    with sqlite3.connect(newer) as conn:
+        conn.execute(f"PRAGMA user_version={store.SCHEMA_VERSION + 1}")
+        conn.execute("CREATE TABLE prints (id TEXT)")
+    with pytest.raises(ValueError, match="newer"):
+        store.check_restore_file(newer)
+
+
+def test_entries_without_an_id_get_their_own_row():
+    persistence.append_history({"filename": "one.gcode"})
+    persistence.append_history({"filename": "two.gcode"})
+    history = persistence.load_history()
+    assert len(history) == 2
+    assert len({e["id"] for e in history}) == 2
+
+
+# ── the running print ───────────────────────────────────────────────────────
+
+def _acct(print_id, **fields):
+    data = {"print_id": print_id, "job_id": "j1", "owner": "sam", "filename": "box.gcode",
+            "started_at": 1000.0, "carry_mm": 0.0, "last_raw_mm": 120.0,
+            "snapshot_mm": 0.0, "resets": 0, "per_spool": [], "current_spool": None,
+            "start_spool": None}
+    data.update(fields)
+    return data
+
+
+def _save_running(printer_id, data):
+    store.save_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                       persistence.HISTORY_MAX_ENTRIES, printer_id, data)
+
+
+def test_a_write_waits_for_a_restore_to_finish():
+    import threading
+
+    store.suspend()
+    results = []
+
+    def write():
+        try:
+            persistence.append_history({"id": "a" * 32, "filename": "during-restore.gcode"})
+            results.append("written")
+        except Exception as e:
+            results.append(e)
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    thread.join(timeout=0.2)
+    assert thread.is_alive() and results == []      # waiting, not failed
+
+    store.resume()
+    thread.join(timeout=5)
+    assert not thread.is_alive() and results == ["written"]
+    assert persistence.load_history()[0]["filename"] == "during-restore.gcode"
+
+
+def test_a_2x_running_print_is_imported_once_and_the_file_is_kept():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    old = PrintAccounting(filename="running.gcode").to_dict()
+    persistence.ACTIVE_FILE.write_text(json.dumps({"p1": old}))
+
+    assert printaccount.migrate_active_prints() == 1
+    assert printaccount.migrate_active_prints() == 0
+    loaded = printaccount.load_active("p1")
+    assert loaded is not None and loaded.filename == "running.gcode"
+    assert persistence.ACTIVE_FILE.exists()          # left alone, like history.json
+
+
+def test_a_2x_running_print_does_not_replace_a_newer_3x_one():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    printaccount.save_active("p1", PrintAccounting(filename="newer.gcode"))
+    old = PrintAccounting(filename="old.gcode").to_dict()
+    persistence.ACTIVE_FILE.write_text(json.dumps({"p1": old}))
+
+    assert printaccount.migrate_active_prints() == 0
+    loaded = printaccount.load_active("p1")
+    assert loaded is not None and loaded.filename == "newer.gcode"
+
+
+def test_a_corrupt_active_prints_file_is_retried_next_start():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.ACTIVE_FILE.write_text("{not json")
+    assert printaccount.migrate_active_prints() == 0
+
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="running.gcode").to_dict()}))
+    assert printaccount.migrate_active_prints() == 1
+
+
+def test_a_running_print_is_a_row_and_not_history():
+    data = _acct("r" * 32)
+    _save_running("p1", data)
+    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, "p1") == data
+    assert persistence.load_history() == []
+    assert len(_rows()) == 1
+
+
+def test_saving_again_replaces_the_previous_running_row_for_that_printer():
+    _save_running("p1", _acct("a" * 32))
+    _save_running("p1", _acct("b" * 32, last_raw_mm=250.0))
+    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, "p1")["print_id"] == "b" * 32
+    assert len(_rows()) == 1
+
+
+def test_a_finished_print_replaces_the_running_row():
+    print_id = "r" * 32
+    _save_running("p1", _acct(print_id))
+    persistence.append_history({"id": print_id, "printer_id": "p1", "filename": "box.gcode",
+                                "end_state": "complete"})
+    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, "p1") is None
+    assert [e["id"] for e in persistence.load_history()] == [print_id]
+
+
+def test_clearing_running_leaves_history_alone():
+    persistence.append_history({"id": "h" * 32, "filename": "done.gcode"})
+    _save_running("p1", _acct("r" * 32))
+    store.clear_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                        persistence.HISTORY_MAX_ENTRIES, "p1")
+    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, "p1") is None
+    assert len(persistence.load_history()) == 1
+
+
+def test_running_rows_do_not_count_toward_retention(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 1)
+    _save_running("p1", _acct("r" * 32))
+    persistence.append_history({"id": "a" * 32, "filename": "a"})
+    persistence.append_history({"id": "b" * 32, "filename": "b"})
+    assert [e["id"] for e in persistence.load_history()] == ["b" * 32]
+    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, "p1")["print_id"] == "r" * 32
+
+
+def test_a_running_row_is_found_by_print_id():
+    _save_running("p1", _acct("r" * 32))
+    found = store.load_running_by_id(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                                     persistence.HISTORY_MAX_ENTRIES, "r" * 32)
+    assert found[0] == "p1" and found[1]["print_id"] == "r" * 32
+    assert store.load_running_by_id(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                                    persistence.HISTORY_MAX_ENTRIES, "nope") is None
+
+
+def test_a_version_1_store_is_migrated(tmp_path):
+    db = tmp_path / "v1.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta(key, value) VALUES ('history_imported', '1');
+            INSERT INTO prints(id, data) VALUES ('a', '{"id": "a", "printer_id": "p1"}');
+            """
+        )
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
+
+    history = store.load_history(db, tmp_path / "history.json", 1000)
+
+    assert history == [{"id": "a", "printer_id": "p1"}]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+        assert conn.execute("SELECT printer_id, state FROM prints").fetchone() == ("p1", "finished")
+
+
+# ── the ledger ──────────────────────────────────────────────────────────────
+
+def test_ledger_entries_live_in_the_store():
+    assert ledger.add("h" * 32, "p1", 7, 12.5, 400.0, location="Workshop", note="first")
+    assert not ledger.add("h" * 32, "p1", 7, 99.0, 999.0)     # same print + spool: no second entry
+    entry = ledger.get("h" * 32 + ":7")
+    assert entry["printer_id"] == "p1" and entry["spool_id"] == 7
+    assert entry["grams"] == 12.5 and entry["mm"] == 400.0
+    assert entry["status"] == "pending" and entry["location"] == "Workshop" and entry["note"] == "first"
+    assert ledger.all_entries() == [entry]
+    assert not (persistence.DATA_DIR / "spoolman_ledger.json").exists()
+
+
+def test_append_history_writes_the_deduction_with_the_entry():
+    print_id = "p" * 32
+    deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
+    entry = {"id": print_id, "printer_id": "p1", "filename": "box.gcode",
+             "spools": [{"id": 7, "g": 12.5}]}
+
+    persistence.append_history(entry, [deduction])
+
+    assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+    assert persistence.load_history()[0]["revision"] == 0
+    assert [e["id"] for e in ledger.all_entries()] == [print_id + ":7"]
+
+
+def test_attaching_to_a_missing_print_writes_no_deduction():
+    print_id = "p" * 32
+    deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
+
+    assert persistence.attach_deductions(print_id, [{"id": 7, "g": 12.5}], [deduction]) is False
+    assert ledger.all_entries() == []
+
+
+def test_attach_deductions_updates_the_entry_and_the_ledger_together():
+    print_id = "p" * 32
+    persistence.append_history({"id": print_id, "printer_id": "p1", "filename": "box.gcode"})
+    deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
+
+    assert persistence.attach_deductions(print_id, [{"id": 7, "g": 12.5}], [deduction])
+
+    assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+    assert persistence.load_history()[0]["revision"] == 1
+    assert ledger.get(print_id + ":7")["status"] == "pending"
+
+
+def test_a_version_2_store_gains_the_ledger_table(tmp_path):
+    db = tmp_path / "v2.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                printer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'finished',
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta(key, value) VALUES ('history_imported', '1');
+            """
+        )
+        conn.execute("PRAGMA user_version=2")
+        conn.commit()
+
+    entry = ledger.new_entry("h" * 32, "p1", 7, 1.0, 30.0)
+    assert store.add_ledger_entry(db, entry)
+
+    assert store.get_ledger(db, entry["id"])["spool_id"] == 7
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+
+
+def test_legacy_ledger_json_is_imported_once_and_left_alone():
+    old = {"id": "h" * 32 + ":7", "history_id": "h" * 32, "printer_id": "p1", "spool_id": 7,
+           "grams": 12.5, "mm": 400.0, "created_at": 1000, "status": "pending", "attempts": 0,
+           "last_error": None, "sent_at": None, "next_try_at": 0, "location": "Workshop",
+           "note": None}
+    persistence.LEDGER_FILE.write_text(json.dumps([old]))
+    before = persistence.LEDGER_FILE.read_text()
+
+    assert ledger.all_entries() == [old]
+    assert store.import_ledger(persistence.STORE_FILE, persistence.LEDGER_FILE) == 0
+    assert persistence.LEDGER_FILE.read_text() == before
+
+    persistence.LEDGER_FILE.write_text("[]")
+    assert ledger.all_entries() == [old]
+
+
+def test_updating_a_ledger_entry_keeps_its_place():
+    first = "a" * 32
+    second = "b" * 32
+    ledger.add(first, "p1", 7, 1.0, 30.0)
+    ledger.add(second, "p1", 7, 2.0, 60.0)
+    ledger.mark_sending(first + ":7")
+    ledger.mark_failed(first + ":7", "no", retry=False)
+    assert [e["id"] for e in ledger.all_entries()] == [first + ":7", second + ":7"]
+
+
+# ── backups and the filesystem ──────────────────────────────────────────────
+
+def test_filesystem_type_picks_the_longest_mount(tmp_path):
+    mounts = tmp_path / "mounts"
+    mounts.write_text(
+        "/dev/sda1 / ext4 rw,relatime 0 0\n"
+        "server:/export /mnt/nas nfs4 rw,relatime 0 0\n"
+        "server:/export/spooler /mnt/nas/spooler cifs rw 0 0\n"
+    )
+    assert store.filesystem_type(tmp_path, mounts) == "ext4"
+    assert store.filesystem_type(Path("/mnt/nas/spooler/x"), mounts) == "cifs"
+    assert store.filesystem_type(Path("/mnt/nas/other"), mounts) == "nfs4"
+    assert store.network_filesystem(Path("/mnt/nas/spooler/x"), mounts) == "cifs"
+    assert store.network_filesystem(tmp_path, mounts) is None
+
+
+def test_filesystem_type_is_none_without_proc(tmp_path):
+    assert store.filesystem_type(tmp_path, tmp_path / "missing") is None
+
+
+def test_backup_to_makes_one_clean_copy(tmp_path):
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode", "printer_id": "p1"})
+    ledger.add("a" * 32, "p1", 7, 1.0, 30.0)
+    _save_running("p1", _acct("r" * 32))
+    copy = tmp_path / "copy.db"
+
+    store.backup_to(persistence.STORE_FILE, copy)
+
+    assert copy.exists() and not Path(str(copy) + "-wal").exists()
+    with sqlite3.connect(copy) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM prints WHERE state = 'running'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == 1
+
+
+def test_after_restore_drops_the_running_print():
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode"})
+    _save_running("p1", _acct("r" * 32))
+
+    store.after_restore(persistence.STORE_FILE)
+
+    assert persistence.load_history()[0]["id"] == "a" * 32
+    assert store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                              persistence.HISTORY_MAX_ENTRIES, "p1") is None

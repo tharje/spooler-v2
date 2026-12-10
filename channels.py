@@ -137,7 +137,8 @@ def _wire_prints() -> None:
         data = payload.get("data") or {}
         print_id = data.get("print_id")
         if print_id is None:
-            record = prints.current(payload["printer_id"])
+            # The store fallback is disk I/O; keep it off the event loop.
+            record = await asyncio.to_thread(prints.current, payload["printer_id"])
             print_id = record["print_id"] if record else None
         prints.notify(payload["printer_id"], print_id)
 
