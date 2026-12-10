@@ -31,12 +31,13 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, cast
 
 import ledger_store
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _IMPORTED_KEY = "history_imported"
 _ACTIVE_IMPORTED_KEY = "active_prints_imported"
@@ -74,6 +75,81 @@ def _locked_store():
                 _db_lock.release()
             return
         _db_lock.release()
+
+
+def _epoch(value) -> float | None:
+    """An ISO timestamp as an epoch second; None when it cannot be read.
+
+    The offset is the server's timezone at write time. If a container's TZ
+    changes later, rows written under the old zone and new date bounds can
+    disagree; the printed timestamp in the JSON stays the authority.
+    """
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _result_of(entry: dict) -> str:
+    """The filterable result, with the same old-entry fallback as
+    ``stats.end_state_of``: an entry without a known end state is complete when
+    it says ``completed``, otherwise cancelled."""
+    result = entry.get("end_state")
+    if result in ("complete", "cancelled", "error"):
+        return result
+    return "complete" if entry.get("completed") else "cancelled"
+
+
+def _project(entry: dict) -> tuple:
+    """The scalar columns for one print record: ended_at, result, filename,
+    reference, material. The JSON stays canonical; these are a projection."""
+    return (_epoch(entry.get("timestamp")), _result_of(entry), entry.get("filename"),
+            entry.get("reference"), entry.get("material"))
+
+
+def _query_epoch(value, end_of_day: bool = False) -> float | None:
+    """A query bound (date or date-time) as an epoch; None means no bound.
+
+    An unreadable value is ignored, matching ``stats.filter_entries``; a bare
+    date covers that whole day only for the upper bound."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value.timestamp()
+    if isinstance(value, date):
+        return datetime.combine(value, time.min).timestamp()
+    text = str(value)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if end_of_day and len(text) <= 10:
+        parsed = parsed.replace(hour=23, minute=59, second=59)
+    return parsed.timestamp()
+
+
+def _ended_after_epoch(value) -> float:
+    """``ended_after`` is strict; an unreadable value is a bad request."""
+    if isinstance(value, datetime):
+        return value.timestamp()
+    if isinstance(value, date):
+        return datetime.combine(value, time.min).timestamp()
+    parsed = None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        pass
+    if parsed is None:
+        raise ValueError("ended_after must be a date or a date and time")
+    return parsed.timestamp()
+
+
+def _like(text: str) -> str:
+    """A substring pattern for SQL LIKE, with its wildcards escaped."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 @dataclass
@@ -147,6 +223,72 @@ class Store(ledger_store.LedgerOps):
         decoded = _decode_history([row] if row is not None else [])
         return decoded[0] if decoded else None
 
+    def query(self, *, printer_id: str | None = None, printer_ids: set[str] | None = None,
+              from_ts=None, to_ts=None, result: str | None = None,
+              material: str | None = None, text: str | None = None,
+              reference: str | None = None, ended_after=None,
+              newest_first: bool = False, limit: int | None = None) -> list:
+        """Finished prints matching a filter, oldest first unless `newest_first`.
+
+        `result` is complete/cancelled/error, using the same fallback as
+        ``stats.end_state_of``. `text` matches filename or reference
+        (case-insensitive); `reference` is exact. A date-only `to_ts` covers
+        the whole day. `printer_ids` is a visibility set: an entry with no
+        printer id stays in, the way ``_visible_history`` keeps it.
+
+        Entries without a readable timestamp are left out, as in
+        ``stats.filter_entries``. Only the matching rows are decoded.
+        """
+        self.open()
+        where = ["state != 'running'", "ended_at IS NOT NULL"]
+        args: list = []
+        if printer_id:
+            where.append("printer_id = ?")
+            args.append(printer_id)
+        elif printer_ids is not None:
+            ids = sorted(printer_ids)
+            if ids:
+                where.append("(printer_id IS NULL OR printer_id IN ("
+                             + ", ".join("?" for _ in ids) + "))")
+                args.extend(ids)
+            else:
+                where.append("printer_id IS NULL")
+        lo = _query_epoch(from_ts)
+        if lo is not None:
+            where.append("ended_at >= ?")
+            args.append(lo)
+        hi = _query_epoch(to_ts, end_of_day=True)
+        if hi is not None:
+            where.append("ended_at <= ?")
+            args.append(hi)
+        if ended_after not in (None, ""):
+            where.append("ended_at > ?")
+            args.append(_ended_after_epoch(ended_after))
+        if result:
+            where.append("result = ?")
+            args.append(result)
+        if material:
+            where.append("material = ?")
+            args.append(material)
+        if reference not in (None, ""):
+            where.append("reference = ?")
+            args.append(reference)
+        if text:
+            # LIKE folds ASCII only ('Ø' != 'ø'); casefold both sides so Nordic
+            # and German names match too. ß folds to ss, as str.casefold does.
+            pattern = _like(str(text).casefold())
+            where.append("(casefold(filename) LIKE ? ESCAPE '\\' "
+                         "OR casefold(reference) LIKE ? ESCAPE '\\')")
+            args.extend((pattern, pattern))
+        order = "ended_at DESC, seq DESC" if newest_first else "ended_at ASC, seq ASC"
+        sql = "SELECT data FROM prints WHERE " + " AND ".join(where) + " ORDER BY " + order
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(max(0, int(limit)))
+        with self.connection() as conn:
+            rows = conn.execute(sql, tuple(args)).fetchall()
+        return _decode_history(rows)
+
     def append_history(self, entry: dict, ledger_entries: list | None = None) -> list:
         """Append one print; return the entries that fell off the retention cap.
 
@@ -163,14 +305,17 @@ class Store(ledger_store.LedgerOps):
                 # updates it in place and keeps its place in the list. A running
                 # row must move to the end, so it still goes through REPLACE.
                 updated = conn.execute(
-                    "UPDATE prints SET printer_id = ?, data = ? "
+                    "UPDATE prints SET printer_id = ?, ended_at = ?, result = ?, filename = ?, "
+                    "reference = ?, material = ?, data = ? "
                     "WHERE id = ? AND state = 'finished'",
-                    (entry.get("printer_id"), json.dumps(entry), entry["id"]))
+                    (entry.get("printer_id"), *_project(entry), json.dumps(entry), entry["id"]))
                 if updated.rowcount == 0:
                     conn.execute(
-                        "INSERT OR REPLACE INTO prints(id, printer_id, state, data) "
-                        "VALUES (?, ?, 'finished', ?)",
-                        (entry["id"], entry.get("printer_id"), json.dumps(entry)))
+                        "INSERT OR REPLACE INTO prints(id, printer_id, state, ended_at, result, "
+                        "filename, reference, material, data) "
+                        "VALUES (?, ?, 'finished', ?, ?, ?, ?, ?, ?)",
+                        (entry["id"], entry.get("printer_id"), *_project(entry),
+                         json.dumps(entry)))
                 for ledger_entry in ledger_entries or []:
                     ledger_store.insert(conn, ledger_entry)
                 count = conn.execute(
@@ -201,8 +346,10 @@ class Store(ledger_store.LedgerOps):
             entry.update(fields)
             entry["revision"] = int(entry.get("revision") or 0) + 1
             with conn:
-                conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
-                             (json.dumps(entry), entry_id))
+                conn.execute("UPDATE prints SET ended_at = ?, result = ?, filename = ?, "
+                             "reference = ?, material = ?, data = ? "
+                             "WHERE id = ? AND state != 'running'",
+                             (*_project(entry), json.dumps(entry), entry_id))
             return True
 
     def attach_deductions(self, print_id: str, spools: list, ledger_entries: list) -> bool:
@@ -540,6 +687,13 @@ def _open(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30.0, check_same_thread=False)
     try:
+        # A real casefold for text search: SQLite's LIKE folds ASCII only, while
+        # Spooler's users name files with Æ/Ø/Å and ß. Deterministic, so SQLite
+        # may still fold it into a query where that applies.
+        conn.create_function(
+            "casefold", 1,
+            lambda value: None if value is None else str(value).casefold(),
+            deterministic=True)
         mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
         if str(mode).lower() != "wal":
             # WAL is unsafe on a network share. Don't refuse to start, but say
@@ -561,6 +715,9 @@ def _open(db_path: Path) -> sqlite3.Connection:
             if version == 2:
                 _migrate_v2(conn)
                 version = 3
+            if version == 3:
+                _migrate_v3(conn)
+                version = 4
             if version != SCHEMA_VERSION:
                 raise RuntimeError(
                     f"the data store at {db_path} has schema version {version}; "
@@ -600,10 +757,19 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             id         TEXT NOT NULL UNIQUE,
             printer_id TEXT,
             state      TEXT NOT NULL DEFAULT 'finished',
+            ended_at   REAL,
+            result     TEXT,
+            filename   TEXT,
+            reference  TEXT,
+            material   TEXT,
             data       TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS prints_running
             ON prints(printer_id, state);
+        CREATE INDEX IF NOT EXISTS prints_ended ON prints(ended_at);
+        CREATE INDEX IF NOT EXISTS prints_printer_ended ON prints(printer_id, ended_at);
+        CREATE INDEX IF NOT EXISTS prints_result ON prints(result);
+        CREATE INDEX IF NOT EXISTS prints_material ON prints(material);
         CREATE TABLE IF NOT EXISTS meta (
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -631,6 +797,34 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
 def _migrate_v2(conn: sqlite3.Connection) -> None:
     """Add the ledger table (slice 3)."""
     conn.executescript(ledger_store.SCHEMA)
+
+
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """Add the query columns and backfill them from the stored print records."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(prints)")}
+    for name, column_type in (("ended_at", "REAL"), ("result", "TEXT"), ("filename", "TEXT"),
+                              ("reference", "TEXT"), ("material", "TEXT")):
+        if name not in existing:
+            conn.execute(f"ALTER TABLE prints ADD COLUMN {name} {column_type}")
+    for seq, data in conn.execute("SELECT seq, data FROM prints").fetchall():
+        try:
+            entry = json.loads(data)
+        except json.JSONDecodeError as e:
+            _log.warning("[Store] Skipping an unreadable print row %s during migration: %s", seq, e)
+            continue
+        if not isinstance(entry, dict):
+            continue
+        conn.execute(
+            "UPDATE prints SET ended_at = ?, result = ?, filename = ?, reference = ?, "
+            "material = ? WHERE seq = ?", (*_project(entry), seq))
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS prints_ended ON prints(ended_at);
+        CREATE INDEX IF NOT EXISTS prints_printer_ended ON prints(printer_id, ended_at);
+        CREATE INDEX IF NOT EXISTS prints_result ON prints(result);
+        CREATE INDEX IF NOT EXISTS prints_material ON prints(material);
+        """
+    )
 
 
 def _import_id(entry: dict) -> str:
@@ -688,9 +882,10 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
                 continue
             entry = _with_id(entry, stable=True)
             cur = conn.execute(
-                "INSERT OR IGNORE INTO prints(id, printer_id, state, data) "
-                "VALUES (?, ?, 'finished', ?)",
-                (entry["id"], entry.get("printer_id"), json.dumps(entry)),
+                "INSERT OR IGNORE INTO prints(id, printer_id, state, ended_at, result, "
+                "filename, reference, material, data) "
+                "VALUES (?, ?, 'finished', ?, ?, ?, ?, ?, ?)",
+                (entry["id"], entry.get("printer_id"), *_project(entry), json.dumps(entry)),
             )
             imported += cur.rowcount
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",

@@ -170,6 +170,11 @@ def get_history_entry(entry_id: str) -> dict | None:
     return get_store().get_history_entry(entry_id)
 
 
+def query_history(**filters) -> list:
+    """Finished prints matching the store's query filters (see Store.query)."""
+    return get_store().query(**filters)
+
+
 def load_tray_map() -> dict:
     try:
         return json.loads(TRAY_MAP_FILE.read_text())

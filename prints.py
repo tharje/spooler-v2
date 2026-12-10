@@ -178,6 +178,11 @@ def get(print_id: str) -> dict | None:
     return _finished(entry) if entry is not None else None
 
 
+def query(**filters) -> list[dict]:
+    """Finished records matching the store's query filters (see `Store.query`)."""
+    return [_finished(entry) for entry in persistence.query_history(**filters)]
+
+
 def recent(limit: int = 20) -> list[dict]:
     """The last `limit` finished prints, newest first."""
     return [_finished(entry) for entry in persistence.recent_history(limit)]
