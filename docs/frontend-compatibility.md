@@ -3,16 +3,17 @@
 **Status:** proposal for discussion in #163 (architecture) and #182 (plugin UI). It is not a rule
 until those issues agree it; then the proposal line can go.
 
-The frontend refactor finishes on 2.x as 2.5. 3.0 then changes the backend — transport (#184),
-auth (#185), plugin UI (#182) and the compatibility window (#186) — while the same Svelte tree has
-to keep serving 2.5 and 3.0. This note is how to do that without a second frontend, a `ui-v3`
-branch or two sets of pages that drift apart.
+The frontend refactor finishes on 2.x as 2.5. **2.5 is the last 2.x line, not a frozen release:**
+it stays maintainable for frontend fixes (patch releases are allowed), but it does not grow 3.0
+features. 3.0 is the next line and changes the backend — transport (#184), auth (#185), plugin UI
+(#182) and the compatibility window (#186). This note is how to do that without a second frontend,
+a `ui-v3` branch or two sets of pages that drift apart.
 
 ## The rule in one sentence
 
-One `web/` tree, one **additive, versioned UI contract**, and a backend compatibility window: 2.5
-is the compatibility anchor, 3.0 is invisible to the 2.5 UI, and plugin UI is an optional contract
-the 2.5 UI simply does not ask for.
+One `web/` tree and one **additive, versioned UI contract**: 2.5 is the last 2.x line and the
+compatibility anchor; 2.x frontend fixes merge forward into `v3`; 3.0 keeps the 2.5 API for the
+compatibility window and adds plugin UI only through a contract the 2.5 UI never asks for.
 
 ## 1. The UI contract
 
@@ -35,8 +36,9 @@ The server describes what the UI may render. The frontend renders only what it k
 }
 ```
 
-- **2.5 does not have the endpoint.** The frontend treats `404`, an empty body or a missing
-  `slots` key as `{"contract": 0, "slots": []}` and renders nothing extra.
+- **2.5 does not have the endpoint.** The 2.5 line (including later frontend fixes on it) treats
+  `404`, an empty body or a missing `slots` key as `{"contract": 0, "slots": []}` and renders
+  nothing extra.
 - **3.0 has it.** The same frontend renders the slot names and components it knows; unknown slot
   names, components and fields are ignored and logged. A disabled or failed plugin contributes no
   slots, so it disappears without a separate frontend state.
@@ -73,59 +75,61 @@ minor (#186):
   CI fails on drift, not regenerated in a way that changes the 2.5 contract.
 - #185 keeps the session cookie and the no-auth/loopback behaviour for the window. A new token
   flow can be added, not swapped in under the 2.5 UI.
-- A released 2.5 PWA/service worker is an old client on a device. "Keep the old app working" means
-  the old JavaScript, not only a browser tab that reloads.
+- A released 2.5 or later 2.5.x PWA/service worker is an old client on a device. "Keep the old app
+  working" means the old JavaScript, not only a browser tab that reloads.
 
-The 2.5 frontend must never depend on a 3.0-only field. If a page genuinely needs a breaking
-change, gate it by the UI contract or a capability; do not fork the frontend for it.
+The 2.5 line must never depend on a 3.0-only field: 2.5 is maintenance-only, but fixes may still
+ship on it. If a 3.0 page genuinely needs a breaking change, gate it by the UI contract or a
+capability; do not fork the frontend for it.
 
 ## 3. Branch and release workflow
 
-- `web/` lives on `dev`. Frontend work lands there; `v3` merges `dev` (merge, never rebase) for
-  the 3.0 branch.
-- `v3` is the integration branch for breaking backend work, not a frontend branch. There is no
-  `ui-v3` branch and no second copy of `web/`.
-- If it is cheap enough for 2.5, land the **dormant slot host** on `dev`: it fetches `/api/ui`,
-  gets 404 on 2.5 and renders nothing. Then 2.5 already carries the plumbing and 3.0 only turns
-  the server side on. If that is too much for 2.5, add the host in 3.0 in the same tree; the old
-  pages must not change.
-- 3.0's frontend build is the 2.5 tree plus the slot host and any 3.0-only pages, all gated by the
+- `web/` lives on `dev` for the 2.5 line. Frontend **fixes** may land there until the line is
+  closed; they merge forward into `v3` (merge, never rebase). `v3` is the 3.0 integration branch,
+  not a frontend branch. There is no `ui-v3` branch and no second copy of `web/`.
+- Do **not** add 3.0 features to 2.5, including the slot host. The 2.5 line is maintenance-only;
+  the host belongs in the 3.0 build.
+- Frontend fixes made on 2.5 after the 3.0 cut must be merged into `v3` too. That is the one-way
+  flow: fixes go forward, features stay on their line.
+- 3.0's frontend build is the same tree plus the slot host and any 3.0-only pages, all gated by the
   contract. It is a build, not a branch.
 
 ## 4. Tests that prevent the quirks
 
-- Extend the shared mock Spooler (#201) to serve two profiles: **2.5** (no `/api/ui`, current
-  payloads) and **3.0** (contract 1 with slots, additive fields). Run the `web/` tests against
-  both. "Missing `/api/ui` renders the page" and "unknown slot is ignored" become regression
-  tests, not assumptions.
 - Keep the backend contract tests for the 2.5 payloads (the external API contract tests and the
-  existing UI API tests), plus a test that a disabled or failing plugin contributes no slot and
-  the rest of the page is unaffected.
-- Add a test that an unknown future slot/contract is ignored without a console error or a broken
-  page.
-- CI for `web/` runs the legacy mock profile; the 3.0 profile runs when the slot host lands.
-  OpenAPI drift is a backend CI check (#184), not a frontend rewrite.
+  existing UI API tests). They are the guard for the compatibility window, including fixes that
+  still ship on the 2.5 line.
+- Extend the shared mock Spooler (#201) with a **legacy profile** (no `/api/ui`, 2.5 payloads) and
+  a **3.0 profile** (contract 1 with slots, additive fields). A smoke test of the last 2.5 build
+  against 3.0 during the window is worthwhile; the full 2.5 web suite stays on its own line.
+- On the 3.0 side, test that a disabled or failing plugin contributes no slot, the rest of the
+  page is unaffected, and an unknown future slot/contract is ignored without a console error or a
+  broken page.
+- OpenAPI drift is a backend CI check (#184), not a frontend rewrite.
 
 ## 5. Release order
 
-1. **2.5** ships the Svelte UI on 2.x. No plugin UI. If the dormant slot host is cheap, it is
-   present but inactive.
-2. **3.0** keeps the 2.5 UI API and ports for one minor, and adds `/api/ui` contract 1. Plugin UI
-   runs only when a plugin is enabled and the frontend knows the slot.
+1. **2.5** is the last 2.x line. It ships the Svelte UI, gets fixes if needed, and has no plugin
+   UI or slot host.
+2. **3.0** is the next line. It keeps the 2.5 API and ports for one minor and adds `/api/ui`
+   contract 1 plus the slot host. Plugin UI runs only when a plugin is enabled and the frontend
+   knows the slot.
 3. **3.1** removes the old ports/payloads after the documented window; the UI contract can bump
    independently of the app version.
 
 ## 6. Decisions left for #163 / #182
 
 - The first slot names and their data/permission shapes.
-- Whether 2.5 ships the dormant host or 3.0 adds it.
+- How long the 2.5 line gets frontend fixes after 3.0 ships.
 - Whether `/api/ui` is its own route or a `ui` object on an authenticated capabilities route.
 - How the old-client warning is surfaced (log only, or also a UI notice).
 - The custom-element sandbox and iframe policy for the richer plugin UI.
 
 ## Non-goals
 
-- Plugin UI in 2.5.
+- New features on the 2.5 line, including plugin UI and the slot host.
 - A `ui-v3` branch, a second `web/` tree, or a second set of pages.
+- Treating the 2.5 frontend as a supported parallel client after the compatibility window; it is
+  a legacy client, not a second product.
 - Executable plugin HTML/JavaScript inside a core slot.
 - Version-string checks in the frontend where a capability or contract check would do.
