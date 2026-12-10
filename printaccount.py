@@ -130,6 +130,14 @@ def save_active(printer_id: str, acct: PrintAccounting) -> None:
         raise OSError(f"could not save the running print: {e}") from e
 
 
+def migrate_active_prints() -> int:
+    """One-time 2.x upgrade step: copy active_prints.json into running rows.
+    Returns how many running prints were imported (0 on an already-migrated
+    or brand-new install)."""
+    return store.import_active(persistence.STORE_FILE, persistence.HISTORY_FILE,
+                               persistence.HISTORY_MAX_ENTRIES, persistence.ACTIVE_FILE)
+
+
 def load_active(printer_id: str) -> PrintAccounting | None:
     data = store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
                               persistence.HISTORY_MAX_ENTRIES, printer_id)

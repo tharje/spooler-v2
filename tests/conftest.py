@@ -39,6 +39,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(persistence, "PRINTERS_FILE", tmp_path / "printers.json")
     monkeypatch.setattr(persistence, "HISTORY_FILE", tmp_path / "history.json")
     monkeypatch.setattr(persistence, "LEDGER_FILE", tmp_path / "spoolman_ledger.json")
+    monkeypatch.setattr(persistence, "ACTIVE_FILE", tmp_path / "active_prints.json")
     monkeypatch.setattr(persistence, "STORE_FILE", tmp_path / "spooler.db")
     monkeypatch.setattr(persistence, "TRAY_MAP_FILE", tmp_path / "tray_map.json")
     monkeypatch.setattr(backup, "DATA_DIR", tmp_path)

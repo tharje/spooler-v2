@@ -19,6 +19,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 PRINTERS_FILE = DATA_DIR / "printers.json"
 HISTORY_FILE  = DATA_DIR / "history.json"
 LEDGER_FILE   = DATA_DIR / "spoolman_ledger.json"
+ACTIVE_FILE   = DATA_DIR / "active_prints.json"
 STORE_FILE    = DATA_DIR / "spooler.db"
 TRAY_MAP_FILE = DATA_DIR / "tray_map.json"
 RAW_DIR       = DATA_DIR / "raw"

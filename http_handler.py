@@ -281,6 +281,20 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             return set(state.printers)
         return users.visible_printer_ids(user, list(state.printers))
 
+    def _visible_history(self, history: list) -> list:
+        """Only the prints of printers this caller may see. The candidates come
+        from the history itself, so a removed or offline printer keeps its
+        prints with the users allowed to see it."""
+        if not AUTH_ENABLED:
+            return history
+        user = current_user(self)
+        if not user:
+            return history
+        printer_ids = {e.get("printer_id") for e in history if e.get("printer_id")}
+        visible = users.visible_printer_ids(user, printer_ids)
+        return [e for e in history
+                if not e.get("printer_id") or e["printer_id"] in visible]
+
     def _require_printer(self, printer_id: str) -> bool:
         """Guard a per-printer endpoint; 403 (as 'not found' so hidden printers
         stay invisible) when the user may not see it."""

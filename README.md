@@ -253,6 +253,8 @@ Settings → **Backup** lets you download a zip of what Spooler keeps, and resto
 
 Prints recorded after the export exist only in the database.
 
+The export covers history only. The Spoolman retry ledger also lives in `spooler.db` in 3.0; 2.x reads `DATA_DIR/spoolman_ledger.json`, which the 3.x one-time import leaves untouched and therefore stale. Before downgrading, reconcile that ledger by hand (or remove `spoolman_ledger.json` so 2.x starts with an empty one) so 3.x deductions are not sent to Spoolman again.
+
 ---
 
 ## File upload

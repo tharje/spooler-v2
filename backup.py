@@ -330,7 +330,12 @@ def restore_from_zip(zip_path: Path) -> dict:
         try:
             create_backup_zip(pre_restore, include_secrets=True)
         except Exception as e:
-            log.warning(f"[Backup] Could not snapshot current state before restore: {e}")
+            # A restore that cannot be undone is not offered. The old code
+            # logged this and went on, which could leave neither the new nor
+            # the old state on disk.
+            raise RestoreError(
+                f"Could not snapshot the current state before restoring, so nothing was changed: {e}"
+            ) from e
 
         with zipfile.ZipFile(zip_path, "r") as zf:
             names = {entry["name"] for entry in manifest["files"]}
@@ -339,23 +344,28 @@ def restore_from_zip(zip_path: Path) -> dict:
             # the current database lets the restored history and ledger be
             # imported instead of silently keeping newer data.
             legacy_only = not restoring_store and bool(names & {"history.json", "spoolman_ledger.json"})
-            if restoring_store or legacy_only:
-                # Nothing may reopen the old database while its file changes;
-                # the caller restarts the process right after a restore.
-                store.suspend()
-                if restoring_store:
-                    _remove_store_sidecars()
-                else:
-                    _remove_store_files()
+            store_tmp = DATA_DIR / (STORE_NAME + ".restoring")
+
+            # Validate the database before suspending or replacing anything: a
+            # damaged or newer file must not take the live store with it.
+            if restoring_store:
+                try:
+                    with zf.open(STORE_NAME) as src, open(store_tmp, "wb") as out:
+                        for chunk in iter(lambda: src.read(1 << 20), b""):
+                            out.write(chunk)
+                    store.check_restore_file(store_tmp)
+                except Exception as e:
+                    store_tmp.unlink(missing_ok=True)
+                    raise RestoreError(f"The backup's database is not usable: {e}") from e
 
             try:
                 for entry in manifest["files"]:
                     name = entry["name"]
+                    if name == STORE_NAME:
+                        continue          # validated above and swapped in below
                     dest = DATA_DIR / name        # name matched BACKUP_FILES or a strict pattern
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    if name == STORE_NAME:
-                        _atomic_write(dest, zf.read(name), mode=0o600)
-                    elif name in BACKUP_FILES:
+                    if name in BACKUP_FILES:
                         # Every file here is this instance's own credentials/identity
                         # (auth hash, printer access codes, VAPID private key, ...) --
                         # restore must not leave any of them world-readable, same as
@@ -368,19 +378,30 @@ def restore_from_zip(zip_path: Path) -> dict:
                                 out.write(chunk)
                         os.replace(tmp, dest)
 
+                if restoring_store or legacy_only:
+                    # Nothing may reopen the old database while its file
+                    # changes; the caller restarts the process right after.
+                    store.suspend()
                 if restoring_store:
+                    _remove_store_sidecars()
+                    os.replace(store_tmp, DATA_DIR / STORE_NAME)
+                    os.chmod(DATA_DIR / STORE_NAME, 0o600)
                     try:
                         store.after_restore(DATA_DIR / STORE_NAME)
                     except Exception as e:
                         raise RestoreError(f"The restored database could not be opened: {e}") from e
                 elif legacy_only:
+                    _remove_store_files()
                     store.after_restore(DATA_DIR / STORE_NAME,
                                         history_file=persistence.HISTORY_FILE,
                                         ledger_file=persistence.LEDGER_FILE,
                                         max_entries=persistence.HISTORY_MAX_ENTRIES)
             except Exception:
-                store.resume()          # never leave the server without a store
+                if restoring_store or legacy_only:
+                    store.resume()          # never leave the server without a store
                 raise
+            finally:
+                store_tmp.unlink(missing_ok=True)
 
     return manifest
 
@@ -499,5 +520,7 @@ async def daily_backup_loop() -> None:
     actually backs up once that long has elapsed since the last one."""
     import asyncio
     while True:
-        maybe_daily_backup()
+        # VACUUM INTO holds the store lock for the whole copy; keep it off the
+        # event loop so a print event can still arrive while the backup runs.
+        await asyncio.to_thread(maybe_daily_backup)
         await asyncio.sleep(3600)

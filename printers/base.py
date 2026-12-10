@@ -17,8 +17,8 @@ import state
 from capabilities import CONTROL_CAPABILITIES
 from features import is_enabled
 from persistence import (
-    FILAMENT_DENSITY, append_history, attach_deductions, filament_mm_to_grams, load_history,
-    save_snapshot, update_history_entry,
+    FILAMENT_DENSITY, append_history, attach_deductions, filament_mm_to_grams,
+    get_history_entry, save_snapshot, update_history_entry,
 )
 from printers.protocol import decode_printinfo
 import notify as notifylib
@@ -945,7 +945,7 @@ class PrinterConnection:
             # A crash between the append and clear_active() leaves this entry in
             # place; the retry must not append the same print twice. Its
             # deductions may still be missing, so they are attached to it.
-            existing = next((e for e in load_history() if e.get("id") == saved.print_id), None)
+            existing = await asyncio.to_thread(get_history_entry, saved.print_id)
             if existing is None:
                 if used:
                     entry["spools"] = used
@@ -959,7 +959,7 @@ class PrinterConnection:
                 # It was still a print: count it toward the maintenance intervals.
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()
-        clear_active(self.id)
+        await asyncio.to_thread(clear_active, self.id)
         log.info(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
 
     async def _deductions(self, acct: PrintAccounting, per: dict, density: float,
@@ -1520,7 +1520,7 @@ class PrinterConnection:
         extras_started = False
         first_status = self._last_print_status is None
         now_active = cur_status in ACTIVE_STATUSES or cur_status in PAUSED_STATUSES
-        saved = load_active(self.id) if first_status else None
+        saved = await asyncio.to_thread(load_active, self.id) if first_status else None
 
         if now_active:
             self._max_total_layer   = max(self._max_total_layer, pi.get("TotalLayer", 0) or 0)
@@ -1686,13 +1686,13 @@ class PrinterConnection:
                       f" (density {density} g/cm³)")
                 extras_started = True
                 asyncio.create_task(self._finish_print_extras(entry["id"]))
-                clear_active(self.id)
+                await asyncio.to_thread(clear_active, self.id)
             self._acct = None
             self._current_print_owner = None
             self._max_total_layer = 0
             self._max_current_layer = 0
             if not extras_started:
-                clear_active(self.id)
+                await asyncio.to_thread(clear_active, self.id)
 
         if event == "end" and not extras_started:
             asyncio.create_task(self._finish_print_extras(None))   # no history entry, still switch the light off

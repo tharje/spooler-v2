@@ -50,6 +50,16 @@ def test_import_runs_twice_without_duplicating():
     assert len(_rows()) == 2
 
 
+def test_reimport_after_a_lost_flag_does_not_duplicate_entries_without_ids():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"filename": "old.gcode"}]))
+    assert len(persistence.load_history()) == 1
+
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        conn.execute("DELETE FROM meta WHERE key = 'history_imported'")
+
+    assert len(persistence.load_history()) == 1
+
+
 def test_update_changes_one_row_and_keeps_the_order():
     for name in ("a", "b", "c"):
         persistence.append_history({"id": name * 32, "filename": name + ".gcode"})
@@ -60,6 +70,15 @@ def test_update_changes_one_row_and_keeps_the_order():
     assert [e["filename"] for e in history] == ["a.gcode", "b.gcode", "c.gcode"]
     assert history[1]["verdict"] == "failed" and history[1]["revision"] == 1
     assert len(_rows()) == 3
+
+
+def test_reappending_a_finished_print_updates_it_in_place():
+    for name in ("a", "b"):
+        persistence.append_history({"id": name * 32, "filename": name + ".gcode"})
+    persistence.append_history({"id": "a" * 32, "filename": "a-retried.gcode"})
+
+    history = persistence.load_history()
+    assert [e["filename"] for e in history] == ["a-retried.gcode", "b.gcode"]
 
 
 def test_retention_deletes_old_rows(monkeypatch):
@@ -84,6 +103,23 @@ def test_a_newer_schema_is_refused(tmp_path):
         store.load_history(future, tmp_path / "history.json", 10)
 
 
+def test_check_restore_file_accepts_a_real_store_and_refuses_damage_and_newer_schemas(tmp_path):
+    persistence.load_history()
+    store.check_restore_file(persistence.STORE_FILE)          # no raise
+
+    damaged = tmp_path / "damaged.db"
+    damaged.write_bytes(b"this is not a database")
+    with pytest.raises(ValueError, match="damaged"):
+        store.check_restore_file(damaged)
+
+    newer = tmp_path / "newer.db"
+    with sqlite3.connect(newer) as conn:
+        conn.execute(f"PRAGMA user_version={store.SCHEMA_VERSION + 1}")
+        conn.execute("CREATE TABLE prints (id TEXT)")
+    with pytest.raises(ValueError, match="newer"):
+        store.check_restore_file(newer)
+
+
 def test_entries_without_an_id_get_their_own_row():
     persistence.append_history({"filename": "one.gcode"})
     persistence.append_history({"filename": "two.gcode"})
@@ -106,6 +142,69 @@ def _acct(print_id, **fields):
 def _save_running(printer_id, data):
     store.save_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
                        persistence.HISTORY_MAX_ENTRIES, printer_id, data)
+
+
+def test_a_write_waits_for_a_restore_to_finish():
+    import threading
+
+    store.suspend()
+    results = []
+
+    def write():
+        try:
+            persistence.append_history({"id": "a" * 32, "filename": "during-restore.gcode"})
+            results.append("written")
+        except Exception as e:
+            results.append(e)
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    thread.join(timeout=0.2)
+    assert thread.is_alive() and results == []      # waiting, not failed
+
+    store.resume()
+    thread.join(timeout=5)
+    assert not thread.is_alive() and results == ["written"]
+    assert persistence.load_history()[0]["filename"] == "during-restore.gcode"
+
+
+def test_a_2x_running_print_is_imported_once_and_the_file_is_kept():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    old = PrintAccounting(filename="running.gcode").to_dict()
+    persistence.ACTIVE_FILE.write_text(json.dumps({"p1": old}))
+
+    assert printaccount.migrate_active_prints() == 1
+    assert printaccount.migrate_active_prints() == 0
+    loaded = printaccount.load_active("p1")
+    assert loaded is not None and loaded.filename == "running.gcode"
+    assert persistence.ACTIVE_FILE.exists()          # left alone, like history.json
+
+
+def test_a_2x_running_print_does_not_replace_a_newer_3x_one():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    printaccount.save_active("p1", PrintAccounting(filename="newer.gcode"))
+    old = PrintAccounting(filename="old.gcode").to_dict()
+    persistence.ACTIVE_FILE.write_text(json.dumps({"p1": old}))
+
+    assert printaccount.migrate_active_prints() == 0
+    loaded = printaccount.load_active("p1")
+    assert loaded is not None and loaded.filename == "newer.gcode"
+
+
+def test_a_corrupt_active_prints_file_is_retried_next_start():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.ACTIVE_FILE.write_text("{not json")
+    assert printaccount.migrate_active_prints() == 0
+
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="running.gcode").to_dict()}))
+    assert printaccount.migrate_active_prints() == 1
 
 
 def test_a_running_print_is_a_row_and_not_history():

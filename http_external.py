@@ -383,8 +383,9 @@ class ExternalRoutesMixin(HandlerBase):
         self.wfile.write(data)
 
     def _handle_history_export(self):
-        """The whole history as the 2.x history.json (the documented downgrade path)."""
-        data = export.history_json().encode()
+        """The history as the 2.x history.json (the documented downgrade path),
+        limited to the printers this session may see."""
+        data = export.history_json(self._visible_history(load_history())).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="history.json"')

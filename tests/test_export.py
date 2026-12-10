@@ -49,6 +49,49 @@ def test_cli_prints_to_stdout_without_a_file(capsys):
     assert json.loads(output[output.index("[\n"):])[0]["id"] == "a" * 32
 
 
+LEGACY_2X = [
+    {
+        "id": "c" * 32, "timestamp": "2026-11-01T23:49:52", "printer_id": "p1",
+        "printer_name": "Workshop", "filename": "old.gcode", "filament_mm": 3221.5,
+        "filament_g": 9.6, "print_time_s": 1059, "completed": True,
+        "end_state": "complete", "stop_reason": None, "error_code": None,
+        "error_message": None, "initiated_by": None, "owner": "emma",
+        "pauses": [], "started_at": "2026-11-01T23:29:53",
+    },
+]
+
+
+def test_a_literal_2x_history_file_exports_unchanged():
+    """The import and export contract is a real 2.x file, not a round trip
+    through the code that wrote it."""
+    persistence.HISTORY_FILE.write_text(json.dumps(LEGACY_2X))
+
+    assert json.loads(export.history_json()) == LEGACY_2X
+
+
+def test_the_http_export_only_contains_visible_printers(monkeypatch):
+    import io
+
+    import http_handler
+    import users
+
+    persistence.append_history({"id": "a" * 32, "filename": "mine.gcode", "printer_id": "p1"})
+    persistence.append_history({"id": "b" * 32, "filename": "theirs.gcode", "printer_id": "p2"})
+    monkeypatch.setattr(http_handler, "AUTH_ENABLED", True)
+    monkeypatch.setattr(http_handler, "current_user", lambda request: "worker")
+    monkeypatch.setattr(users, "visible_printer_ids", lambda user, ids: {"p1"})
+
+    h = object.__new__(http_handler.SPHandler)
+    h.wfile = io.BytesIO()
+    h.send_response = lambda code: None
+    h.send_header = lambda *args: None
+    h.end_headers = lambda: None
+    http_handler.SPHandler._handle_history_export(h)
+
+    exported = json.loads(h.wfile.getvalue())
+    assert [e["filename"] for e in exported] == ["mine.gcode"]
+
+
 def test_cli_refuses_a_missing_folder(tmp_path, capsys):
     _seed()
     out = tmp_path / "missing" / "history.json"
