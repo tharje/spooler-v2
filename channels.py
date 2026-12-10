@@ -164,8 +164,7 @@ def _wire_job_queue() -> None:
 
     async def ended(payload: dict) -> None:
         data = payload["data"]
-        job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"),
-                              print_id=data.get("print_id"))
+        job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"))
 
     async def labelled(payload: dict) -> None:
         """The entry exists now: join the job named in it by its id."""

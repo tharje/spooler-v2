@@ -931,13 +931,9 @@ def print_started(printer_id: str) -> None:
             _save(jobs)
 
 
-def print_ended(printer_id: str, end_state: str, message: str | None = None,
-                print_id: str | None = None) -> None:
+def print_ended(printer_id: str, end_state: str, message: str | None = None) -> None:
     """The print on this printer is over ("complete", "error" or "cancelled", as in the
-    history): the queue job that was printing there is done, failed or stopped.
-
-    `print_id` is the id the history entry will have; the job remembers it, so the
-    queue's end picture works before the entry's labels are joined."""
+    history): the queue job that was printing there is done, failed or stopped."""
     with _lock:
         jobs = _load()
         job = _printing_job(jobs, printer_id)
@@ -946,8 +942,6 @@ def print_ended(printer_id: str, end_state: str, message: str | None = None,
         job["status"] = {"complete": "done", "error": "error"}.get(end_state, "stopped")
         job["error"] = message if job["status"] == "error" else None
         job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        if print_id:
-            job["history_id"] = print_id
         _save(jobs)
 
 
@@ -958,27 +952,30 @@ def label_history_entry(print_id: str) -> None:
     against `print_ended`, and the dict the printer built is never mutated.
     The labels become part of the history row, so search, CSV, export and the
     downgrade keep them; a later job edit follows through ``update_job``.
+
+    The whole lookup and write hold the queue lock: ``update_job`` writes a
+    job's labels to the same row, so a read outside the lock could overwrite a
+    newer edit with the snapshot it took first.
     """
-    entry = get_history_entry(print_id)
-    if entry is None:
-        return
-    job_id = entry.get("queue_job_id")
-    if job_id is None:
-        return
     with _lock:
+        entry = get_history_entry(print_id)
+        if entry is None:
+            return
+        job_id = entry.get("queue_job_id")
+        if job_id is None:
+            return
         jobs = _load()
         job = next((j for j in jobs if j["id"] == job_id), None)
         if job is None:
             return
-        changed = job.get("history_id") != print_id
-        if changed:
+        if job.get("history_id") != print_id:
             job["history_id"] = print_id
             _save(jobs)
-    # Only write when a label actually differs, so a second notification (the
-    # spools update) does not bump the entry's revision again.
-    labels = {k: v for k, v in _history_labels(job).items() if v}
-    if labels and any(entry.get(k) != v for k, v in labels.items()):
-        update_history_entry(print_id, labels)
+        # Only write when a label actually differs, so a second notification
+        # (the spools update) does not bump the entry's revision again.
+        labels = {k: v for k, v in _history_labels(job).items() if v}
+        if labels and any(entry.get(k) != v for k, v in labels.items()):
+            update_history_entry(print_id, labels)
 
 
 def expire_unstarted(now: float | None = None) -> None:
