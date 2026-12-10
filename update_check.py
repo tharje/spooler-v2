@@ -16,7 +16,7 @@ import urllib.request
 
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write, current_version
-from project import LATEST_RELEASE_API, RELEASES_URL
+from project import LATEST_RELEASE_API, RELEASES_URL, moved_notice
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +81,11 @@ def fetch_latest(timeout: float = 10.0) -> dict | None:
     if not url.startswith("https://github.com/"):
         url = RELEASES_URL
     return {"version": version, "url": url, "notes": str(data.get("body") or "")[:NOTES_MAX]}
+
+
+def footer_notices() -> dict:
+    """What the footer asks for: a newer release, and whether this install has to move image."""
+    return {"update": status(), "moved": moved_notice()}
 
 
 def check_now() -> None:

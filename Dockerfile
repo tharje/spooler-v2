@@ -30,6 +30,9 @@ COPY --from=web /web/build web/build/
 # Runtime data lives in /data (mounted as volume)
 ENV DATA_DIR=/data
 ENV PYTHONUNBUFFERED=1
+# Which image this is (docker.yml passes it): an install on the old one is told where Spooler lives now.
+ARG SPOOLER_IMAGE=
+ENV SPOOLER_IMAGE=$SPOOLER_IMAGE
 
 EXPOSE 8080 8443 8765 8766
 
