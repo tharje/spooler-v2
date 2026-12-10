@@ -883,15 +883,16 @@ class PrinterConnection:
 
     async def _write_finished_entry(self, entry: dict, deductions: list) -> None:
         """Persist a finished print and its ledger rows as one write, then
-        announce it. `print_logging` runs first so the queue can add its labels."""
+        announce it. Awaited ``print_record_changed`` lets a consumer that joins
+        the saved record (the queue's labels) finish before the entry goes out."""
         loop = asyncio.get_running_loop()
-        await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
         await loop.run_in_executor(None, append_history, entry, deductions)
         if any(e.get("status") == "pending" for e in deductions):
             ledger.kick()
-        state.publish("print_record_changed", printer_id=self.id,
-                      data={"print_id": entry["id"]})
-        await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
+        await state.publish_now("print_record_changed", printer_id=self.id,
+                                data={"print_id": entry["id"]})
+        stored = await loop.run_in_executor(None, get_history_entry, entry["id"])
+        await state.broadcast_to_browsers({"type": "history_entry", "entry": stored or entry})
 
     async def _flush_orphaned_accounting(self, saved: PrintAccounting, end_state: str,
                                          print_time: float = 0) -> None:

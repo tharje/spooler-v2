@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from features import is_enabled, requires_feature
-from persistence import get_history_entry, load_history, snapshot_path, update_history_entry
+from persistence import get_history_entry, load_history, query_history, snapshot_path, update_history_entry
 from spoolman import get_spool_index
 
 log = logging.getLogger(__name__)
@@ -312,9 +312,10 @@ class ExternalRoutesMixin(HandlerBase):
                 self._json({"error": "order must be asc or desc"}, 400)
                 return
             try:
-                rows = stats.query_history(load_history(), one("from"), one("to"), one("printer"),
-                                           one("q"), one("reference"), result, one("ended_after"),
-                                           oldest_first=(order == "asc"))
+                rows = query_history(
+                    from_ts=one("from"), to_ts=one("to"), printer_id=one("printer"),
+                    text=one("q"), reference=one("reference"), result=result,
+                    ended_after=one("ended_after"), newest_first=(order != "asc"))
             except ValueError as e:
                 self._json({"error": str(e)}, 400)
                 return
@@ -349,9 +350,11 @@ class ExternalRoutesMixin(HandlerBase):
                 })
             self._json({"items": items})
         elif path == f"{base}/stats":
-            self._json(stats.compute_stats(load_history(), one("from"), one("to"), one("printer")))
+            self._json(stats.compute_stats(
+                query_history(from_ts=one("from"), to_ts=one("to"), printer_id=one("printer")),
+                one("from"), one("to"), one("printer")))
         elif m:
-            entry = next((e for e in load_history() if e.get("id") == m.group(1)), None)
+            entry = get_history_entry(m.group(1))
             if entry is None:
                 self._json({"error": "No such print"}, 404)
             elif not m.group(2):

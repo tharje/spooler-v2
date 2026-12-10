@@ -323,27 +323,3 @@ def public_entry(e: dict, base: str = "/api/external/v1", spool_index: dict | No
     if include_raw:
         out["raw"] = dict(e)
     return out
-
-
-def query_history(history: list, from_ts=None, to_ts=None, printer_id=None, text=None,
-                  reference=None, result=None, ended_after=None, oldest_first=False) -> list:
-    """Newest first unless oldest_first. `text` matches file name or reference
-    (case-insensitive); `reference` is an exact match; `result` is complete |
-    cancelled | error; `ended_after` keeps prints that ended strictly later than
-    that timestamp (for "what's new since my last sync")."""
-    rows = filter_entries(history, from_ts, to_ts, printer_id)
-    if ended_after:
-        cutoff = _parse_ts(ended_after) or _parse_day(ended_after)
-        if cutoff is None:
-            raise ValueError("ended_after must be a date or a date and time")
-        rows = [e for e in rows if _parse_ts(e.get("timestamp")) > cutoff]
-    if reference not in (None, ""):
-        rows = [e for e in rows if (e.get("reference") or "") == reference]
-    if text:
-        q = text.lower()
-        rows = [e for e in rows if q in f"{e.get('filename') or ''} {e.get('reference') or ''}".lower()]
-    if result:
-        rows = [e for e in rows if end_state_of(e) == result]
-    if not oldest_first:
-        rows.reverse()
-    return rows
