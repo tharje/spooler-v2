@@ -346,6 +346,43 @@ def test_admin_diagnostics_cover_all_printers(two_printers):
 
     assert status == 200
     assert "Hidden print" in report and "printer_2" in report
+
+
+def _seed_log_line():
+    import diagnostics
+    diagnostics._buffer.clear()
+    diagnostics._buffer.append("12:00:00 printing secret-part.gcode now")
+
+
+def test_diagnostics_log_tee_is_omitted_without_maintenance(two_printers):
+    _seed_log_line()
+    worker = _restricted_user()
+
+    status, report = _diagnostics(worker)
+
+    assert status == 200
+    assert "secret-part.gcode" not in report
+    assert "log lines omitted" in report
+
+
+def test_admin_diagnostics_include_the_log_tee(two_printers):
+    _seed_log_line()
+    users.create_user("boss", "secret1", "admin")
+
+    status, report = _diagnostics(_session("boss"))
+
+    assert status == 200 and "secret-part.gcode" in report
+
+
+def test_maintenance_permission_includes_the_log_tee_even_with_restricted_printers(two_printers):
+    _seed_log_line()
+    users.create_role("tech", ["view", "maintenance"], printers=["p1"])
+    users.create_user("fixer", "secret1", "tech")
+
+    status, report = _diagnostics(_session("fixer"))
+
+    assert status == 200 and "secret-part.gcode" in report
+    assert "p2" not in report          # printer visibility is still filtered
 def _print_history(entry_id, printer_id, filename, owner=None):
     import persistence
     persistence.append_history({
