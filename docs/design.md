@@ -1,6 +1,6 @@
 # Spooler design guide
 
-How Spooler looks and why, so everyone working on it builds pages that look like one product. It applies to the new frontend in `web/`; the current frontend in `public/` follows the same palette where it can.
+How Spooler looks and why, so everyone working on it builds pages that look like one product. It applies to the frontend in `web/`.
 
 When this guide and the code disagree, the theme in `web/src/routes/layout.css` wins, and this guide gets fixed.
 
@@ -18,7 +18,7 @@ New designs, pages and components start as a throwaway, self-contained HTML prot
 
 ## Logo
 
-The logo is an orange spool seen from the side (two circles and four spokes) on a dark rounded square. It is in `public/icon.svg` and is used as-is: no other colours, no stretching, no effects. Next to the name it is shown as the icon followed by "Spooler" in semibold.
+The logo is an orange spool seen from the side (two circles and four spokes) on a dark rounded square. It is in `web/static/icon.svg` and is used as-is: no other colours, no stretching, no effects. Next to the name it is shown as the icon followed by "Spooler" in semibold.
 
 ## Colours
 

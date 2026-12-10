@@ -18,6 +18,7 @@ import control
 import persistence
 import prints
 import push
+import records
 import service
 import spoolman
 import state
@@ -77,6 +78,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "tray_spools", {})
     monkeypatch.setattr(state, "tray_choices", {})
     monkeypatch.setattr(prints, "_subscribers", [])
+    records.reset()
     monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
     monkeypatch.setattr(spoolman, "_spool_snapshot", {})
     monkeypatch.setattr(spoolman, "_spool_snapshot_at", 0.0)

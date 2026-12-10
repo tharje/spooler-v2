@@ -43,6 +43,7 @@ def wire() -> None:
     _wire_power()
     _wire_mqtt_bridge()
     _wire_tray_inventory()
+    _wire_records()
     _wire_canvas_autolink()
 
 
@@ -118,6 +119,13 @@ def _wire_canvas_autolink() -> None:
     links the matching spool when a slot changes (off unless turned on)."""
     canvas_autolink.reset()
     state.subscribe("status_update", canvas_autolink.on_status)
+
+
+def _wire_records() -> None:
+    """Operational records for the diagnostics report: print lifecycle and
+    driver connection transitions, translated by the records module."""
+    import records
+    records.wire()
 
 
 def _wire_dataset() -> None:

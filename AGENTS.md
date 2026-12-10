@@ -1,6 +1,6 @@
 # AGENTS.md — Spooler
 
-Local web GUI for Elegoo Centauri Carbon printers (CC1/CC2), plus PrusaLink and Moonraker. Python 3.12 asyncio backend; plain JavaScript in `public/`, migrating page by page to SvelteKit in `web/`. One process, no external service required.
+Local web GUI for Elegoo Centauri Carbon printers (CC1/CC2), plus PrusaLink and Moonraker. Python 3.12 asyncio backend; the frontend is SvelteKit + shadcn-svelte in `web/`. One process, no external service required.
 
 ## Commands
 
@@ -64,13 +64,10 @@ needs on top of it.
 
 ## Frontend
 
-- `public/` (plain JS): `index.html` loads every `app-*.js` exactly once in a fixed order, `app-core.js` first and `app-boot.js` last; each file starts with `"use strict";`. `tests/test_frontend_split.py` enforces this. `index.html` names the scripts without `?v=`; Spooler adds the version.
 - `web/` (SvelteKit + shadcn-svelte): follow `docs/design.md` (#161) for looks and components. Use shipped shadcn components first; propose a new Spooler component and wait for agreement before building it. Styles live in the theme; a value that comes from data is a CSS variable on the element, never an inline `style`.
-- New pages go to `web/`. A change to a page that only exists in `public/` goes there, and the two frontends stay in step until `public/` is gone (#143).
-- A page must match the current frontend before it replaces it: same information, same behaviour, no missing states.
-- Test the buttons and flows against a mock Spooler with made-up printers and pictures, never someone's real printer. The shared mock is still to be added (#143); until then point `web/` at a Spooler you own and expect the commands to reach its printer.
+- Test the buttons and flows against a mock Spooler with made-up printers and pictures, never someone's real printer. Start it with `python scripts/mock_spooler.py` (see CONTRIBUTING).
 - Check a new page in light and dark mode and at 360 px before asking for review.
-- `docs/demo/` is the maintainer's demo build of `public/`; a PR never edits or regenerates it.
+- `docs/demo/` is the maintainer's demo build of `web/`; a PR never edits or regenerates it.
 
 ## Testing
 

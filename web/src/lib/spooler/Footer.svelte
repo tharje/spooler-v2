@@ -6,6 +6,7 @@
 	import { Bug, TriangleAlert } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import ChangelogDialog from './ChangelogDialog.svelte';
+	import { RELEASES_URL, movedText } from './project';
 	import ReportDialog from './ReportDialog.svelte';
 
 	type Entry = { version: string; date: string; changes: string[] };
@@ -13,6 +14,7 @@
 
 	let changelog = $state<Entry[]>([]);
 	let update = $state<Update | null>(null);
+	let moved = $state('');
 	let loginOff = $state(false);
 	let showChangelog = $state(false);
 	let showReport = $state(false);
@@ -22,10 +24,11 @@
 		const [cl, up, sec] = await Promise.all([get(`/changelog.json?v=${Date.now()}`), get('/api/update-status'), get('/api/security-status')]);
 		if (Array.isArray(cl)) changelog = cl;
 		update = up?.update ?? null;
+		moved = movedText(up?.moved);
 		loginOff = sec?.auth_enabled === false;
 	});
 
-	const releaseUrl = $derived(update?.url && /^https:\/\/github\.com\//.test(update.url) ? update.url : 'https://github.com/tharje/spooler-v2/releases');
+	const releaseUrl = $derived(update?.url && /^https:\/\/github\.com\//.test(update.url) ? update.url : RELEASES_URL);
 	async function skip() {
 		if (!update) return;
 		await fetch('/api/update-skip', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: update.version }) }).catch(() => {});
@@ -41,6 +44,9 @@
 		<span class="flex items-center gap-1 text-warning" title="Login is switched off (AUTH_ENABLED=false): anyone on your network can use Spooler, including features that need login.">
 			<TriangleAlert class="size-3.5" />Login is off
 		</span>
+	{/if}
+	{#if moved}
+		<span class="flex items-center gap-1 text-warning" role="status"><TriangleAlert class="size-3.5 shrink-0" />{moved}</span>
 	{/if}
 	<span class="flex-1"></span>
 	{#if update}

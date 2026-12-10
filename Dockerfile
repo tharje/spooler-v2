@@ -1,4 +1,4 @@
-# The new frontend (web/, SvelteKit) is built here and served at / (the current frontend at /old/). Built
+# The new frontend (web/, SvelteKit) is built here and served at /. Built
 # on the build machine's own platform: the output is plain HTML/JS/CSS, the
 # same for every image architecture, so arm64 doesn't need Node under QEMU.
 FROM --platform=$BUILDPLATFORM node:22-slim AS web
@@ -23,13 +23,15 @@ RUN pip install --no-cache-dir websockets==17.1 aiomqtt bcrypt pywebpush
 # the old explicit COPY line never named them).
 COPY *.py ./
 COPY printers/ printers/
-COPY public/ public/
 COPY changelog.json ./
 COPY --from=web /web/build web/build/
 
 # Runtime data lives in /data (mounted as volume)
 ENV DATA_DIR=/data
 ENV PYTHONUNBUFFERED=1
+# Which image this is (docker.yml passes it): an install on the old one is told where Spooler lives now.
+ARG SPOOLER_IMAGE=
+ENV SPOOLER_IMAGE=$SPOOLER_IMAGE
 
 EXPOSE 8080 8443 8765 8766
 
