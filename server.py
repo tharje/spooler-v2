@@ -72,7 +72,8 @@ import logs
 import uploads
 from backup import check_startup_backup, daily_backup_loop
 from http_handler import run_http, run_https, set_ws_adopter
-from persistence import DATA_DIR, cleanup_orphan_snapshots, load_printers, load_tray_map, migrate_history_ids
+from persistence import (DATA_DIR, cleanup_orphan_snapshots, load_printers, load_tray_map,
+                         migrate_history_ids, open_store)
 import printaccount
 from printers import PRINTER_TYPES, make_printer
 from push import init_vapid
@@ -171,7 +172,10 @@ async def main() -> None:
 
     init_vapid()
     # Startup migrations and the pre-upgrade snapshot touch the store; keep
-    # them off the loop like every other blocking store call.
+    # them off the loop like every other blocking store call. Opening the store
+    # is the one-time step that creates/migrates the schema and imports the 2.x
+    # JSON files.
+    await asyncio.to_thread(open_store)
     await asyncio.to_thread(check_startup_backup)
     await asyncio.to_thread(migrate_history_ids)
     await asyncio.to_thread(printaccount.migrate_active_prints)

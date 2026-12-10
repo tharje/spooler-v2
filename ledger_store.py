@@ -1,0 +1,113 @@
+"""The filament ledger table inside the store.
+
+One row per deduction that has to reach (or has reached) Spoolman. The table's
+shape, row mapping and SQL live here; ``store.Store`` owns the connection and
+mixes these operations in. ``ledger`` is the domain module above this one.
+
+The history write and its ledger rows are one transaction: ``store`` imports
+``insert`` from here and calls it inside the transaction it already holds.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import AbstractContextManager
+
+# One definition of the ledger row: the DDL, the insert and the upsert all come
+# from this list, so a new column is added in one place.
+FIELDS = ("id", "history_id", "printer_id", "spool_id", "grams", "mm", "created_at",
+          "status", "attempts", "last_error", "sent_at", "next_try_at", "location", "note")
+_COLUMNS = ", ".join(FIELDS)
+_PLACEHOLDERS = ", ".join("?" for _ in FIELDS)
+_INSERT = f"INSERT OR IGNORE INTO ledger({_COLUMNS}) VALUES ({_PLACEHOLDERS})"
+_UPSERT = (
+    f"INSERT INTO ledger({_COLUMNS}) VALUES ({_PLACEHOLDERS}) "
+    "ON CONFLICT(id) DO UPDATE SET "
+    + ", ".join(f"{field} = excluded.{field}" for field in FIELDS if field != "id")
+)
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS ledger (
+    id          TEXT PRIMARY KEY,
+    history_id  TEXT NOT NULL,
+    printer_id  TEXT,
+    spool_id    INTEGER,
+    grams       REAL NOT NULL,
+    mm          REAL NOT NULL,
+    created_at  INTEGER,
+    status      TEXT NOT NULL,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    last_error  TEXT,
+    sent_at     INTEGER,
+    next_try_at INTEGER,
+    location    TEXT,
+    note        TEXT
+);
+CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at);
+CREATE INDEX IF NOT EXISTS ledger_history ON ledger(history_id);
+"""
+
+
+def _values(entry: dict) -> tuple:
+    return tuple(entry.get(field, 0 if field == "attempts" else None) for field in FIELDS)
+
+
+def insert(conn: sqlite3.Connection, entry: dict) -> sqlite3.Cursor:
+    return conn.execute(_INSERT, _values(entry))
+
+
+def _as_dict(row) -> dict:
+    return dict(zip(FIELDS, row))
+
+
+class LedgerOps:
+    """Mixin for :class:`store.Store`; the store supplies ``connection()``."""
+
+    def connection(self) -> AbstractContextManager[sqlite3.Connection]:
+        raise NotImplementedError
+
+    def open(self) -> None:
+        raise NotImplementedError
+
+    def add_ledger_entry(self, entry: dict) -> bool:
+        """Record one deduction. False if this print already has that spool's entry."""
+        self.open()
+        with self.connection() as conn, conn:      # commit on success, roll back a failed write
+            cur = insert(conn, entry)
+        return cur.rowcount > 0
+
+    def save_ledger_entry(self, entry: dict) -> None:
+        self.open()
+        with self.connection() as conn, conn:
+            conn.execute(_UPSERT, _values(entry))
+
+    def get_ledger(self, entry_id: str) -> dict | None:
+        self.open()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT " + _COLUMNS + " FROM ledger WHERE id = ?", (entry_id,)).fetchone()
+        return None if row is None else _as_dict(row)
+
+    def all_ledger(self) -> list:
+        self.open()
+        with self.connection() as conn:
+            rows = conn.execute("SELECT " + _COLUMNS + " FROM ledger ORDER BY rowid").fetchall()
+        return [_as_dict(row) for row in rows]
+
+    def due_ledger(self, now: float) -> list:
+        self.open()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT " + _COLUMNS + " FROM ledger "
+                "WHERE status IN ('pending', 'failed') AND next_try_at IS NOT NULL "
+                "AND next_try_at <= ? ORDER BY rowid", (now,)).fetchall()
+        return [_as_dict(row) for row in rows]
+
+    def delete_ledger_entries(self, entry_ids: list) -> int:
+        if not entry_ids:
+            return 0
+        self.open()
+        with self.connection() as conn, conn:
+            cur = conn.execute(
+                "DELETE FROM ledger WHERE id IN (" + ", ".join("?" for _ in entry_ids) + ")",
+                tuple(entry_ids))
+        return cur.rowcount

@@ -18,7 +18,6 @@ import sqlite3
 import uuid
 
 import persistence
-import store
 
 # A counter reset starts again from (near) zero: the figure falls below half of
 # what it was, and by more than NOISE_MM. A smaller drop is an estimate being
@@ -122,8 +121,7 @@ class PrintAccounting:
 
 def save_active(printer_id: str, acct: PrintAccounting) -> None:
     try:
-        store.save_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                           persistence.HISTORY_MAX_ENTRIES, printer_id, acct.to_dict())
+        persistence.save_running(printer_id, acct.to_dict())
     except sqlite3.Error as e:
         # The printer loop treats a save failure like a disk error: log and
         # carry on, the print itself is still running.
@@ -134,19 +132,16 @@ def migrate_active_prints() -> int:
     """One-time 2.x upgrade step: copy active_prints.json into running rows.
     Returns how many running prints were imported (0 on an already-migrated
     or brand-new install)."""
-    return store.import_active(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                               persistence.HISTORY_MAX_ENTRIES, persistence.ACTIVE_FILE)
+    return persistence.import_active()
 
 
 def load_active(printer_id: str) -> PrintAccounting | None:
-    data = store.load_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                              persistence.HISTORY_MAX_ENTRIES, printer_id)
+    data = persistence.load_running(printer_id)
     return _from_dict(data)
 
 
 def load_active_by_id(print_id: str) -> tuple[str, PrintAccounting] | None:
-    found = store.load_running_by_id(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                                     persistence.HISTORY_MAX_ENTRIES, print_id)
+    found = persistence.load_running_by_id(print_id)
     if found is None:
         return None
     printer_id, data = found
@@ -155,8 +150,7 @@ def load_active_by_id(print_id: str) -> tuple[str, PrintAccounting] | None:
 
 
 def clear_active(printer_id: str) -> None:
-    store.clear_running(persistence.STORE_FILE, persistence.HISTORY_FILE,
-                        persistence.HISTORY_MAX_ENTRIES, printer_id)
+    persistence.clear_running(printer_id)
 
 
 def _from_dict(data) -> PrintAccounting | None:

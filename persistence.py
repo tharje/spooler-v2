@@ -132,19 +132,42 @@ def load_printers() -> list:
         return []
 
 
+_cached_store: store.Store | None = None
+_cached_store_key: tuple | None = None
+
+
+def get_store() -> store.Store:
+    """The Store for the current data paths.
+
+    Cached per (paths, cap) so one process/test keeps one open step; the tests
+    patch these module constants, which builds a fresh object for the next test.
+    """
+    global _cached_store, _cached_store_key
+    key = (STORE_FILE, HISTORY_FILE, LEDGER_FILE, ACTIVE_FILE, HISTORY_MAX_ENTRIES)
+    if _cached_store is None or _cached_store_key != key:
+        _cached_store = store.Store(*key)
+        _cached_store_key = key
+    return _cached_store
+
+
+def open_store() -> None:
+    """Startup step: create/migrate the schema and run the one-time imports."""
+    get_store().open()
+
+
 def load_history() -> list:
     """The finished prints, oldest first, from the SQLite store."""
-    return store.load_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES)
+    return get_store().load_history()
 
 
 def recent_history(limit: int) -> list:
     """The newest `limit` finished prints, newest first."""
-    return store.recent_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, limit)
+    return get_store().recent_history(limit)
 
 
 def get_history_entry(entry_id: str) -> dict | None:
     """One finished print by id, or None."""
-    return store.get_history_entry(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, entry_id)
+    return get_store().get_history_entry(entry_id)
 
 
 def load_tray_map() -> dict:
@@ -164,10 +187,7 @@ def append_history(entry: dict, ledger_entries: list | None = None) -> None:
     # back what fell off, so their pictures can go with them. Ledger entries
     # ride in that transaction too: a print never lands without its deduction.
     with _HISTORY_LOCK:
-        if ledger_entries:
-            store.import_ledger(STORE_FILE, LEDGER_FILE)
-        dropped = store.append_history(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES,
-                                       entry, ledger_entries)
+        dropped = get_store().append_history(entry, ledger_entries)
     delete_snapshots([e.get("id") for e in dropped if e.get("snapshot")])
 
 
@@ -175,18 +195,63 @@ def attach_deductions(print_id: str, spools: list, ledger_entries: list) -> bool
     """Attach a print's spools and write its deductions in one transaction.
     False (and nothing written) if the history entry is gone."""
     with _HISTORY_LOCK:
-        if ledger_entries:
-            store.import_ledger(STORE_FILE, LEDGER_FILE)
-        return store.attach_deductions(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES,
-                                       print_id, spools, ledger_entries)
+        return get_store().attach_deductions(print_id, spools, ledger_entries)
 
 
 def update_history_entry(entry_id: str, fields: dict) -> bool:
     """Merge `fields` into the history entry with this id. False if it's gone
     (e.g. trimmed in the meantime)."""
     with _HISTORY_LOCK:
-        return store.update_history_entry(
-            STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES, entry_id, fields)
+        return get_store().update_history_entry(entry_id, fields)
+
+
+# ── the running print ───────────────────────────────────────────────────────
+
+def save_running(printer_id: str, data: dict) -> None:
+    get_store().save_running(printer_id, data)
+
+
+def load_running(printer_id: str) -> dict | None:
+    return get_store().load_running(printer_id)
+
+
+def load_running_by_id(print_id: str) -> tuple[str, dict] | None:
+    return get_store().load_running_by_id(print_id)
+
+
+def clear_running(printer_id: str) -> None:
+    get_store().clear_running(printer_id)
+
+
+def import_active() -> int:
+    """One-time 2.x upgrade step: copy active_prints.json into running rows."""
+    return get_store().import_active()
+
+
+# ── the filament ledger ─────────────────────────────────────────────────────
+
+def add_ledger_entry(entry: dict) -> bool:
+    return get_store().add_ledger_entry(entry)
+
+
+def save_ledger_entry(entry: dict) -> None:
+    get_store().save_ledger_entry(entry)
+
+
+def get_ledger_entry(entry_id: str) -> dict | None:
+    return get_store().get_ledger(entry_id)
+
+
+def all_ledger_entries() -> list:
+    return get_store().all_ledger()
+
+
+def due_ledger_entries(now: float) -> list:
+    return get_store().due_ledger(now)
+
+
+def delete_ledger_entries(entry_ids: list) -> int:
+    return get_store().delete_ledger_entries(entry_ids)
 
 
 # ── Print snapshots (one picture per finished print, T13) ────────────────────
@@ -249,4 +314,4 @@ def migrate_history_ids() -> None:
     the call order in server.py stays readable.
     """
     with _HISTORY_LOCK:
-        store.backfill_ids(STORE_FILE, HISTORY_FILE, HISTORY_MAX_ENTRIES)
+        get_store().backfill_ids()

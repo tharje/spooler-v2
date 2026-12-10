@@ -21,7 +21,6 @@ import threading
 import time
 
 import persistence
-import store
 
 log = logging.getLogger(__name__)
 
@@ -40,10 +39,6 @@ def backoff_s(attempts: int) -> int:
 
 def entry_id(history_id: str, spool_id) -> str:
     return f"{history_id}:{spool_id if spool_id is not None else 'none'}"
-
-
-def _ensure_imported() -> None:
-    store.import_ledger(persistence.STORE_FILE, persistence.LEDGER_FILE)
 
 
 def new_entry(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *,
@@ -68,18 +63,15 @@ def add(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *, 
     has an entry for that spool."""
     entry = new_entry(history_id, printer_id, spool_id, grams, mm, status=status, reason=reason,
                       location=location, note=note, now=now)
-    _ensure_imported()
-    return store.add_ledger_entry(persistence.STORE_FILE, entry)
+    return persistence.add_ledger_entry(entry)
 
 
 def get(eid: str) -> dict | None:
-    _ensure_imported()
-    return store.get_ledger(persistence.STORE_FILE, eid)
+    return persistence.get_ledger_entry(eid)
 
 
 def all_entries() -> list:
-    _ensure_imported()
-    return store.all_ledger(persistence.STORE_FILE)
+    return persistence.all_ledger_entries()
 
 
 def unsent() -> list:
@@ -95,18 +87,16 @@ def summary() -> dict:
 
 def due(now: float | None = None) -> list:
     now = now if now is not None else time.time()
-    _ensure_imported()
-    return store.due_ledger(persistence.STORE_FILE, now)
+    return persistence.due_ledger_entries(now)
 
 
 def _update(eid: str, fn) -> dict | None:
     with _lock:
-        _ensure_imported()
-        entry = store.get_ledger(persistence.STORE_FILE, eid)
+        entry = persistence.get_ledger_entry(eid)
         if entry is None:
             return None
         fn(entry)
-        store.save_ledger_entry(persistence.STORE_FILE, entry)
+        persistence.save_ledger_entry(entry)
         return dict(entry)
 
 
@@ -186,14 +176,13 @@ def recover_interrupted() -> int:
     took them is unknown. Stop them for a person to decide (never auto-resend)."""
     n = 0
     with _lock:
-        _ensure_imported()
-        for entry in store.all_ledger(persistence.STORE_FILE):
+        for entry in persistence.all_ledger_entries():
             if entry.get("status") == "sending":
                 entry["status"] = "failed"
                 entry["next_try_at"] = None
                 entry["last_error"] = ("Spooler stopped while sending this, so it is not known whether Spoolman "
                                        "received it. Check the spool in Spoolman, then Retry or Discard.")
-                store.save_ledger_entry(persistence.STORE_FILE, entry)
+                persistence.save_ledger_entry(entry)
                 n += 1
     return n
 
@@ -202,11 +191,10 @@ def cleanup(days: int = KEEP_DAYS, now: float | None = None) -> int:
     """Forget sent/discarded entries older than `days`."""
     cutoff = (now if now is not None else time.time()) - days * 86400
     with _lock:
-        _ensure_imported()
-        expired = [e["id"] for e in store.all_ledger(persistence.STORE_FILE)
+        expired = [e["id"] for e in persistence.all_ledger_entries()
                    if e.get("status") not in UNSENT
                    and (e.get("sent_at") or e.get("created_at") or 0) < cutoff]
-        store.delete_ledger_entries(persistence.STORE_FILE, expired)
+        persistence.delete_ledger_entries(expired)
         return len(expired)
 
 
