@@ -257,8 +257,15 @@ class _FakePrinter:
         self.id = pid
         self.name = pid
         self.camera_url = ""
+        self.ip = f"192.0.2.{pid[-1]}"
+        self.access_code = ""
+        self.mainboard_id = f"SN-{pid}"
+        self.attrs = {}
+        self.status = {}
+
     def to_dict(self):
-        return {"id": self.id, "name": self.name, "state": "idle"}
+        return {"id": self.id, "name": self.name, "printer_type": "cc2",
+                "connected": True, "state": "idle", "attrs": {}}
 
 
 @pytest.fixture
@@ -289,6 +296,56 @@ def test_hidden_printer_camera_is_404(two_printers):
     worker = _restricted_user()
     status, _ = _call("GET", "/api/camera/p2", worker)
     assert status == 404
+
+
+def _diagnostics(cookie, query=""):
+    status, _, body = _raw_call("GET", f"/api/diagnostics{query}", cookie)
+    return status, body.decode("utf-8")
+
+
+def test_diagnostics_only_cover_visible_printers(two_printers):
+    import diagnostics
+    import records
+
+    records.reset()
+    diagnostics.record("print", "started", "Visible print", "p1")
+    diagnostics.record("print", "started", "Hidden print", "p2")
+    worker = _restricted_user()
+
+    status, report = _diagnostics(worker)
+
+    assert status == 200
+    assert "Visible print" in report and "Hidden print" not in report
+    assert "printer_1" in report and "p2" not in report
+
+
+def test_diagnostics_for_a_hidden_printer_show_no_printers(two_printers):
+    import diagnostics
+    import records
+
+    records.reset()
+    diagnostics.record("print", "started", "Hidden print", "p2")
+    worker = _restricted_user()
+
+    status, report = _diagnostics(worker, "?printer=p2")
+
+    assert status == 200
+    assert "Hidden print" not in report
+    assert "printer_1" not in report
+
+
+def test_admin_diagnostics_cover_all_printers(two_printers):
+    import diagnostics
+    import records
+
+    records.reset()
+    diagnostics.record("print", "started", "Hidden print", "p2")
+    users.create_user("boss", "secret1", "admin")
+
+    status, report = _diagnostics(_session("boss"))
+
+    assert status == 200
+    assert "Hidden print" in report and "printer_2" in report
 
 
 def test_per_user_printer_override_in_api(two_printers):

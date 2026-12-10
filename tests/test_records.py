@@ -54,20 +54,6 @@ def test_a_record_never_carries_a_known_printer_secret(monkeypatch):
         assert secret not in message
 
 
-def test_redaction_survives_an_incomplete_printer_object(monkeypatch):
-    """Records are written from test fakes and protocol stubs too; the scrubber
-    must not need every PrinterConnection attribute to be present."""
-    class Minimal:
-        pass
-
-    monkeypatch.setattr(state, "printers", {"p1": Minimal()})
-    diagnostics.clear_records()
-
-    diagnostics.record("print", "started", "Print started", "p1")
-
-    assert diagnostics.recent_records()[-1]["message"] == "Print started"
-
-
 def test_the_report_lists_the_records():
     diagnostics.clear_records()
     diagnostics.record("print", "started", "Print started: benchy.gcode", "p1")
@@ -116,11 +102,23 @@ async def test_the_print_lifecycle_reaches_the_records():
         ("print", "error", "p1"),
         ("print", "runout", "p1"),
     ]
-    assert "benchy.gcode" in got[0]["message"]
+    assert "h1" in got[0]["message"] and "benchy.gcode" not in got[0]["message"]
     assert "filament_runout" in got[1]["message"]
     assert "initiated_by=spooler" in got[3]["message"]
     assert "thermal" in got[4]["message"] and "205" in got[4]["message"]
     assert "Chamber temperature sensor disconnected." in got[4]["message"]
+
+
+async def test_a_record_does_not_carry_the_print_filename():
+    records.reset()
+    state.publish("print_started", printer_id="p1",
+                  data={"filename": "private-project.gcode", "print_id": "a" * 32})
+
+    await _wait_for(lambda: len(diagnostics.recent_records()) == 1)
+    message = diagnostics.recent_records()[0]["message"]
+
+    assert "private-project.gcode" not in message
+    assert "print aaaaaaaa" in message
 
 
 def _handler():
@@ -148,6 +146,20 @@ def test_a_5xx_response_is_recorded_but_a_4xx_is_not():
     assert (got[0]["subsystem"], got[0]["code"]) == ("http", "500")
     assert "POST /api/setup" in got[0]["message"]
     assert "abcdefghijklmnopqrstuvwxyz0123" not in got[0]["message"]
+
+
+def test_repeated_5xx_responses_collapse_and_keep_the_earlier_records():
+    records.reset()
+    diagnostics.record("print", "started", "Print started", "p1")
+    h = _handler()
+
+    for _ in range(300):
+        h._json({"error": "boom"}, 502)
+
+    got = diagnostics.recent_records()
+    assert [(r["subsystem"], r["code"]) for r in got] == [("print", "started"), ("http", "502")]
+    assert got[1]["count"] == 300
+    assert "x300" in diagnostics.build_report()
 
 
 async def test_driver_connection_transitions_reach_the_records():

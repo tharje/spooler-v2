@@ -36,29 +36,42 @@ def _reason_text(reason: dict) -> str:
     return f"{text}: {message}" if message else text
 
 
-def _filename_text(label: str, filename: str) -> str:
-    return f"{label}: {filename}" if filename else label
+def _print_ref(print_id: str | None) -> str:
+    """A short print id for the message. The full 32-hex id is caught by the
+    report's long-token scrubber; the file name is left out because it can be
+    personal and the report is pasted into public issues."""
+    return f"print {print_id[:8]}" if print_id else ""
+
+
+def _print_text(label: str, print_id: str | None) -> str:
+    ref = _print_ref(print_id)
+    return f"{label}: {ref}" if ref else label
+
+
+def _with_ref(message: str, print_id: str | None) -> str:
+    ref = _print_ref(print_id)
+    return f"{message} ({ref})" if ref else message
 
 
 def _on_lifecycle(payload: dict) -> None:
     event = payload["event"]
     data = payload.get("data") or {}
-    filename = data.get("filename") or ""
+    print_id = data.get("print_id")
     reason = data.get("reason") or {}
     if event == "print_started":
-        message = _filename_text("Print started", filename)
+        message = _print_text("Print started", print_id)
     elif event == "print_paused":
-        message = f"Print paused: {_reason_text(reason)}"
+        message = _with_ref(f"Print paused: {_reason_text(reason)}", print_id)
     elif event == "print_complete":
-        message = _filename_text("Print complete", filename)
+        message = _print_text("Print complete", print_id)
     elif event == "print_cancelled":
-        message = _filename_text("Print cancelled", filename)
+        message = _print_text("Print cancelled", print_id)
         if data.get("initiated_by"):
             message += f" (initiated_by={data['initiated_by']})"
     elif event == "print_error":
-        message = f"Print error: {_reason_text(reason)}"
+        message = _with_ref(f"Print error: {_reason_text(reason)}", print_id)
     elif event == "filament_runout":
-        message = f"Filament runout: {_reason_text(reason)}"
+        message = _with_ref(f"Filament runout: {_reason_text(reason)}", print_id)
     else:                                            # unreachable with the map above
         return
     diagnostics.record("print", _LIFECYCLE[event], message, payload.get("printer_id"))
