@@ -72,8 +72,8 @@ def main() -> None:
                 (DEMO / rel).write_text(page_html(f.read_text()))
             else:
                 shutil.copy2(f, DEMO / rel)
-    # The footer's "what's new" reads /changelog.json, which the server serves from public/.
-    shutil.copy2(ROOT / "public" / "changelog.json", DEMO / "changelog.json")
+    # The footer's "what's new" reads /changelog.json, which the server serves from the repo root.
+    shutil.copy2(ROOT / "changelog.json", DEMO / "changelog.json")
     pages = len(list(DEMO.rglob("*.html")))
     print(f"build_demo: docs/demo/ updated from web/ ({pages} pages, for {BASE}/)")
 

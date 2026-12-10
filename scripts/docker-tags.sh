@@ -12,7 +12,7 @@
 #
 # Any version with a hyphen (-beta.1, -rc.1, ...) is a pre-release. The tag must
 # look like vMAJOR.MINOR.PATCH[-prerelease] and must match the top entry of
-# public/changelog.json (the version the app itself shows), so a tag on the
+# changelog.json (the version the app itself shows), so a tag on the
 # wrong commit can't publish an image that says something else.
 set -euo pipefail
 
@@ -30,7 +30,7 @@ case "$ref" in
     fi
     ver="${name#v}"
     if [[ "$ver" != "$changelog" && "$ver" != "$changelog".* ]]; then
-      echo "Tag version '$ver' does not match the version in public/changelog.json ('$changelog')" >&2
+      echo "Tag version '$ver' does not match the version in changelog.json ('$changelog')" >&2
       exit 1
     fi
     if [[ "$ver" == *-* ]]; then

@@ -64,7 +64,7 @@ jobs:
       - name: Work out the image tags
         id: tags
         run: |
-          changelog_version="$(python3 -c "import json; print(json.load(open('public/changelog.json'))[0]['version'])")"
+          changelog_version="$(python3 -c "import json; print(json.load(open('changelog.json'))[0]['version'])")"
           # Publish to the repository's own namespace (ghcr.io/<owner>/<repo>),
           # so a fork builds and publishes its own image without a second setup.
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
