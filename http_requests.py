@@ -24,6 +24,7 @@ from pathlib import Path
 import shutil
 import urllib.parse
 
+import http_common
 from http_common import HandlerBase
 import print_requests
 import uploads
@@ -193,8 +194,7 @@ class RequestsMixin(HandlerBase):
     def _ask_page_file() -> Path | None:
         """The request page is one file of the new frontend (web/static/ask.html): from the
         build when there is one, from the source folder otherwise."""
-        import http_handler
-        for folder in (http_handler.WEB_BUILD_DIR, http_handler.WEB_STATIC_DIR):
+        for folder in (http_common.WEB_BUILD_DIR, http_common.WEB_STATIC_DIR):
             if (folder / "ask.html").is_file():
                 return folder / "ask.html"
         return None
