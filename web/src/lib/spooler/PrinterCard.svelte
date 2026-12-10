@@ -11,6 +11,7 @@
 	import { live } from './live.svelte';
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
+	import { ISSUES_URL } from './project';
 	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, isActive, isPaused, isPrinting, isStale, model, offlineText, pauses, reasonText, singleSpool, slots, stateOf } from './view';
 
 	let { p, spools }: { p: Printer; spools: Spool[] } = $props();
@@ -63,7 +64,7 @@
 			<Card.Description class="flex flex-wrap items-center gap-x-1.5 text-xs">
 				<span class="truncate">{model(p)}</span>
 				{#if p.firmware_tested === false && p.firmware_version}
-					<a href="https://github.com/tharje/spooler-v2/issues" target="_blank" rel="noopener" class="text-warning hover:underline"
+					<a href={ISSUES_URL} target="_blank" rel="noopener" class="text-warning hover:underline"
 						title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">⚠ untested firmware</a>
 				{/if}
 				{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
