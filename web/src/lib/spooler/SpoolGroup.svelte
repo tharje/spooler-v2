@@ -2,11 +2,11 @@
 	// Spools of one kind as one stack, like the groups in renderSpoolPanel()
 	// (public/app-spools.js): colour, brand and name, material, how many reels,
 	// which printers, what is left; it opens to the reels, each removable.
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Collapsible from '$lib/components/ui/collapsible/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Progress } from '$lib/components/ui/progress/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Progress } from '#lib/components/ui/progress/index.js';
 	import { ChevronRight } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import { colourHex, groupRank, groupTotals, pct, remaining, spoolSlot, spoolTag, total, type SpoolGroup } from './spools';

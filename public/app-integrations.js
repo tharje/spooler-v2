@@ -405,7 +405,7 @@ const _FEATURE_GROUPS = [
   { title: "Integrations",  keys: ["mqtt_integration", "telegram_commands"] },
   { title: "Data",          keys: ["backup", "statistics", "service_log"] },
   { title: "Printing",      keys: ["job_queue", "slicer_upload", "print_requests", "webhook_buttons", "advanced_control"] },
-  { title: "Services",      keys: ["spoolman", "update_check"] },
+  { title: "Services",      keys: ["spoolman", "canvas_autolink", "update_check"] },
 ];
 
 const _openFeatureGroups = new Set();   // menus the user has opened, kept across re-renders

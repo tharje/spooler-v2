@@ -184,6 +184,7 @@ function openTrayPicker(printerId, trayId) {
   currentPickerPrinterId = printerId;
   currentPickerTrayId    = trayId;
   currentPickerMaterial  = null;
+  currentPickerShowAll   = false;
   const printer = printers[printerId];
   document.getElementById("spool-picker-title").textContent =
     `Link Spool – ${printer?.name || printerId} · Slot ${trayId + 1}`;
@@ -247,6 +248,25 @@ function renderPickerList(printerId) {
       <div class="spool-pick-info"><div class="spool-pick-name">${noneLabel}</div></div>
       ${noneSelected ? '<span class="spool-check">✓</span>' : ""}
     </div>`;
+
+  // The slot asks which spool it is (Canvas auto-link): only the choices,
+  // spools, unless every spool was asked for.
+  const ask = isTray ? (printers[printerId]?.tray_choices || {})[String(currentPickerTrayId)] || [] : [];
+  if (ask.length && !currentPickerShowAll) {
+    const rows = spools.filter(s => ask.includes(s.id)).map(s => spoolRow(s,
+      `linkTray('${escAttr(printerId)}', ${currentPickerTrayId}, ${s.id})`, s.id === currentLinked));
+    list.innerHTML = noneRow + rows.join("") + `
+      <div class="spool-pick-item spool-pick-back" id="spool-pick-all">
+        <div class="spool-pick-info"><div class="spool-pick-name">All spools</div>
+          <div class="spool-pick-meta">Or pick another spool</div></div>
+        <span class="spool-mat-next">›</span>
+      </div>`;
+    document.getElementById("spool-pick-all").addEventListener("click", () => {
+      currentPickerShowAll = true;
+      renderPickerList(printerId);
+    });
+    return;
+  }
 
   // Step 1: the material. Skipped when every spool is the same material.
   const byMaterial = _spoolsByMaterial();

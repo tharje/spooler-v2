@@ -126,10 +126,11 @@ SPOOL_INDEX_TTL = 60.0
 def fetch_spool_index() -> dict:
     """Fetch the spool index from Spoolman (blocking, raises on failure).
 
-    {spool id: {name, material, vendor, color_hex, remaining_g, total_g,
-    location, archived}} for every spool (archived ones too). total_g is the
-    spool's initial weight -- the denominator of the remaining percentage,
-    the same value the browser and the spool_low logic use."""
+    {spool id: {name, material, vendor, color_hex, multi_color_hexes,
+    remaining_g, total_g, location, archived}} for every spool (archived
+    ones too). total_g is the spool's initial weight -- the denominator of
+    the remaining percentage, the same value the browser and the spool_low
+    logic use."""
     url = f"{get_spoolman_url()}/api/v1/spool?allow_archived=true"
     started = time.monotonic()
     with urllib.request.urlopen(_spoolman_request(url), timeout=3) as resp:
@@ -144,6 +145,7 @@ def fetch_spool_index() -> dict:
             "material": f.get("material") or None,
             "vendor": (f.get("vendor") or {}).get("name") or None,
             "color_hex": f.get("color_hex") or None,
+            "multi_color_hexes": f.get("multi_color_hexes") or None,
             "remaining_g": sp.get("remaining_weight"),
             "total_g": sp.get("initial_weight"),
             "location": sp.get("location") or None,

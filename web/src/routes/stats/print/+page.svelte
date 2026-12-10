@@ -4,19 +4,19 @@
 	// it, and its pauses. The print is /stats/print?id=<history id>.
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ChevronLeft, ImageOff, TriangleAlert } from '@lucide/svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { history } from '$lib/spooler/history.svelte';
-	import { viewer } from '$lib/spooler/viewer.svelte';
-	import { spoolName } from '$lib/spooler/spools';
-	import { categoryLabel, duration, initiatorLabel } from '$lib/spooler/view';
-	import ResultBadge from '$lib/spooler/ResultBadge.svelte';
-	import { endStateOf, layerText, num, stopCause } from '$lib/spooler/stats';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { history } from '#lib/spooler/history.svelte.js';
+	import { viewer } from '#lib/spooler/viewer.svelte.js';
+	import { spoolName } from '#lib/spooler/spools.js';
+	import { categoryLabel, duration, initiatorLabel } from '#lib/spooler/view.js';
+	import ResultBadge from '#lib/spooler/ResultBadge.svelte';
+	import { endStateOf, layerText, num, stopCause } from '#lib/spooler/stats.js';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	$effect(() => {

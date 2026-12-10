@@ -2,14 +2,14 @@
 	// Webhook and power buttons, as the current settings page. Shown with the
 	// webhook_buttons feature and settings.manage; the server checks both.
 	import { onDestroy, onMount } from 'svelte';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { ChevronRight, Plus } from '@lucide/svelte';
-	import SettingsHeader from '$lib/spooler/SettingsHeader.svelte';
-	import ButtonEditor from '$lib/spooler/ButtonEditor.svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import type { PowerMessage } from '$lib/spooler/types';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import ButtonEditor from '#lib/spooler/ButtonEditor.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import type { PowerMessage } from '#lib/spooler/types.js';
 
 	let adding = $state(false);
 	let open = $state<Set<string>>(new Set());

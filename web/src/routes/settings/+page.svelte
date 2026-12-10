@@ -1,12 +1,12 @@
 <script lang="ts">
 	// Settings: the menu of the current frontend's settings page. The pages move
 	// over one by one; until then an item opens the current Spooler's settings.
-	import * as Card from '$lib/components/ui/card/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
 	import { Sun, ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft } from '@lucide/svelte';
 	import { resolve } from '$app/paths';
-	import { live } from '$lib/spooler/live.svelte';
-	import { theme, type ThemeMode } from '$lib/spooler/theme.svelte';
-	import * as Tabs from '$lib/components/ui/tabs/index.js';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { theme, type ThemeMode } from '#lib/spooler/theme.svelte.js';
+	import * as Tabs from '#lib/components/ui/tabs/index.js';
 
 	const OLD = '/#settings';
 	const groups = $derived([

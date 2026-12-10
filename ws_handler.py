@@ -64,9 +64,9 @@ ACTION_PERMISSIONS = {
 }
 DEFAULT_ACTION_PERMISSION = "printer.control"
 from discovery import discover_cc2_printers, discover_printers
-from persistence import save_printers, save_tray_map
+from persistence import save_printers
 from printers import PRINTER_TYPES, make_printer
-from spoolman import spoolman_release, spoolman_set_location
+from tray_links import set_tray_link
 
 log = logging.getLogger(__name__)
 
@@ -504,28 +504,7 @@ async def handle_browser_message(ws, raw: str) -> None:
         spool_id = msg.get("spool_id")  # int or null
         if pid is None or tray_id is None or not _ws_can_see(ws, pid):
             return
-        key = str(tray_id)
-        links = state.tray_map.setdefault(pid, {})
-        previous = links.get(key)
-        if spool_id is None:
-            links.pop(key, None)
-        else:
-            links[key] = spool_id
-        await loop.run_in_executor(None, save_tray_map, state.tray_map)
-        await state.broadcast_to_browsers({"type": "tray_map", "tray_map": state.tray_map})
-        # Tell the wired channels; spoolman rebuilds the join first, then the
-        # bridge republishes (works while the printer is offline). publish_now
-        # awaits them in subscription order, so the bridge sees the new join.
-        await state.publish_now("tray_map_changed", printer_id=pid)
-        p = state.printers.get(pid)
-        if p:
-            loop.run_in_executor(None, p._update_filament_density)
-            if spool_id is not None:
-                loop.run_in_executor(None, spoolman_set_location, spool_id, pid)
-        # The spool that just left this tray is no longer physically at this
-        # printer unless another tray here still links it.
-        if previous is not None and previous != spool_id and previous not in links.values():
-            loop.run_in_executor(None, spoolman_release, previous, pid)
+        await set_tray_link(pid, tray_id, spool_id)
         return
 
     if action in ("list_buttons", "save_button", "delete_button", "run_button",

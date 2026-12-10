@@ -2,8 +2,9 @@
 	import { hex } from './view';
 	// Assign the spool on a printer without a Canvas, or link one to a Canvas
 	// slot. The material comes first, then the spools of that material (#94).
-	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
+	// A slot Canvas auto-link asks about shows only the spools that match it.
+	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Check, ChevronLeft, ChevronRight, CircleOff } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import type { Printer, Spool } from './types';
@@ -12,9 +13,14 @@
 	const printer = $derived(pick ? live.printers[pick.printerId] : undefined);
 	const isTray = $derived(pick?.trayId != null);
 	let material = $state<string | null>(null);
+	let all = $state(false);
 	$effect(() => {
-		if (!pick) material = null; // start at the materials each time it opens
+		if (!pick) {
+			material = null; // start at the materials each time it opens
+			all = false;
+		}
 	});
+	const ask = $derived(isTray && printer && !all ? (printer.tray_choices?.[String(pick!.trayId)] ?? []) : []);
 
 	const byName = (p: Printer | undefined) => (s: Spool) => !!p && (s.location === p.name || s.location === p.id);
 	const printerAt = (loc: string | null | undefined) =>
@@ -34,8 +40,10 @@
 		return names.map((n) => [n, m.get(n)!] as const);
 	});
 	const currentMaterial = $derived(live.spools.find((s) => s.id === current) ? materialOf(live.spools.find((s) => s.id === current)!) : null);
-	const showMaterials = $derived(groups.length > 1 && material == null);
-	const shown = $derived(groups.length > 1 ? (groups.find(([n]) => n === material)?.[1] ?? []) : live.spools);
+	const showMaterials = $derived(!ask.length && groups.length > 1 && material == null);
+	const shown = $derived(
+		ask.length ? live.spools.filter((s) => ask.includes(s.id)) : groups.length > 1 ? (groups.find(([n]) => n === material)?.[1] ?? []) : live.spools
+	);
 
 	// A spool feeding a printer right now can't be moved: unload it first.
 	const activeOn = (s: Spool) =>
@@ -62,11 +70,11 @@
 	<Dialog.Content class="max-h-[80vh] overflow-y-auto sm:max-w-lg">
 		<Dialog.Header>
 			<Dialog.Title>{isTray ? `Link spool – ${printer?.name} · Slot ${(pick?.trayId ?? 0) + 1}` : `Assign spool – ${printer?.name}`}</Dialog.Title>
-			<Dialog.Description>{showMaterials ? 'Pick the material first.' : material ? `Spools of ${material}` : 'Pick the spool.'}</Dialog.Description>
+			<Dialog.Description>{ask.length ? "Which of these spools is in the slot?" : showMaterials ? 'Pick the material first.' : material ? `Spools of ${material}` : 'Pick the spool.'}</Dialog.Description>
 		</Dialog.Header>
 
 		<div class="space-y-1.5">
-			{#if showMaterials || groups.length <= 1}
+			{#if ask.length || showMaterials || groups.length <= 1}
 				<button class="hover:bg-accent flex w-full items-center gap-3 rounded-lg border p-3 text-left {current == null ? 'border-primary/60 bg-primary/10' : ''}" onclick={() => choose(null)}>
 					<CircleOff class="text-muted-foreground size-5" />
 					<span class="flex-1 text-sm">{isTray ? 'None – unlink' : 'None – unassign'}</span>
@@ -114,6 +122,12 @@
 						{#if selected}<Check class="text-primary size-4" />{/if}
 					</button>
 				{/each}
+				{#if ask.length}
+					<button class="hover:bg-accent flex w-full items-center gap-3 rounded-lg border p-3 text-left" onclick={() => (all = true)}>
+						<span class="flex-1 text-sm">All spools</span>
+						<ChevronRight class="text-muted-foreground size-4" />
+					</button>
+				{/if}
 			{/if}
 		</div>
 	</Dialog.Content>

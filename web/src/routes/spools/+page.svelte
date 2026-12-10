@@ -4,20 +4,20 @@
 	// adding or removing a spool.
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import * as Select from '$lib/components/ui/select/index.js';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Input } from '$lib/components/ui/input/index.js';
-	import { Toggle } from '$lib/components/ui/toggle/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Toggle } from '#lib/components/ui/toggle/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ExternalLink, Plus, Search } from '@lucide/svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { ask } from '$lib/spooler/confirm.svelte';
-	import LedgerCard from '$lib/spooler/LedgerCard.svelte';
-	import SpoolGroup from '$lib/spooler/SpoolGroup.svelte';
-	import AddSpoolDialog from '$lib/spooler/AddSpoolDialog.svelte';
-	import { lowCount, spoolGroups, spoolMatches, spoolName } from '$lib/spooler/spools';
-	import { spoolsUi as ui } from '$lib/spooler/spools-ui.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
+	import LedgerCard from '#lib/spooler/LedgerCard.svelte';
+	import SpoolGroup from '#lib/spooler/SpoolGroup.svelte';
+	import AddSpoolDialog from '#lib/spooler/AddSpoolDialog.svelte';
+	import { lowCount, spoolGroups, spoolMatches, spoolName } from '#lib/spooler/spools.js';
+	import { spoolsUi as ui } from '#lib/spooler/spools-ui.svelte.js';
 
 	let spoolmanUrl = $state<string | null>(null);
 	let adding = $state(false);

@@ -1,18 +1,18 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { Button } from '$lib/components/ui/button/index.js';
-	import { Badge } from '$lib/components/ui/badge/index.js';
-	import * as Card from '$lib/components/ui/card/index.js';
-	import PrinterCard from '$lib/spooler/PrinterCard.svelte';
-	import SpoolPicker from '$lib/spooler/SpoolPicker.svelte';
-	import ControlDialog from '$lib/spooler/ControlDialog.svelte';
-	import FileBrowser from '$lib/spooler/FileBrowser.svelte';
-	import PrintOptions from '$lib/spooler/PrintOptions.svelte';
-	import AddPrinterDialog from '$lib/spooler/AddPrinterDialog.svelte';
-	import { live } from '$lib/spooler/live.svelte';
-	import { queueCounts } from '$lib/spooler/nav.svelte';
-	import { isActive } from '$lib/spooler/view';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import PrinterCard from '#lib/spooler/PrinterCard.svelte';
+	import SpoolPicker from '#lib/spooler/SpoolPicker.svelte';
+	import ControlDialog from '#lib/spooler/ControlDialog.svelte';
+	import FileBrowser from '#lib/spooler/FileBrowser.svelte';
+	import PrintOptions from '#lib/spooler/PrintOptions.svelte';
+	import AddPrinterDialog from '#lib/spooler/AddPrinterDialog.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { queueCounts } from '#lib/spooler/nav.svelte.js';
+	import { isActive } from '#lib/spooler/view.js';
 	import { Search, Plus, Printer, Inbox, Wifi, WifiOff, ListOrdered } from '@lucide/svelte';
 
 	const printers = $derived(Object.values(live.printers).sort((a, b) => a.name.localeCompare(b.name)));
