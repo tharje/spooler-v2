@@ -121,12 +121,9 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
-# The frontend's build (see web/README.md), served at /. Absent in a checkout that
-# hasn't built it (scripts/install-web.sh, or npm run build in web/): the pages then say so.
-WEB_BUILD_DIR = Path(os.getenv("SPOOLER_WEB_DIR", str(Path(__file__).parent / "web" / "build")))
-# The installed app's files (manifest, service worker, icons), part of the
-# frontend; served from here when it isn't built.
-WEB_STATIC_DIR = Path(__file__).parent / "web" / "static"
+# The frontend's directories live in http_common.py: the /ask page
+# (http_requests) needs them too, and importing this module for them made an
+# import cycle (issue #224).
 # What a signed-out browser may load of the frontend: the sign-in page,
 # the files it is built from, and what an installed app fetches on its own.
 _WEB_OPEN = ("/login", "/login.html", "/icon.svg", "/favicon.ico", "/sw.js", "/manifest.json",
@@ -143,7 +140,7 @@ _NOT_BUILT_HTML = (
 
 
 def _web_built() -> bool:
-    return (WEB_BUILD_DIR / "index.html").is_file()
+    return (http_common.WEB_BUILD_DIR / "index.html").is_file()
 
 
 def _web_is_open(raw_path: str) -> bool:
@@ -155,7 +152,7 @@ def _web_is_open(raw_path: str) -> bool:
 def _web_target(raw_path: str) -> Path | None:
     """The build's file for a path: the file itself, or a prerendered page
     (/me is me.html). None when it is neither, or would leave the build."""
-    root = WEB_BUILD_DIR.resolve()
+    root = http_common.WEB_BUILD_DIR.resolve()
     rel = urllib.parse.unquote(raw_path.split("?")[0]).strip("/")
     if not rel:
         return root / "index.html"
@@ -170,7 +167,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
     """Serve the frontend (web/build) and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(WEB_BUILD_DIR), **kwargs)
+        super().__init__(*args, directory=str(http_common.WEB_BUILD_DIR), **kwargs)
 
     def log_message(self, fmt, *args):
         pass  # silence access log
@@ -180,7 +177,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         other path gets index.html, so the app's own routes work on reload.
         The hashed files under _app/immutable/ never change and can be cached
         for good; everything else is checked on every load."""
-        root = WEB_BUILD_DIR.resolve()
+        root = http_common.WEB_BUILD_DIR.resolve()
         target = _web_target(self.path) or root / "index.html"
         immutable = target.relative_to(root).parts[:2] == ("_app", "immutable")
         self._serve_file(target, immutable)
@@ -512,8 +509,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             # app and its push subscription carry on: from the build, or web/static.
             if _web_built() and _web_target(self.path):
                 self._serve_web()
-            elif (WEB_STATIC_DIR / self.path.lstrip("/")).is_file():
-                self._serve_file(WEB_STATIC_DIR / self.path.lstrip("/"))
+            elif (http_common.WEB_STATIC_DIR / self.path.lstrip("/")).is_file():
+                self._serve_file(http_common.WEB_STATIC_DIR / self.path.lstrip("/"))
             else:
                 super().do_GET()
             return
