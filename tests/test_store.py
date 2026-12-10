@@ -181,6 +181,16 @@ def test_query_filters_and_order():
         assert [e["id"] for e in persistence.query_history(**kwargs)] == expected, kwargs
 
 
+def test_query_text_search_folds_non_ascii_case():
+    print_id = "a" * 32
+    persistence.append_history({"id": print_id, "filename": "Ørken-Æble-Å.gcode",
+                                "reference": "Straße", "timestamp": "2026-10-05T09:00:00"})
+
+    for query in ("ørken", "ØRKEN", "æble", "ÆBLE", "å", "Å"):
+        assert [e["id"] for e in persistence.query_history(text=query)] == [print_id], query
+    assert [e["id"] for e in persistence.query_history(text="strasse")] == [print_id]
+
+
 def test_query_by_visible_set_keeps_entries_without_a_printer():
     _query_fixture()
     assert [e["id"] for e in persistence.query_history(printer_ids={"p2"})] == [

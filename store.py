@@ -75,7 +75,12 @@ def _locked_store():
 
 
 def _epoch(value) -> float | None:
-    """An ISO timestamp as an epoch second; None when it cannot be read."""
+    """An ISO timestamp as an epoch second; None when it cannot be read.
+
+    The offset is the server's timezone at write time. If a container's TZ
+    changes later, rows written under the old zone and new date bounds can
+    disagree; the printed timestamp in the JSON stays the authority.
+    """
     if not value:
         return None
     try:
@@ -266,8 +271,11 @@ class Store(ledger_store.LedgerOps):
             where.append("reference = ?")
             args.append(reference)
         if text:
-            pattern = _like(str(text))
-            where.append("(filename LIKE ? ESCAPE '\\' OR reference LIKE ? ESCAPE '\\')")
+            # LIKE folds ASCII only ('Ø' != 'ø'); casefold both sides so Nordic
+            # and German names match too. ß folds to ss, as str.casefold does.
+            pattern = _like(str(text).casefold())
+            where.append("(casefold(filename) LIKE ? ESCAPE '\\' "
+                         "OR casefold(reference) LIKE ? ESCAPE '\\')")
             args.extend((pattern, pattern))
         order = "ended_at DESC, seq DESC" if newest_first else "ended_at ASC, seq ASC"
         sql = "SELECT data FROM prints WHERE " + " AND ".join(where) + " ORDER BY " + order
@@ -606,6 +614,13 @@ def _open(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30.0, check_same_thread=False)
     try:
+        # A real casefold for text search: SQLite's LIKE folds ASCII only, while
+        # Spooler's users name files with Æ/Ø/Å and ß. Deterministic, so SQLite
+        # may still fold it into a query where that applies.
+        conn.create_function(
+            "casefold", 1,
+            lambda value: None if value is None else str(value).casefold(),
+            deterministic=True)
         mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
         if str(mode).lower() != "wal":
             # WAL is unsafe on a network share. Don't refuse to start, but say
