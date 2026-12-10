@@ -22,6 +22,7 @@ from typing import Any
 
 import os
 import asset_versions
+import diagnostics
 import state
 from auth import (
     AUTH_ENABLED, BCRYPT_AVAILABLE, SECURE_COOKIES, SESSION_COOKIE,
@@ -123,7 +124,7 @@ def ensure_ssl_cert() -> bool:
 
 # The new frontend's directories live in http_common.py: the /ask page
 # (http_requests) needs them too, and importing this module for them made an
-# import cycle (tharje/spooler-v2#224).
+# import cycle (issue #224).
 # The current frontend: at /old/ while the new one is at /, at / otherwise.
 PUBLIC_DIR = Path(__file__).parent / "public"
 # What a signed-out browser may load of the new frontend: the sign-in page,
@@ -201,7 +202,17 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         self.end_headers()
         self.wfile.write(data)
 
+    def _record_server_error(self, status: int) -> None:
+        """A 5xx is a boundary worth keeping in the diagnostics records; the
+        query string is dropped because it can carry a token."""
+        if status < 500:
+            return
+        method = getattr(self, "command", "") or "-"
+        path = getattr(self, "path", "").split("?", 1)[0]
+        diagnostics.record("http", str(status), f"{method} {path}")
+
     def _send_text(self, status: int, text: str) -> None:
+        self._record_server_error(status)
         body = text.encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -1029,6 +1040,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
 
     def _json(self, data, code: int = 200):
         log.debug("[HTTP] %s %s -> %s", self.command, self.path.split("?")[0], code)
+        self._record_server_error(code)
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")

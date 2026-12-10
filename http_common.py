@@ -50,6 +50,9 @@ class HandlerBase(SimpleHTTPRequestHandler):
     def _can_see_printer(self, printer_id: str) -> bool:
         raise NotImplementedError
 
+    def _visible_printer_ids(self) -> set:
+        raise NotImplementedError
+
     def _visible_history(self, history: list) -> list:
         raise NotImplementedError
 

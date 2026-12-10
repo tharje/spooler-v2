@@ -2,6 +2,8 @@
 // print hours or days, what was done, and the printer's error codes. Pure
 // logic for the Service page, as public/app-service.js does it.
 
+import { NEW_ISSUE_URL } from './project';
+
 export type Part = {
 	id: string;
 	printer_id: string;
@@ -83,7 +85,7 @@ export function codeIssueUrl(c: ErrorCode, printerType: string | null | undefine
 		`Printer type: ${printerType || 'unknown'}\nCode: ${c.code}\n` +
 		`Current short text: ${c.message || '(none)'}${c.action ? `\nCurrent tip: ${c.action}` : ''}\n\n` +
 		`What happened when you saw it, and what fixed it (if anything):\n`;
-	return `https://github.com/tharje/spooler-v2/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+	return `${NEW_ISSUE_URL}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
 }
 
 // /service/printer?id=…&tab=…&code=…: a code asked for opens the error codes.

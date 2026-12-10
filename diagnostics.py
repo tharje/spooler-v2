@@ -26,6 +26,15 @@ LOG_LINES = 400
 _buffer: collections.deque = collections.deque(maxlen=LOG_LINES)
 _buffer_lock = threading.Lock()
 
+# Structured records: a small, bounded list of what the server did, kept for
+# the report. Deliberately not the raw log: each record has a stable subsystem
+# and code the report can group or filter on, and its message is redacted
+# before it is stored. Newest last.
+RECORD_LIMIT = 200
+RECORD_MESSAGE_LIMIT = 300
+_records: collections.deque = collections.deque(maxlen=RECORD_LIMIT)
+_records_lock = threading.Lock()
+
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _MAC = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
 _LONG_TOKEN = re.compile(r"\b[0-9A-Za-z_\-]{24,}\b")
@@ -92,6 +101,72 @@ def redact(text: str, secrets: list | None = None) -> str:
     return text
 
 
+def record(subsystem: str, code: str, message: str = "",
+           printer_id: str | None = None) -> None:
+    """Keep one operational record for the diagnostics report.
+
+    Free text is collapsed to one line, bounded and redacted here, before it is
+    stored, so a record list can never carry a printer address or a token. The
+    stable subsystem/code pair is what the report groups by; the message is for
+    the operator.
+    """
+    text = " ".join((message or "").split())[:RECORD_MESSAGE_LIMIT]
+    message = redact(text)
+    printer_id = printer_id or None
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    with _records_lock:
+        if _records:
+            last = _records[-1]
+            if (last["subsystem"], last["code"], last["printer_id"], last["message"]) == \
+                    (subsystem, code, printer_id, message):
+                # A failing route that is polled must not push the print and
+                # driver records out of the ring: one entry, a count, last seen.
+                last["time"] = now
+                last["count"] = last.get("count", 1) + 1
+                return
+        _records.append({
+            "time": now,
+            "subsystem": subsystem,
+            "code": code,
+            "printer_id": printer_id,
+            "message": message,
+            "count": 1,
+        })
+
+
+def recent_records(limit: int | None = None) -> list:
+    """The kept records, newest last (at most `limit`)."""
+    with _records_lock:
+        items = list(_records)
+    return items[-limit:] if limit else items
+
+
+def clear_records() -> None:
+    """Forget every record (tests and an explicit reset; never on a live run)."""
+    with _records_lock:
+        _records.clear()
+
+
+def _record_lines(printer_ids: set[str] | None = None,
+                  labels: dict[str, str] | None = None) -> list[str]:
+    """One line per record; `printer_ids` follows the report's printer filter
+    (global records with no printer stay). With `labels`, a printer id is
+    shown as its report-local name (`printer_1`), never raw, and records for
+    printers outside the labels are left out. None = every printer, raw id."""
+    lines = []
+    for r in recent_records():
+        pid = r["printer_id"]
+        if printer_ids is not None and pid is not None and pid not in printer_ids:
+            continue
+        if labels is not None and pid is not None and pid not in labels:
+            continue
+        shown = (pid or "-") if labels is None else ("-" if pid is None else labels.get(pid, "-"))
+        count = r.get("count", 1)
+        repeated = f" (x{count})" if count > 1 else ""
+        lines.append(f"{r['time']} {r['subsystem']}/{r['code']} {shown} {r['message']}{repeated}")
+    return lines
+
+
 def printer_summary(p) -> dict:
     """Identifying fields (name, IP, serial, board ID, hostname) are
     deliberately left out; only what helps reproduce a protocol problem."""
@@ -109,18 +184,40 @@ def printer_summary(p) -> dict:
     }
 
 
-def build_report(printer_id: str | None = None) -> str:
+def build_report(printer_id: str | None = None,
+                 visible_printer_ids: set[str] | None = None) -> str:
     """printer_id None/"" = all printers, "none" = no printer, otherwise
-    only the printer with that id."""
+    only the printer with that id.
+
+    `visible_printer_ids` is the authenticated caller's set: when given, the
+    report only covers those printers and records use report-local printer
+    names (`printer_1`), never raw ids. None means no filter (direct callers
+    and tests)."""
     secrets = _known_secrets()
     features = {f["key"]: f["enabled"] for f in describe_all()}
+    allowed = None if visible_printer_ids is None else set(visible_printer_ids)
     if printer_id == "none":
         selected = []
     elif printer_id:
-        selected = [p for k, p in list(state.printers.items()) if k == printer_id]
+        selected = [p for k, p in state.printers.items()
+                    if k == printer_id and (allowed is None or k in allowed)]
     else:
-        selected = list(state.printers.values())
-    printers = [printer_summary(p) for p in selected]
+        selected = [p for k, p in state.printers.items()
+                    if allowed is None or k in allowed]
+    # "none" keeps only the global records; a named printer also keeps them.
+    record_ids: set[str] | None
+    if printer_id == "none":
+        record_ids = set()
+    elif printer_id:
+        record_ids = {printer_id} if allowed is None or printer_id in allowed else set()
+    else:
+        record_ids = None if allowed is None else allowed
+    labels = None
+    if allowed is None:
+        printers = [printer_summary(p) for p in selected]
+    else:
+        labels = {p.id: f"printer_{i}" for i, p in enumerate(selected, 1)}
+        printers = [{"label": labels[p.id], **printer_summary(p)} for p in selected]
     raw_status = {}
     for i, p in enumerate(selected, 1):
         raw_status[f"printer_{i}"] = redact(json.dumps(p.status, default=str)[:3000], secrets)
@@ -139,6 +236,9 @@ def build_report(printer_id: str | None = None) -> str:
         "",
         "== Last raw status per printer (redacted, truncated) ==",
         json.dumps(raw_status, indent=2),
+        "",
+        "== Recent records (newest last) ==",
+        "\n".join(_record_lines(record_ids, labels)) or "(none)",
         "",
         f"== Last {LOG_LINES} log lines (redacted) ==",
         redact("\n".join(recent_log_lines()), secrets),
