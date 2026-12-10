@@ -1,7 +1,17 @@
 """State shared between http_handler.py and its route mixins (http_*.py)."""
 
 import asyncio
+import os
 from http.server import SimpleHTTPRequestHandler
+from pathlib import Path
+
+# The new frontend's build (see web/README.md), served at /. Absent in a
+# checkout that hasn't built it (scripts/install-web.sh); / is then the current
+# frontend, as before.
+WEB_BUILD_DIR = Path(os.getenv("SPOOLER_WEB_DIR", str(Path(__file__).parent / "web" / "build")))
+# The installed app's files (manifest, service worker, icons), part of the new
+# frontend; served from here when it isn't built, for the current one at /.
+WEB_STATIC_DIR = Path(__file__).parent / "web" / "static"
 
 # The asyncio loop; set by http_handler.set_ws_adopter().
 _ws_loop: asyncio.AbstractEventLoop | None = None

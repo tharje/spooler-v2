@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import asset_versions
+import http_common
 import http_handler
 
 PUBLIC = Path(__file__).resolve().parent.parent / "public"
@@ -62,7 +63,7 @@ def test_the_served_index_html_carries_the_hashes(_bypass_auth, monkeypatch, tmp
     """The current frontend's index.html: at / without a web/ build, at /old/ with one."""
     if built:
         (tmp_path / "index.html").write_text("<!doctype html><title>new</title>")
-    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path)
+    monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path)
     h = object.__new__(http_handler.SPHandler)
     h.command, h.path, h.request_version, h.requestline = "GET", path, "HTTP/1.1", f"GET {path} HTTP/1.1"
     h.headers = type("H", (dict,), {"get": lambda self, k, d=None: dict.get(self, k, d)})({})

@@ -5,6 +5,7 @@ import io
 
 import pytest
 
+import http_common
 import http_handler
 
 
@@ -38,7 +39,7 @@ def build(tmp_path, monkeypatch):
     (b / "spools.html").write_text("<!doctype html><title>spools</title>")
     (b / "login.html").write_text("<!doctype html><title>login</title>")
     (tmp_path / "secret.txt").write_text("not for the browser")
-    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", b)
+    monkeypatch.setattr(http_common, "WEB_BUILD_DIR", b)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: False)
     return b
@@ -107,7 +108,7 @@ def test_our_pages_win_over_the_spoolman_proxy(build, monkeypatch):
 
 
 def test_without_a_build_root_is_the_current_frontend(tmp_path, monkeypatch):
-    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path / "missing")
+    monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "missing")
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     head, body = _get("/")
     assert _status(head) == "200" and b"app-core.js" in body
@@ -115,7 +116,7 @@ def test_without_a_build_root_is_the_current_frontend(tmp_path, monkeypatch):
 
 def test_without_a_build_the_app_files_still_come_from_web_static(tmp_path, monkeypatch):
     """The installed app's files live in web/static now; the current frontend at / still needs them."""
-    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path / "missing")
+    monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "missing")
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     for path in ("/sw.js", "/manifest.json", "/icon-192.png", "/icon.svg"):
         head, body = _get(path)
@@ -180,7 +181,7 @@ def test_the_changelog_is_served_from_the_file_the_server_reads_the_version_from
 
 def test_the_changelog_is_served_without_a_web_build_too(tmp_path, monkeypatch):
     import persistence
-    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path / "nothing-built")
+    monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "nothing-built")
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: False)
     f = tmp_path / "changelog.json"

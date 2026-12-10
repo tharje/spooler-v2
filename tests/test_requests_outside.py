@@ -10,6 +10,7 @@ import pytest
 import api_tokens
 import auth
 import features
+import http_common
 import http_handler
 import job_queue
 import notify
@@ -197,23 +198,21 @@ def test_a_queued_request_says_when_it_should_be_printed(monkeypatch):
 # ── the page itself: from the new frontend's files, not from public/ ─────────
 
 def test_the_request_page_comes_from_the_new_frontends_build(tmp_path, monkeypatch):
-    import http_handler
     build = tmp_path / "build"
     build.mkdir()
     (build / "index.html").write_text("<!doctype html>")
     (build / "ask.html").write_text("<!doctype html><title>from the build</title>")
-    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", build)
+    monkeypatch.setattr(http_common, "WEB_BUILD_DIR", build)
     status, page = call("GET", "/ask")
     assert status == 200 and b"from the build" in page
 
 
 def test_the_request_page_comes_from_web_static_without_a_build(tmp_path, monkeypatch):
-    import http_handler
     static = tmp_path / "static"
     static.mkdir()
     (static / "ask.html").write_text("<!doctype html><title>from static</title>")
-    monkeypatch.setattr(http_handler, "WEB_BUILD_DIR", tmp_path / "nothing-built")
-    monkeypatch.setattr(http_handler, "WEB_STATIC_DIR", static)
+    monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "nothing-built")
+    monkeypatch.setattr(http_common, "WEB_STATIC_DIR", static)
     status, page = call("GET", "/ask")
     assert status == 200 and b"from static" in page
 
