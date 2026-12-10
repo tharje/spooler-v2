@@ -1,17 +1,18 @@
 # Frontend compatibility between 2.5 and 3.0
 
 **Status:** proposal for discussion in #163 (architecture) and #182 (plugin UI). It is not a rule
-until those issues agree it; then the proposal line can go.
+until those issues agree it; then the proposal line can go and the `AGENTS.md` bullet is added.
 
-The frontend refactor finishes on 2.x as 2.5. **2.5 is the last 2.x line, not a frozen release:**
-it stays maintainable for frontend fixes (patch releases are allowed), but it does not grow 3.0
-features. 3.0 is the next line and changes the backend — transport (#184), auth (#185), plugin UI
-(#182) and the compatibility window (#186). This note is how to do that without a second frontend,
-a `ui-v3` branch or two sets of pages that drift apart.
+The frontend refactor finishes on 2.x as 2.5. **2.5 is the next 2.x release, not a frozen one:**
+it stays maintainable for frontend fixes (patch releases are allowed) while 3.0 is built, but it
+does not grow 3.0 features; whether a 2.6 follows is still open. 3.0 is the next line and changes
+the backend — transport (#184), auth (#185), plugin UI (#182) and the compatibility window (#186).
+This note is how to do that without a second frontend, a `ui-v3` branch or two sets of pages that
+drift apart.
 
 ## The rule in one sentence
 
-One `web/` tree and one **additive, versioned UI contract**: 2.5 is the last 2.x line and the
+One `web/` tree and one **additive, versioned UI contract**: 2.5 is the next 2.x line and the
 compatibility anchor; 2.x frontend fixes merge forward into `v3`; 3.0 keeps the 2.5 API for the
 compatibility window and adds plugin UI only through a contract the 2.5 UI never asks for.
 
@@ -78,17 +79,18 @@ minor (#186):
 - A released 2.5 or later 2.5.x PWA/service worker is an old client on a device. "Keep the old app
   working" means the old JavaScript, not only a browser tab that reloads.
 
-The 2.5 line must never depend on a 3.0-only field: 2.5 is maintenance-only, but fixes may still
-ship on it. If a 3.0 page genuinely needs a breaking change, gate it by the UI contract or a
-capability; do not fork the frontend for it.
+The 2.5 line must never depend on a 3.0-only field: 2.5 stays maintainable while 3.0 is built,
+but fixes may still ship on it. If a 3.0 page genuinely needs a breaking change, gate it by the
+UI contract or a capability; do not fork the frontend for it.
 
 ## 3. Branch and release workflow
 
-- `web/` lives on `dev` for the 2.5 line. Frontend **fixes** may land there until the line is
-  closed; they merge forward into `v3` (merge, never rebase). `v3` is the 3.0 integration branch,
-  not a frontend branch. There is no `ui-v3` branch and no second copy of `web/`.
-- Do **not** add 3.0 features to 2.5, including the slot host. The 2.5 line is maintenance-only;
-  the host belongs in the 3.0 build.
+- `web/` lives on `dev` for the 2.5 line. Frontend **fixes** may land there while 2.5 stays
+  maintainable (whether a 2.6 follows is open); they merge forward into `v3` (merge, never
+  rebase). `v3` is the 3.0 integration branch, not a frontend branch. There is no `ui-v3` branch
+  and no second copy of `web/`.
+- Do **not** add 3.0 features to 2.5, including the slot host. 2.5 stays maintainable while 3.0
+  is built; the host belongs in the 3.0 build.
 - Frontend fixes made on 2.5 after the 3.0 cut must be merged into `v3` too. That is the one-way
   flow: fixes go forward, features stay on their line.
 - 3.0's frontend build is the same tree plus the slot host and any 3.0-only pages, all gated by the
@@ -109,8 +111,9 @@ capability; do not fork the frontend for it.
 
 ## 5. Release order
 
-1. **2.5** is the last 2.x line. It ships the Svelte UI, gets fixes if needed, and has no plugin
-   UI or slot host.
+1. **2.5** is the next 2.x release. It ships the Svelte UI, stays maintainable for frontend
+   fixes while 3.0 is built, and has no plugin UI or slot host. Whether a 2.6 follows is not
+   decided.
 2. **3.0** is the next line. It keeps the 2.5 API and ports for one minor and adds `/api/ui`
    contract 1 plus the slot host. Plugin UI runs only when a plugin is enabled and the frontend
    knows the slot.
@@ -120,7 +123,8 @@ capability; do not fork the frontend for it.
 ## 6. Decisions left for #163 / #182
 
 - The first slot names and their data/permission shapes.
-- How long the 2.5 line gets frontend fixes after 3.0 ships.
+- How long the 2.5 line gets frontend fixes after 3.0 ships, and whether a 2.6 line follows it
+  (a product decision, not assumed here).
 - Whether `/api/ui` is its own route or a `ui` object on an authenticated capabilities route.
 - How the old-client warning is surfaced (log only, or also a UI notice).
 - The custom-element sandbox and iframe policy for the richer plugin UI.
