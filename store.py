@@ -24,12 +24,15 @@ import json
 import logging
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, cast
 
 import ledger_store
 
@@ -360,29 +363,99 @@ def resume() -> None:
 # disk. Used for a startup warning and the diagnostics report, never to refuse.
 NETWORK_FILESYSTEMS = frozenset({
     "nfs", "nfs4", "cifs", "smbfs", "smb3", "sshfs", "fuse.sshfs", "davfs",
-    "9p", "afs", "ceph", "glusterfs", "fuse.glusterfs",
+    "9p", "afs", "ceph", "glusterfs", "fuse.glusterfs", "afpfs", "webdav",
+    # Windows' GetDriveType only says "remote", not which protocol.
+    "remote",
 })
 MOUNTS_FILE = Path("/proc/self/mounts")
 
 
-def filesystem_type(path: Path, mounts_file: Path | None = None) -> str | None:
-    """The filesystem type the path lives on, from /proc/self/mounts; None when
-    that can't be read (not Linux) or no mount matches."""
+def _longest_mount(target: str, mounts: list[tuple[str, str]]) -> str | None:
+    """The filesystem of the longest mount point containing the target."""
+    best, best_len = None, -1
+    for mount, fs in mounts:
+        if ((mount == "/" or target == mount or target.startswith(mount.rstrip("/") + "/"))
+                and len(mount) > best_len):
+            best, best_len = fs, len(mount)
+    return best
+
+
+def _proc_mounts_type(path: Path, mounts_file: Path) -> str | None:
+    """Linux's /proc/self/mounts: "device mount fstype options"."""
     try:
-        lines = (mounts_file or MOUNTS_FILE).read_text().splitlines()
+        lines = mounts_file.read_text().splitlines()
     except OSError:
         return None
     target = str(Path(path).resolve())
-    best, best_len = None, -1
+    mounts = []
     for line in lines:
         parts = line.split()
         if len(parts) < 3:
             continue
         mount = parts[1].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n")
-        if ((mount == "/" or target == mount or target.startswith(mount.rstrip("/") + "/"))
-                and len(mount) > best_len):
-            best, best_len = parts[2], len(mount)
-    return best
+        mounts.append((mount, parts[2]))
+    return _longest_mount(target, mounts)
+
+
+def _macos_filesystem_type(path: Path, mount_output: str | None = None) -> str | None:
+    """macOS `mount`: "device on /Volumes/My Share (smbfs, nodev, ...)"."""
+    if mount_output is None:
+        try:
+            mount_output = subprocess.run(["mount"], capture_output=True, text=True,
+                                          timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    target = str(Path(path).resolve())
+    mounts = []
+    for line in mount_output.splitlines():
+        _, sep, rest = line.partition(" on ")
+        if not sep:
+            continue
+        mount, sep, options = rest.partition(" (")
+        if not sep:
+            continue
+        fs = options.split(",", 1)[0].strip().rstrip(")").strip()
+        if mount and fs:
+            mounts.append((mount, fs))
+    return _longest_mount(target, mounts)
+
+
+def _windows_filesystem_type(path: Path, drive_type=None) -> str | None:
+    """Windows drive roots: DRIVE_REMOTE is a network share, the rest is local.
+
+    `drive_type` is injectable for tests; by default it is kernel32's
+    GetDriveTypeW. UNC paths are remote without asking."""
+    text = str(path)
+    if text.startswith("\\\\"):
+        return "remote"
+    drive = text[:2] if len(text) >= 2 and text[1] == ":" else ""
+    if not drive:
+        return None
+    if drive_type is None:
+        import ctypes
+        drive_type = cast(Any, ctypes).windll.kernel32.GetDriveTypeW
+    kind = drive_type(drive + "\\")
+    if kind == 4:                     # DRIVE_REMOTE
+        return "remote"
+    if kind in (2, 3, 5, 6):          # removable, fixed, CD-ROM, RAM disk
+        return "local"
+    return None
+
+
+def filesystem_type(path: Path, mounts_file: Path | None = None) -> str | None:
+    """The filesystem type the path lives on, from the platform's mount list;
+    None when that can't be read or no mount matches.
+
+    An explicit `mounts_file` always uses the Linux format (tests). Otherwise
+    Linux reads /proc/self/mounts, macOS parses `mount`, and Windows asks for
+    the drive type."""
+    if mounts_file is not None:
+        return _proc_mounts_type(path, mounts_file)
+    if sys.platform == "win32":
+        return _windows_filesystem_type(path)
+    if sys.platform == "darwin":
+        return _macos_filesystem_type(path)
+    return _proc_mounts_type(path, MOUNTS_FILE)
 
 
 def network_filesystem(path: Path, mounts_file: Path | None = None) -> str | None:

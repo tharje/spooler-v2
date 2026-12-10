@@ -224,9 +224,13 @@ def build_report(printer_id: str | None = None,
     for i, p in enumerate(selected, 1):
         raw_status[f"printer_{i}"] = redact(json.dumps(p.status, default=str)[:3000], secrets)
     fs = store.filesystem_type(persistence.DATA_DIR)
-    fs_line = f"Data store filesystem: {fs or 'unknown'}"
-    if fs in store.NETWORK_FILESYSTEMS:
-        fs_line += " (NETWORK -- SQLite needs local disk)"
+    if fs:
+        fs_line = f"Data store filesystem: {fs}"
+        if fs in store.NETWORK_FILESYSTEMS:
+            fs_line += " (NETWORK -- SQLite needs local disk)"
+    else:
+        fs_line = ("Data store filesystem: unknown "
+                   "(filesystem detection is not available on this platform)")
     parts = [
         "Spooler diagnostics",
         f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}",
