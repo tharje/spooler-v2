@@ -101,8 +101,6 @@
 		toast(`Signed out on ${d.signed_out} other device${d.signed_out === 1 ? '' : 's'}`);
 		load();
 	}
-	// Settings pages that aren't in the new frontend yet open in the current one.
-	const OLD_SETTINGS = '/#settings';
 </script>
 
 <svelte:head><title>Me – Spooler</title></svelte:head>
@@ -188,7 +186,7 @@
 				{:else}
 					<p class="text-muted-foreground">No devices get push notifications for you yet.</p>
 				{/if}
-				<Button size="sm" variant="secondary" href={OLD_SETTINGS} data-sveltekit-reload>Notification settings</Button>
+				<Button size="sm" variant="secondary" href={resolve('/settings/notifications')}>Notification settings</Button>
 			</Card.Content>
 		</Card.Root>
 

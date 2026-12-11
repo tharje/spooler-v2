@@ -74,7 +74,7 @@
 
 		<nav class="bg-background/95 fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Main">
 			{#each tabs as n (n.label)}
-				<a href={n.href} data-sveltekit-reload={n.old ? '' : undefined} aria-current={n.active ? 'page' : undefined}
+				<a href={n.href} aria-current={n.active ? 'page' : undefined}
 					class="relative flex flex-col items-center gap-1 py-2 text-2xs {n.active ? 'text-primary' : 'text-muted-foreground'}">
 					<n.icon class="size-5" />{n.label}
 					{#if n.count}<Badge class="absolute left-1/2 top-1 ml-2 h-4 min-w-4 justify-center px-1 py-0 text-3xs leading-none">{n.count}</Badge>{/if}
