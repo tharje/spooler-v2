@@ -307,6 +307,90 @@ async def test_print_with_a_spool_change_is_split_between_the_spools(make_printe
 
 
 @pytest.mark.asyncio
+async def test_correcting_a_wrong_link_moves_the_whole_print_to_the_right_spool(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 1000, tray=0); await p._check_print_transition()
+
+    state.tray_map["pid1"]["0"] = 2               # the UI says 1 was the wrong spool
+    p._tray_link_changed(0, 2, previous=1, mode="correct")
+
+    status(p, 13, 2000, tray=0); await p._check_print_transition()
+    status(p, 9, 2000, tray=0); await p._check_print_transition()
+
+    e = entries_by_spool()
+    assert set(e) == {2} and e[2]["mm"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_a_spool_swapped_mid_print_takes_only_the_rest(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 1000, tray=0); await p._check_print_transition()
+
+    state.tray_map["pid1"]["0"] = 2               # the person swapped the physical spool
+    p._tray_link_changed(0, 2, previous=1, mode="swap")
+
+    status(p, 13, 2000, tray=0); await p._check_print_transition()
+    status(p, 9, 2000, tray=0); await p._check_print_transition()
+
+    e = entries_by_spool()
+    assert e[1]["mm"] == 1000 and e[2]["mm"] == 1000
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_another_tray_does_not_change_the_print(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 1000, tray=0); await p._check_print_transition()
+
+    state.tray_map["pid1"]["1"] = 3               # a different slot, not the one feeding
+    p._tray_link_changed(1, 3, mode="correct")
+
+    status(p, 13, 2000, tray=0); await p._check_print_transition()
+    status(p, 9, 2000, tray=0); await p._check_print_transition()
+
+    e = entries_by_spool()
+    assert set(e) == {1} and e[1]["mm"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_a_spool_linked_after_an_unlinked_start_takes_the_whole_print(make_printer):
+    p = make_printer()
+    state.tray_map["pid1"] = {}
+
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 1000, tray=0); await p._check_print_transition()
+
+    state.tray_map["pid1"]["0"] = 2
+    p._tray_link_changed(0, 2, mode="correct")
+
+    status(p, 13, 2000, tray=0); await p._check_print_transition()
+    status(p, 9, 2000, tray=0); await p._check_print_transition()
+
+    e = entries_by_spool()
+    assert set(e) == {2} and e[2]["mm"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_a_link_without_a_mode_leaves_the_running_print_alone(make_printer):
+    """An API or MQTT caller was not asked whether the old link was wrong, so
+    it must not move a running print's usage."""
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 1000, tray=0); await p._check_print_transition()
+
+    state.tray_map["pid1"]["0"] = 2
+    p._tray_link_changed(0, 2, previous=1)        # no mode
+
+    status(p, 13, 2000, tray=0); await p._check_print_transition()
+    status(p, 9, 2000, tray=0); await p._check_print_transition()
+
+    e = entries_by_spool()
+    assert set(e) == {1} and e[1]["mm"] == 2000
+
+
+@pytest.mark.asyncio
 async def test_single_material_print_queues_one_deduction_for_the_spool_at_the_printer(make_printer, monkeypatch):
     monkeypatch.setattr(base, "last_spool_info", lambda pid: {"status": "found", "spool_id": 5})
     p = make_printer()

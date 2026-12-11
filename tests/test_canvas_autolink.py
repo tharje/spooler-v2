@@ -234,6 +234,40 @@ async def test_linking_the_slot_by_hand_answers_the_question(env):
     assert {"type": "printer_update", "printer": {"id": "p", "tray_choices": {}}} in env["sent"]
 
 
+async def test_linking_the_active_tray_tells_a_printing_printer(env):
+    calls = []
+    printer = MagicMock()
+    printer._tray_link_changed.side_effect = (
+        lambda tray_id, spool_id, previous, mode: calls.append((str(tray_id), spool_id, previous, mode)))
+    state.printers["p"] = printer
+
+    await tray_links.set_tray_link("p", 0, 22)
+
+    assert calls == [("0", 22, None, None)]
+    calls.clear()
+    await tray_links.set_tray_link("p", 0, 22, mode="correct")
+    assert calls == [("0", 22, 22, "correct")]
+    calls.clear()
+    await tray_links.set_tray_link("p", 0, 22, mode="swap")
+    assert calls == [("0", 22, 22, "swap")]
+
+
+async def test_auto_link_adopts_a_first_tag_and_swaps_a_replacement(env):
+    calls = []
+    printer = MagicMock()
+    printer._tray_link_changed.side_effect = (
+        lambda tray_id, spool_id, previous, mode: calls.append((str(tray_id), spool_id, previous, mode)))
+    state.printers["p"] = printer
+
+    await canvas_autolink.on_status(_payload("p", RAPID_RED))     # watching
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert calls[-1] == ("0", 5, None, "correct")        # first tag: takes the unknown usage
+
+    calls.clear()
+    await canvas_autolink.on_status(_payload("p", RAPID_RED))
+    assert calls[-1] == ("0", 15, 5, "swap")             # replaced spool: splits at the link
+
+
 async def test_a_hand_link_made_while_auto_link_works_stays_answered(env, monkeypatch):
     # Auto-link pauses inside its first link (slot 2 gets spool 5); a Link
     # Spool for slot 1 arrives then. Auto-link's question for slot 1 must not

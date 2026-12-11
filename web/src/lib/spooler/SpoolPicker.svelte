@@ -1,10 +1,12 @@
 <script lang="ts">
-	import { hex } from './view';
+	import { hex, needsMidPrintChoice } from './view';
 	// Assign the spool on a printer without a Canvas, or link one to a Canvas
 	// slot. The material comes first, then the spools of that material (#94).
 	// A slot Canvas auto-link asks about shows only the spools that match it.
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { buttonVariants } from '#lib/components/ui/button/index.js';
 	import { Check, ChevronLeft, ChevronRight, CircleOff } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import type { Printer, Spool } from './types';
@@ -14,10 +16,12 @@
 	const isTray = $derived(pick?.trayId != null);
 	let material = $state<string | null>(null);
 	let all = $state(false);
+	let midPrint = $state<number | null>(null); // a mid-print link waiting for its answer
 	$effect(() => {
 		if (!pick) {
 			material = null; // start at the materials each time it opens
 			all = false;
+			midPrint = null;
 		}
 	});
 	const ask = $derived(isTray && printer && !all ? (printer.tray_choices?.[String(pick!.trayId)] ?? []) : []);
@@ -59,10 +63,29 @@
 		return t > 0 ? Math.round((left(s) / t) * 100) : 0;
 	};
 
+	async function commit(spoolId: number | null, mode: 'correct' | 'swap') {
+		if (!pick) return;
+		const ok = isTray
+			? live.linkTray(pick.printerId, pick.trayId!, spoolId, mode)
+			: await live.assignSpool(pick.printerId, spoolId);
+		if (ok) live.picker = null;
+	}
+
 	async function choose(spoolId: number | null) {
 		if (!pick) return;
-		const ok = isTray ? live.linkTray(pick.printerId, pick.trayId!, spoolId) : await live.assignSpool(pick.printerId, spoolId);
-		if (ok) live.picker = null;
+		// A different spool on the active tray during a print is either a
+		// correction or a physical swap. We cannot tell which; ask.
+		if (isTray && printer && needsMidPrintChoice(printer, pick.trayId!, current, spoolId)) {
+			midPrint = spoolId;
+			return;
+		}
+		await commit(spoolId, 'correct');
+	}
+
+	async function answerMidPrint(mode: 'correct' | 'swap') {
+		const chosen = midPrint;
+		midPrint = null;
+		if (chosen != null) await commit(chosen, mode);
 	}
 </script>
 
@@ -132,3 +155,27 @@
 		</div>
 	</Dialog.Content>
 </Dialog.Root>
+
+<AlertDialog.Root open={midPrint != null} onOpenChange={(open) => !open && (midPrint = null)}>
+	<AlertDialog.Portal>
+		<AlertDialog.Overlay class="z-[62]" />
+		<AlertDialog.Content class="z-[63]">
+			<AlertDialog.Header>
+				<AlertDialog.Title>What happened to the spool?</AlertDialog.Title>
+				<AlertDialog.Description>
+					A print is running in this slot. If the old link was wrong, the whole print is charged to this
+					spool. If you changed the spool, only the rest of the print is.
+				</AlertDialog.Description>
+			</AlertDialog.Header>
+			<AlertDialog.Footer>
+				<AlertDialog.Cancel onclick={() => (midPrint = null)}>Cancel</AlertDialog.Cancel>
+				<button class={buttonVariants({ variant: 'secondary' })} onclick={() => answerMidPrint('swap')}>
+					I changed the spool
+				</button>
+				<AlertDialog.Action class={buttonVariants()} onclick={() => answerMidPrint('correct')}>
+					The old link was wrong
+				</AlertDialog.Action>
+			</AlertDialog.Footer>
+		</AlertDialog.Content>
+	</AlertDialog.Portal>
+</AlertDialog.Root>

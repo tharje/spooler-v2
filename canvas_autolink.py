@@ -250,7 +250,11 @@ async def _apply_held(pid: str, changed: dict, index: dict, pulled: set) -> None
         key = str(tid)
         current = tray_link(pid, key)
         if current != sid:
-            await set_tray_link_held(pid, tid, sid, release_previous=current not in moving)
+            # A tag read for the first time takes the print's unknown usage;
+            # replacing one spool with another is a physical swap, so only
+            # the rest of the print goes to the new one.
+            await set_tray_link_held(pid, tid, sid, release_previous=current not in moving,
+                                     mode="correct" if current is None else "swap")
             log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: linked spool {sid}")
         # The spool is in this slot now, so no other slot holds it, on any printer.
         for other_pid, links in list(state.tray_map.items()):

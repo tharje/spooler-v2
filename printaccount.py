@@ -86,6 +86,23 @@ class PrintAccounting:
         self._attribute_to_current()
         self.current_spool = new_spool
 
+    def reassign_spool(self, old_spool, new_spool) -> None:
+        """A link was corrected: what this print charged to old_spool is new_spool's.
+
+        Used when a person links the spool that was really in the slot during
+        the print. Everything the old link has taken so far moves over; the
+        current segment is closed first, so nothing is left on the old id."""
+        if old_spool == new_spool:
+            return
+        self._attribute_to_current()
+        mm = self.per_spool.pop(old_spool, 0.0)
+        if mm:
+            self.per_spool[new_spool] = self.per_spool.get(new_spool, 0.0) + mm
+        if self.current_spool == old_spool:
+            self.current_spool = new_spool
+        if self.start_spool == old_spool:
+            self.start_spool = new_spool
+
     def _attribute_to_current(self) -> None:
         delta = self.total_mm() - self.snapshot_mm
         if delta > 0:

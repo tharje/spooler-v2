@@ -344,12 +344,12 @@ class Live {
 
 	// Canvas slot -> spool, over the live connection (ws_handler.py link_tray,
 	// which also sets the spool's Spoolman location). Without it nothing is saved.
-	linkTray(printerId: string, trayId: number, spoolId: number | null) {
+	linkTray(printerId: string, trayId: number, spoolId: number | null, mode: 'correct' | 'swap' = 'correct') {
 		if (this.#ws?.readyState !== WebSocket.OPEN) {
 			toast.error('Not connected to Spooler. Nothing was linked. Wait for the connection and try again.');
 			return false;
 		}
-		this.send({ action: 'link_tray', printer_id: printerId, tray_id: trayId, spool_id: spoolId });
+		this.send({ action: 'link_tray', printer_id: printerId, tray_id: trayId, spool_id: spoolId, mode });
 		toast(spoolId != null ? `Slot ${trayId + 1} linked` : `Slot ${trayId + 1} unlinked`);
 		return true;
 	}
