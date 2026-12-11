@@ -54,7 +54,7 @@
 		if (live.perms.length && live.enabled('print_requests')) loadRequests();
 	});
 
-	// List or board, remembered on this device (the same key as the current page).
+	// List or board, remembered on this device (the same key as before the new interface).
 	let view = $state<'list' | 'board'>(typeof localStorage !== 'undefined' && localStorage.getItem('spooler.queueView') === 'board' ? 'board' : 'list');
 	$effect(() => {
 		try {
