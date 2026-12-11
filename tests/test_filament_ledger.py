@@ -308,6 +308,27 @@ async def test_print_with_a_spool_change_is_split_between_the_spools(make_printe
 
 
 @pytest.mark.asyncio
+async def test_a_queue_print_carries_its_job_id_into_the_ledger(make_printer):
+    p = make_printer()
+    p._pending_job_id = "job-1"
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 9, 1000, tray=0); await p._check_print_transition()
+    [entry] = ledger.all_entries()
+    assert entry["job_id"] == "job-1"
+
+
+@pytest.mark.asyncio
+async def test_a_direct_print_has_no_job_id_in_the_ledger(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 9, 1000, tray=0); await p._check_print_transition()
+    [entry] = ledger.all_entries()
+    assert entry["job_id"] is None
+
+
+@pytest.mark.asyncio
 async def test_single_material_print_queues_one_deduction_for_the_spool_at_the_printer(make_printer, monkeypatch):
     monkeypatch.setattr(base, "last_spool_info", lambda pid: {"status": "found", "spool_id": 5})
     p = make_printer()

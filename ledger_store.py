@@ -13,9 +13,9 @@ from __future__ import annotations
 import sqlite3
 from contextlib import AbstractContextManager
 
-# One definition of the ledger row: the DDL, the insert and the upsert all come
-# from this list, so a new column is added in one place.
-FIELDS = ("id", "history_id", "printer_id", "spool_id", "grams", "mm", "created_at",
+# The column order for the insert, the upsert and the read-back. The DDL below
+# and the store's migration repeat the names: a new column touches all three.
+FIELDS = ("id", "history_id", "job_id", "printer_id", "spool_id", "grams", "mm", "created_at",
           "status", "attempts", "last_error", "sent_at", "next_try_at", "location", "note")
 _COLUMNS = ", ".join(FIELDS)
 _PLACEHOLDERS = ", ".join("?" for _ in FIELDS)
@@ -29,6 +29,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledger (
     id          TEXT PRIMARY KEY,
     history_id  TEXT NOT NULL,
+    job_id      TEXT,
     printer_id  TEXT,
     spool_id    INTEGER,
     grams       REAL NOT NULL,
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS ledger (
 );
 CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at);
 CREATE INDEX IF NOT EXISTS ledger_history ON ledger(history_id);
+CREATE INDEX IF NOT EXISTS ledger_job ON ledger(job_id);
 """
 
 
@@ -91,6 +93,15 @@ class LedgerOps:
         self.open()
         with self.connection() as conn:
             rows = conn.execute("SELECT " + _COLUMNS + " FROM ledger ORDER BY rowid").fetchall()
+        return [_as_dict(row) for row in rows]
+
+    def ledger_for_job(self, job_id: str) -> list:
+        """The deductions a queue job produced, oldest first."""
+        self.open()
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT " + _COLUMNS + " FROM ledger WHERE job_id = ? "
+                "ORDER BY created_at, rowid", (job_id,)).fetchall()
         return [_as_dict(row) for row in rows]
 
     def due_ledger(self, now: float) -> list:

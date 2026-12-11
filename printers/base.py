@@ -995,8 +995,8 @@ class PrinterConnection:
             if spool_id is not None and st == "pending":
                 used.append({"id": spool_id, "g": grams})
         entries = [
-            ledger.new_entry(acct.print_id, self.id, spool_id, grams, mm, status=st, reason=reason,
-                             location=self.name, note=note)
+            ledger.new_entry(acct.print_id, self.id, spool_id, grams, mm, job_id=acct.job_id,
+                             status=st, reason=reason, location=self.name, note=note)
             for spool_id, grams, mm, st, reason in rows
         ]
         for spool_id, grams, mm, st, _reason in rows:

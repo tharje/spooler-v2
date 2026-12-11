@@ -42,13 +42,18 @@ def entry_id(history_id: str, spool_id) -> str:
 
 
 def new_entry(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *,
-              status: str = "pending", reason: str | None = None, location: str | None = None,
-              note: str | None = None, now: float | None = None) -> dict:
-    """The ledger row for one deduction, without writing it (see `add`)."""
+              job_id: str | None = None, status: str = "pending", reason: str | None = None,
+              location: str | None = None, note: str | None = None,
+              now: float | None = None) -> dict:
+    """The ledger row for one deduction, without writing it (see `add`).
+
+    `job_id` is the queue job that started the print, when there is one; it
+    lets the ledger join the queue without going through the history row."""
     now = now if now is not None else time.time()
     return {
-        "id": entry_id(history_id, spool_id), "history_id": history_id, "printer_id": printer_id,
-        "spool_id": spool_id, "grams": round(float(grams), 2), "mm": round(float(mm), 1),
+        "id": entry_id(history_id, spool_id), "history_id": history_id, "job_id": job_id,
+        "printer_id": printer_id, "spool_id": spool_id,
+        "grams": round(float(grams), 2), "mm": round(float(mm), 1),
         "created_at": int(now), "status": status, "attempts": 0,
         "last_error": reason if status == "discarded" else None, "sent_at": None,
         "next_try_at": 0 if status == "pending" else None,
@@ -58,11 +63,11 @@ def new_entry(history_id: str, printer_id: str, spool_id, grams: float, mm: floa
 
 def add(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *, status: str = "pending",
         reason: str | None = None, location: str | None = None, note: str | None = None,
-        now: float | None = None) -> bool:
+        job_id: str | None = None, now: float | None = None) -> bool:
     """Record a deduction. False (and nothing changes) if this print already
     has an entry for that spool."""
     entry = new_entry(history_id, printer_id, spool_id, grams, mm, status=status, reason=reason,
-                      location=location, note=note, now=now)
+                      location=location, note=note, job_id=job_id, now=now)
     return persistence.add_ledger_entry(entry)
 
 
@@ -72,6 +77,11 @@ def get(eid: str) -> dict | None:
 
 def all_entries() -> list:
     return persistence.all_ledger_entries()
+
+
+def for_job(job_id: str) -> list:
+    """The deductions a queue job produced, oldest first."""
+    return persistence.ledger_for_job(job_id)
 
 
 def unsent() -> list:

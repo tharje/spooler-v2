@@ -39,7 +39,7 @@ from typing import Any, cast
 
 import ledger_store
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _IMPORTED_KEY = "history_imported"
 _IMPORTED_DIGEST_KEY = "history_imported_digest"
@@ -722,6 +722,9 @@ def _open(db_path: Path) -> sqlite3.Connection:
             if version == 3:
                 _migrate_v3(conn)
                 version = 4
+            if version == 4:
+                _migrate_v4(conn)
+                version = 5
             if version != SCHEMA_VERSION:
                 raise RuntimeError(
                     f"the data store at {db_path} has schema version {version}; "
@@ -829,6 +832,31 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS prints_material ON prints(material);
         """
     )
+
+
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    """Add the queue job id to the ledger (schema v4 -> v5), and backfill it.
+
+    A deduction's history row still names the queue job, so rows whose print
+    is still in the store get the direct join too. A trimmed print leaves the
+    row null: the id it would have pointed at is gone.
+    """
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(ledger)")}
+    if not existing:
+        raise RuntimeError("the data store has no ledger table; cannot migrate it to schema 5")
+    if "job_id" not in existing:
+        conn.execute("ALTER TABLE ledger ADD COLUMN job_id TEXT")
+    for entry_id, data in conn.execute(
+            "SELECT ledger.id, prints.data FROM ledger JOIN prints ON prints.id = ledger.history_id "
+            "WHERE ledger.job_id IS NULL").fetchall():
+        try:
+            job_id = json.loads(data).get("queue_job_id")
+        except (json.JSONDecodeError, AttributeError) as e:
+            _log.warning("[Store] Skipping an unreadable print row during ledger migration: %s", e)
+            continue
+        if job_id:
+            conn.execute("UPDATE ledger SET job_id = ? WHERE id = ?", (job_id, entry_id))
+    conn.execute("CREATE INDEX IF NOT EXISTS ledger_job ON ledger(job_id)")
 
 
 def _import_id(entry: dict) -> str:
