@@ -33,7 +33,7 @@ def tray_link(printer_id: str, tray_id):
 
 
 async def set_tray_link(printer_id: str, tray_id, spool_id, *,
-                        release_previous: bool = True, mode: str = "correct"):
+                        release_previous: bool = True, mode: str | None = None):
     """Link spool_id to the tray (None unlinks it) and return the spool that
     was linked before, or None.
 
@@ -41,15 +41,17 @@ async def set_tray_link(printer_id: str, tray_id, spool_id, *,
     spool that is being linked to another tray at the same time, whose new
     location must not race with a release of the old one.
 
-    `mode` only matters while a print runs: "correct" (the old link was wrong)
-    moves the print's usage to the new spool, "swap" splits it at the link."""
+    `mode` only matters while a print runs, and only the UI that asked the
+    person should send it: "correct" (the old link was wrong) moves the print's
+    usage to the new spool, "swap" splits it at the link. Without it, the link
+    is saved and the running print's accounting is left alone."""
     async with lock:
         return await set_tray_link_held(printer_id, tray_id, spool_id,
                                         release_previous=release_previous, mode=mode)
 
 
 async def set_tray_link_held(printer_id: str, tray_id, spool_id, *,
-                             release_previous: bool = True, mode: str = "correct"):
+                             release_previous: bool = True, mode: str | None = None):
     """set_tray_link for a caller that already holds `lock`."""
     loop = asyncio.get_running_loop()
     key = str(tray_id)

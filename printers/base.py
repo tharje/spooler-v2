@@ -693,7 +693,8 @@ class PrinterConnection:
         self._acct.switch_spool(new_spool_id, from_idle=from_idle)
         self._save_accounting(force=True)
 
-    def _tray_link_changed(self, tray_id, spool_id, previous=None, mode: str = "correct") -> None:
+    def _tray_link_changed(self, tray_id, spool_id, previous=None,
+                           mode: str | None = None) -> None:
         """A tray's linked spool changed (by hand or auto-link).
 
         If that tray feeds a running print, the accounting changes now.
@@ -701,8 +702,9 @@ class PrinterConnection:
         charged to it moves to the new spool. `mode="swap"` means the physical
         spool changed: what was extruded before stays on the old one and the
         rest goes to the new one. A link with nothing known adopts the spool
-        for the whole print either way."""
-        if self._acct is None or spool_id is None:
+        for the whole print either way. Without a mode (an API or MQTT caller
+        that was not asked) the link is saved and the accounting is left alone."""
+        if self._acct is None or spool_id is None or mode not in ("correct", "swap"):
             return
         active = (self.status.get("canvas_info") or {}).get("active_tray_id", -1)
         try:
