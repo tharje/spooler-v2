@@ -121,3 +121,6 @@ def test_without_a_release_or_node_it_carries_on(checkout, tools):
     _tag(checkout, tag=None)
     out = _run(checkout, "file:///nowhere", tools)
     assert "not installed" in out
+    # There is no previous interface to fall back on any more: it says how to build the pages.
+    assert "previous pages" not in out
+    assert "npm run build" in out

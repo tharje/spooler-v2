@@ -20,7 +20,7 @@ echo "Installing dependencies…"
 # push), so those features quietly don't work without Docker.
 "$VENV/bin/pip" install --quiet -r "$DIR/requirements.txt"
 
-# The new pages at /new/: a release's ready build, or npm, or neither.
+# The web pages at /: a release's ready build, or npm, or neither.
 "$DIR/scripts/install-web.sh"
 
 echo ""
