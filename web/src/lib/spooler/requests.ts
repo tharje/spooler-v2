@@ -8,6 +8,9 @@ export const IMAGE = /\.(png|jpe?g|webp)$/i;
 /** The new and approved requests, for whoever may handle them (/api/requests says "manage"). */
 export const inboxRequests = (reqs: PrintRequest[], manage: boolean) => (manage ? reqs.filter((r) => r.stage === 'new' || r.stage === 'approved') : []);
 
+/** What the Inbox holds in all: requests to decide on plus slicer files to sort. */
+export const inboxCount = (files: number, reqs: PrintRequest[], manage: boolean) => files + inboxRequests(reqs, manage).length;
+
 /** Queue jobs a request can be linked to: still to print, not a re-run, not linked yet. */
 export function linkableJobs(reqs: PrintRequest[], jobs: QueueJob[]): QueueJob[] {
 	const linked = new Set(reqs.map((r) => r.job_id).filter(Boolean));
