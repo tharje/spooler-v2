@@ -28,3 +28,7 @@ raw/
 obico-protokoll-notat.md
 memory/
 node_modules/
+
+# Playwright
+web/e2e/results/
+web/test-results/
