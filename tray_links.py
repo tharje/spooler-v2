@@ -33,20 +33,23 @@ def tray_link(printer_id: str, tray_id):
 
 
 async def set_tray_link(printer_id: str, tray_id, spool_id, *,
-                        release_previous: bool = True):
+                        release_previous: bool = True, mode: str = "correct"):
     """Link spool_id to the tray (None unlinks it) and return the spool that
     was linked before, or None.
 
     release_previous=False keeps the previous spool's Spoolman location: for a
     spool that is being linked to another tray at the same time, whose new
-    location must not race with a release of the old one."""
+    location must not race with a release of the old one.
+
+    `mode` only matters while a print runs: "correct" (the old link was wrong)
+    moves the print's usage to the new spool, "swap" splits it at the link."""
     async with lock:
         return await set_tray_link_held(printer_id, tray_id, spool_id,
-                                        release_previous=release_previous)
+                                        release_previous=release_previous, mode=mode)
 
 
 async def set_tray_link_held(printer_id: str, tray_id, spool_id, *,
-                             release_previous: bool = True):
+                             release_previous: bool = True, mode: str = "correct"):
     """set_tray_link for a caller that already holds `lock`."""
     loop = asyncio.get_running_loop()
     key = str(tray_id)
@@ -69,10 +72,10 @@ async def set_tray_link_held(printer_id: str, tray_id, spool_id, *,
     p = state.printers.get(printer_id)
     if p:
         loop.run_in_executor(None, p._update_filament_density)
-        # A link to the tray that is feeding a running print changes where the
-        # rest of the extrusion is charged; the accounting switches at this
-        # moment, not at the next status.
-        p._tray_link_changed(tray_id, spool_id)
+        # A link to the tray that is feeding a running print changes how the
+        # print is charged; the accounting updates at this moment, not at the
+        # next status.
+        p._tray_link_changed(tray_id, spool_id, previous, mode)
         if spool_id is not None:
             loop.run_in_executor(None, spoolman_set_location, spool_id, printer_id)
     # The spool that just left this tray is no longer physically at this

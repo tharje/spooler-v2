@@ -502,9 +502,12 @@ async def handle_browser_message(ws, raw: str) -> None:
         pid      = printer_id
         tray_id  = msg.get("tray_id")
         spool_id = msg.get("spool_id")  # int or null
+        mode     = msg.get("mode")
+        if mode not in (None, "correct", "swap"):
+            return
         if pid is None or tray_id is None or not _ws_can_see(ws, pid):
             return
-        await set_tray_link(pid, tray_id, spool_id)
+        await set_tray_link(pid, tray_id, spool_id, mode=mode or "correct")
         return
 
     if action in ("list_buttons", "save_button", "delete_button", "run_button",

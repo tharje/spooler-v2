@@ -237,12 +237,16 @@ async def test_linking_the_slot_by_hand_answers_the_question(env):
 async def test_linking_the_active_tray_tells_a_printing_printer(env):
     calls = []
     printer = MagicMock()
-    printer._tray_link_changed.side_effect = lambda tray_id, spool_id: calls.append((str(tray_id), spool_id))
+    printer._tray_link_changed.side_effect = (
+        lambda tray_id, spool_id, previous, mode: calls.append((str(tray_id), spool_id, previous, mode)))
     state.printers["p"] = printer
 
     await tray_links.set_tray_link("p", 0, 22)
 
-    assert calls == [("0", 22)]
+    assert calls == [("0", 22, None, "correct")]
+    calls.clear()
+    await tray_links.set_tray_link("p", 0, 22, mode="swap")
+    assert calls == [("0", 22, 22, "swap")]
 
 
 async def test_a_hand_link_made_while_auto_link_works_stays_answered(env, monkeypatch):

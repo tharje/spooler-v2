@@ -307,13 +307,29 @@ async def test_print_with_a_spool_change_is_split_between_the_spools(make_printe
 
 
 @pytest.mark.asyncio
-async def test_a_spool_linked_mid_print_takes_the_rest_of_the_deduction(make_printer):
+async def test_correcting_a_wrong_link_moves_the_whole_print_to_the_right_spool(make_printer):
     p = make_printer()
     status(p, 0, tray=0); await p._check_print_transition()
     status(p, 13, 1000, tray=0); await p._check_print_transition()
 
-    state.tray_map["pid1"]["0"] = 2               # the UI links a different spool now
-    p._tray_link_changed(0, 2)
+    state.tray_map["pid1"]["0"] = 2               # the UI says 1 was the wrong spool
+    p._tray_link_changed(0, 2, previous=1)
+
+    status(p, 13, 2000, tray=0); await p._check_print_transition()
+    status(p, 9, 2000, tray=0); await p._check_print_transition()
+
+    e = entries_by_spool()
+    assert set(e) == {2} and e[2]["mm"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_a_spool_swapped_mid_print_takes_only_the_rest(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 1000, tray=0); await p._check_print_transition()
+
+    state.tray_map["pid1"]["0"] = 2               # the person swapped the physical spool
+    p._tray_link_changed(0, 2, previous=1, mode="swap")
 
     status(p, 13, 2000, tray=0); await p._check_print_transition()
     status(p, 9, 2000, tray=0); await p._check_print_transition()
