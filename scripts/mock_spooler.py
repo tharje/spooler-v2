@@ -86,7 +86,7 @@ async def run(args: argparse.Namespace) -> int:
              "AUTH_ENABLED": "true", "HTTPS_ENABLED": "false"})
     web = Path(os.environ.get("SPOOLER_WEB_DIR") or ROOT / "web" / "build")
     page = f"http://127.0.0.1:{args.port}/" if (web / "index.html").exists() else (
-        f"http://127.0.0.1:{args.port}/  (the previous pages: the new ones need a build first, "
+        f"http://127.0.0.1:{args.port}/  (the web pages need a build first: "
         f"cd web && npm ci && npm run build)")
     print(f"\n  Spooler with made-up printers: {page}"
           f"\n  Sign in as boss (admin) or emma (family), password {seed.PASSWORD}"

@@ -69,6 +69,6 @@ fi
 if [ -f "$BUILD/index.html" ]; then
     echo "Web pages: keeping the build already in web/build."
 else
-    echo "Web pages: not installed (no release download and no Node). Spooler still starts; build them with: cd web && npm ci && npm run build"
+    echo "Web pages: not installed (no release download and no Node). Spooler still starts; build them with: cd $DIR/web && npm ci && npm run build"
 fi
 exit 0

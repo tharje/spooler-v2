@@ -124,3 +124,5 @@ def test_without_a_release_or_node_it_carries_on(checkout, tools):
     # There is no previous interface to fall back on any more: it says how to build the pages.
     assert "previous pages" not in out
     assert "npm run build" in out
+    # Copy-pasteable from anywhere: the checkout's own web/ folder, not a path relative to the caller.
+    assert f"cd {checkout.resolve()}/web" in out
