@@ -69,6 +69,10 @@ async def set_tray_link_held(printer_id: str, tray_id, spool_id, *,
     p = state.printers.get(printer_id)
     if p:
         loop.run_in_executor(None, p._update_filament_density)
+        # A link to the tray that is feeding a running print changes where the
+        # rest of the extrusion is charged; the accounting switches at this
+        # moment, not at the next status.
+        p._tray_link_changed(tray_id, spool_id)
         if spool_id is not None:
             loop.run_in_executor(None, spoolman_set_location, spool_id, printer_id)
     # The spool that just left this tray is no longer physically at this

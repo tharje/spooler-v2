@@ -693,6 +693,26 @@ class PrinterConnection:
         self._acct.switch_spool(new_spool_id, from_idle=from_idle)
         self._save_accounting(force=True)
 
+    def _tray_link_changed(self, tray_id, spool_id) -> None:
+        """A tray's linked spool changed (by hand or auto-link).
+
+        If that tray is the one feeding a running print, switch the accounting
+        now: what was extruded before belongs to the old spool and the rest to
+        the new one. Linking when nothing was known adopts the spool for the
+        whole print, because the earlier reading had no spool to charge."""
+        if self._acct is None or spool_id is None:
+            return
+        active = (self.status.get("canvas_info") or {}).get("active_tray_id", -1)
+        try:
+            active = int(active)
+        except (TypeError, ValueError):
+            return
+        if active < 0 or str(active) != str(tray_id):
+            return
+        self._observe_extrusion()
+        self._acct.switch_spool(spool_id, from_idle=True)
+        self._save_accounting(force=True)
+
     # ── Per-print filament accounting (T22) ────────────────────────────────────
 
     def _tray_spool(self):

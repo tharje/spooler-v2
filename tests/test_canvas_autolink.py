@@ -234,6 +234,17 @@ async def test_linking_the_slot_by_hand_answers_the_question(env):
     assert {"type": "printer_update", "printer": {"id": "p", "tray_choices": {}}} in env["sent"]
 
 
+async def test_linking_the_active_tray_tells_a_printing_printer(env):
+    calls = []
+    printer = MagicMock()
+    printer._tray_link_changed.side_effect = lambda tray_id, spool_id: calls.append((str(tray_id), spool_id))
+    state.printers["p"] = printer
+
+    await tray_links.set_tray_link("p", 0, 22)
+
+    assert calls == [("0", 22)]
+
+
 async def test_a_hand_link_made_while_auto_link_works_stays_answered(env, monkeypatch):
     # Auto-link pauses inside its first link (slot 2 gets spool 5); a Link
     # Spool for slot 1 arrives then. Auto-link's question for slot 1 must not
