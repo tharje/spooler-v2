@@ -26,6 +26,8 @@ needs on top of it.
 - Branch from `dev`, open the PR against `dev`. `main` holds releases.
 - **Red first.** Every fix or feature comes with a test that fails without it. A bug report needs that failing test before the claim.
 - One change per PR. No drive-by refactors, reformatting or unrelated fixes.
+- **Aim for the real fix.** Think past the immediate patch: question the architecture, the process and the UI. A breaking change is acceptable when it removes the cause; do not keep a worse design only to avoid one.
+- **Agree before breaking.** A breaking change (data format, API, UI flow, permissions, dependency) is discussed and decided in the issue or PR first. Until that agreement, keep the current contract working; never break it as a side effect.
 - **Self-review before the PR.** Re-read your own diff against the issue and the standards before opening it. For a change that touches storage, auth, the external API, concurrency or a schema — or where you had to make a design call — run the `code-review` skill (Standards + Spec). Docs, typos and mechanical test-only changes need a read-through, not the full pass.
 - **Review findings.** Fix a hard finding (a documented-standard breach or a definite defect) immediately, before pushing the fix. Keep a debatable finding out of the change and open a separate ticket for a later review and fix. This applies to every review, including the maintainer's.
 - Commit message: one sentence about what changes for the user. The changelog is written when a release is cut, not per PR; the PR description says what changes for the user.
