@@ -43,7 +43,6 @@ SCHEMA_VERSION = 4
 
 _IMPORTED_KEY = "history_imported"
 _IMPORTED_DIGEST_KEY = "history_imported_digest"
-_IMPORTED_STAT_KEY = "history_imported_stat"
 _ACTIVE_IMPORTED_KEY = "active_prints_imported"
 _LEDGER_IMPORTED_KEY = "ledger_imported"
 
@@ -878,8 +877,11 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
     The first import runs once; the file is never written. A 2.x downgrade
     appends to the same file, so a later start merges only the ids the store
     does not have yet (`INSERT OR IGNORE`: the store never overwrites a print
-    it already has). A stat check skips the read when the file did not change;
-    the digest tells a rewrite with the same content from new entries.
+    it already has). The file is read and hashed on open (and on restore); the
+    digest skips the import when the content did not change. A stat shortcut is
+    not used: a copy can preserve size, mtime and ctime, and would then hide
+    the new entries. Old stores may still carry a ``history_imported_stat`` row
+    from the removed shortcut; nothing reads it.
 
     The flag is written even when the file is missing; a file that appears
     later is imported then, because that is how a 2.x run (or a copy while
@@ -890,25 +892,15 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
     imported_before = conn.execute(
         "SELECT 1 FROM meta WHERE key = ?", (_IMPORTED_KEY,)).fetchone() is not None
     try:
-        stat = history_file.stat()
+        raw = history_file.read_bytes()
     except FileNotFoundError:
         if not imported_before:
             with conn:
                 conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                              (_IMPORTED_KEY, "1"))
         return 0
-    # ctime catches a copy that preserved mtime (cp -p, rsync -t).
-    stat_key = f"{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}"
-    stored_digest = _meta(conn, _IMPORTED_DIGEST_KEY)
-    if imported_before and stored_digest is not None \
-            and _meta(conn, _IMPORTED_STAT_KEY) == stat_key:
-        return 0
-    raw = history_file.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    if imported_before and stored_digest == digest:
-        with conn:
-            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                         (_IMPORTED_STAT_KEY, stat_key))
+    if imported_before and _meta(conn, _IMPORTED_DIGEST_KEY) == digest:
         return 0
     entries = _parse_legacy(raw, history_file, "history")
     if entries is None:
@@ -947,8 +939,7 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
                 drop = sorted(rows, key=lambda row: (_ended_at(row), row[0]))[:overflow]
                 conn.executemany("DELETE FROM prints WHERE seq = ?",
                                  [(row[0],) for row in drop])
-        for key, value in ((_IMPORTED_KEY, "1"), (_IMPORTED_DIGEST_KEY, digest),
-                           (_IMPORTED_STAT_KEY, stat_key)):
+        for key, value in ((_IMPORTED_KEY, "1"), (_IMPORTED_DIGEST_KEY, digest)):
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value))
     if imported:
         _log.info("[Store] Imported %d history entr%s from %s",

@@ -137,6 +137,21 @@ def test_rewriting_an_unchanged_file_does_not_import_again():
     assert store_.import_history() == 0
 
 
+def test_a_legacy_stat_shortcut_does_not_hide_new_entries():
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
+    persistence.load_history()
+    persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}, {"id": "b" * 32}]))
+
+    # The removed shortcut looked at this row. Write the new file's stat into
+    # it: the old code would call the file unchanged, the digest must not.
+    st = persistence.HISTORY_FILE.stat()
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('history_imported_stat', ?)",
+                     (f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}",))
+
+    assert [e["id"] for e in _restarted().load_history()] == ["a" * 32, "b" * 32]
+
+
 def test_a_corrupt_file_after_the_import_is_retried_not_flagged():
     persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
     assert [e["id"] for e in persistence.load_history()] == ["a" * 32]
