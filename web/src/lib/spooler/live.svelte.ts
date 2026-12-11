@@ -291,7 +291,7 @@ class Live {
 
 	// Spoolman is optional, and "not known yet" counts as off here: unlike a
 	// hidden button, asking it costs a request the server refuses.
-	#spoolmanOn(): boolean {
+	spoolmanOn(): boolean {
 		return this.features.spoolman?.enabled === true;
 	}
 
@@ -380,7 +380,7 @@ class Live {
 	}
 
 	async loadSpools() {
-		if (!this.#spoolmanOn()) {
+		if (!this.spoolmanOn()) {
 			this.spools = [];
 			return;
 		}
@@ -389,7 +389,7 @@ class Live {
 	}
 
 	async loadLedger() {
-		if (!this.#spoolmanOn()) {
+		if (!this.spoolmanOn()) {
 			this.ledger = [];
 			this.ledgerAttention = 0;
 			return;
