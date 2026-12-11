@@ -13,6 +13,8 @@
 	import { toast } from 'svelte-sonner';
 	import { ChevronRight, LoaderCircle } from '@lucide/svelte';
 	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
+	import { loadFilamentMeta } from '#lib/spooler/filament-meta.js';
 
 	type Field = { key: string; label: string; type: string; value?: string | number | boolean; set?: boolean; locked?: boolean; source?: 'env' | 'ui' | 'default' };
 	type Test = { ok: boolean; message: string } | null;
@@ -57,12 +59,20 @@
 	let brands = $state<string[] | null>(null);
 	let brand = $state('');
 	let importing = $state(false);
-	onMount(async () => {
-		await load();
-		const r = await fetch('/api/filament-meta').catch(() => null);
-		const list: string[] = r?.ok ? ((await r.json()).brands ?? []) : [];
-		brands = list;
-		brand = list.find((b) => b.toLowerCase() === 'elegoo') ?? list[0] ?? '';
+	onMount(load);
+	// The features arrive after the page does, and with Spoolman off the catalogue answers 403.
+	let catalogueAsked = false;
+	$effect(() => {
+		if (!live.spoolmanOn()) {
+			if (live.features.spoolman) brands = []; // known to be off: no catalogue, say so instead of "Loading"
+			return;
+		}
+		if (catalogueAsked) return;
+		catalogueAsked = true;
+		loadFilamentMeta(true).then((d) => {
+			brands = d?.brands ?? [];
+			brand = brands.find((b) => b.toLowerCase() === 'elegoo') ?? brands[0] ?? '';
+		});
 	});
 	async function importBrand() {
 		if (!brand) return toast.error('Pick a brand first');

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrintRequest, QueueJob } from './types';
-import { askBody, askProblem, requestBoard, formStartsOpen, inboxRequests, inboxWhat, linkableJobs, requestActions, requestDates, requestHost, requestSteps, requestsBadge, requestWho } from './requests';
+import { askBody, askProblem, requestBoard, formStartsOpen, inboxCount, inboxRequests, inboxWhat, linkableJobs, requestActions, requestDates, requestHost, requestSteps, requestsBadge, requestWho } from './requests';
 
 const req = (over: Partial<PrintRequest> & { id: string }): PrintRequest => ({ title: 'A thing', stage: 'new', created_at: '2026-12-08T09:00:00', quantity: 1, files: [], ...over });
 const job = (id: string, status: string, over: Partial<QueueJob> = {}): QueueJob => ({ id, status, filename: `${id}.gcode`, ...over });
@@ -11,6 +11,12 @@ describe('print requests in the queue Inbox', () => {
 	it('shows the new and approved ones to whoever handles requests', () => {
 		expect(inboxRequests(list, true).map((r) => r.id)).toEqual(['a', 'b']);
 		expect(inboxRequests(list, false)).toEqual([]);
+	});
+
+	it('counts requests and slicer files together, as the Inbox lists them', () => {
+		expect(inboxCount(2, list, true)).toBe(4);
+		expect(inboxCount(0, list, true)).toBe(2);
+		expect(inboxCount(1, list, false)).toBe(1);
 	});
 
 	it('offers only jobs still to print that no request has yet', () => {

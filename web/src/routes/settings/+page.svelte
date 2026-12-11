@@ -5,6 +5,7 @@
 	import { Sun, ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft } from '@lucide/svelte';
 	import { resolve } from '$app/paths';
 	import { live } from '#lib/spooler/live.svelte.js';
+	import { canOpenSettings } from '#lib/spooler/settings-access.js';
 	import { theme, type ThemeMode } from '#lib/spooler/theme.svelte.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 
@@ -12,7 +13,7 @@
 	const groups = $derived([
 		{ title: 'Account & access', items: [
 			{ icon: KeyRound, label: 'Change password', href: resolve('/settings/password'), done: true },
-			...(live.perms.includes('users.manage') ? [{ icon: Users, label: 'Users and roles', href: resolve('/settings/users'), done: true }] : [])
+			...(canOpenSettings('/settings/users', live.perms) ? [{ icon: Users, label: 'Users and roles', href: resolve('/settings/users'), done: true }] : [])
 		] },
 		{ title: 'Printers & alerts', items: [
 			{ icon: Printer, label: 'Printers', href: resolve('/settings/printers'), done: true },
@@ -20,9 +21,9 @@
 			...(live.enabled('notifications') ? [{ icon: Bell, label: 'Notifications', href: resolve('/settings/notifications'), done: true }] : [])
 		] },
 		{ title: 'System', items: [
-			...(live.enabled('backup') ? [{ icon: Archive, label: 'Backup', href: resolve('/settings/backup'), done: true }] : []),
-			{ icon: Plug, label: 'Services and data', href: resolve('/settings/integrations'), done: true },
-			{ icon: Code, label: 'API access', href: resolve('/settings/api'), done: true },
+			...(live.enabled('backup') && canOpenSettings('/settings/backup', live.perms) ? [{ icon: Archive, label: 'Backup', href: resolve('/settings/backup'), done: true }] : []),
+			...(canOpenSettings('/settings/integrations', live.perms) ? [{ icon: Plug, label: 'Services and data', href: resolve('/settings/integrations'), done: true }] : []),
+			...(canOpenSettings('/settings/api', live.perms) ? [{ icon: Code, label: 'API access', href: resolve('/settings/api'), done: true }] : []),
 			{ icon: ToggleLeft, label: 'Features', href: resolve('/settings/features'), done: true }
 		] }
 	]);
