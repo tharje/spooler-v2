@@ -432,6 +432,7 @@ Bug reports, test results from your own printer and pull requests are welcome. T
 - [snazy2000](https://github.com/snazy2000) — modular backend refactor (auth, discovery, spoolman, printers modules), AMS/Canvas multi-material hub support
 - [foobarth](https://github.com/foobarth) — a valuable part of the team: code, reviews and design across the backend, the printers and CI, and test reports from his own printers
 - [zazab](https://github.com/zazab) — a login that survives closing the app: the session cookie keeps its lifetime, so an installed PWA stays signed in (#80)
+- [jarretlavallee](https://github.com/jarretlavallee) — Canvas auto-link: Spooler links the spool a scanned or hand-set slot matches, and asks when it can't tell (#206)
 
 ---
 
