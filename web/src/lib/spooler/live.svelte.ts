@@ -33,6 +33,7 @@ class Live {
 	ledgerAttention = $state(0);
 	user = $state<string | null>(null);
 	perms = $state<string[]>([]);
+	permsKnown = $state(false);   // false until /api/me has answered
 	// The advanced-control dialog: the printer it is open for.
 	controlFor = $state<string | null>(null);
 	// The file browser: the printer it is open for, and what the printer answered.
@@ -412,6 +413,7 @@ class Live {
 			const me = await r.json();
 			this.user = me.user ?? null;
 			this.perms = (me.permissions ?? []).map((x: { key: string } | string) => (typeof x === 'string' ? x : x.key));
+			this.permsKnown = true;
 		}
 		else if (r?.status === 401) this.needsLogin = true;
 	}
