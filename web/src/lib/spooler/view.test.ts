@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, isStale, model, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
+import { ago, cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, isStale, model, needsMidPrintChoice, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -72,6 +72,15 @@ describe('state', () => {
 
 	it('does not count a finished print as active', () => {
 		for (const state of ['complete', 'cancelled', 'error', 'idle', 'offline']) expect(isActive(printer({ state }))).toBe(false);
+	});
+
+	it('asks only when a different spool is linked to the active tray during a print', () => {
+		const p = printer({ state: 'printing', canvas: { active_tray: 0, trays: [] } });
+		expect(needsMidPrintChoice(p, 0, 1, 2)).toBe(true);
+		expect(needsMidPrintChoice(p, 0, 1, 1)).toBe(false);
+		expect(needsMidPrintChoice(p, 1, 1, 2)).toBe(false);
+		expect(needsMidPrintChoice(p, 0, null, 2)).toBe(false);
+		expect(needsMidPrintChoice(printer({ state: 'idle', canvas: { active_tray: 0, trays: [] } }), 0, 1, 2)).toBe(false);
 	});
 });
 

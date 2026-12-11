@@ -1,11 +1,11 @@
 #!/bin/bash
-# install-web.sh – put the new pages (web/, served at /) in place without Docker.
+# install-web.sh – put the web pages (web/, served at /) in place without Docker.
 #
 # web/ is a SvelteKit app, so it needs a build. In order:
 #   1. On a release (a checkout of a v* tag, or a source download), fetch that
 #      release's spooler-web.tar.gz and check it against its .sha256.
 #   2. Otherwise, or when that fails, build it with npm if Node is installed.
-#   3. Otherwise go on without it: the current pages at / do not need it.
+#   3. Otherwise go on: Spooler starts, and the page at / says how to build the pages.
 # Run by setup.sh; safe to run again. SPOOLER_WEB_RELEASES overrides the
 # download address (the folder holding <tag>/spooler-web.tar.gz), for tests.
 
@@ -30,7 +30,7 @@ case "$REPO" in */*) ;; *) REPO="tharje/spooler-v2" ;; esac
 RELEASES="${SPOOLER_WEB_RELEASES:-https://github.com/$REPO/releases/download}"
 
 if [ -n "$TAG" ] && [ -f "$BUILD/index.html" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$TAG" ]; then
-    echo "New pages: already in place for $TAG."
+    echo "Web pages: already in place for $TAG."
     exit 0
 fi
 
@@ -50,25 +50,25 @@ if [ -n "$TAG" ]; then
         rm -rf "$BUILD"
         mv "$TMP/build" "$BUILD"
         echo "$TAG" > "$STAMP"
-        echo "New pages: downloaded for $TAG."
+        echo "Web pages: downloaded for $TAG."
         exit 0
     fi
-    echo "New pages: no checked download for $TAG."
+    echo "Web pages: no checked download for $TAG."
 fi
 
 if command -v npm >/dev/null; then
-    echo "New pages: building with npm…"
+    echo "Web pages: building with npm…"
     if (cd "$DIR/web" && npm ci --silent && npm run build --silent); then
         rm -f "$STAMP"
-        echo "New pages: built."
+        echo "Web pages: built."
         exit 0
     fi
-    echo "New pages: the build failed."
+    echo "Web pages: the build failed."
 fi
 
 if [ -f "$BUILD/index.html" ]; then
-    echo "New pages: keeping the build already in web/build."
+    echo "Web pages: keeping the build already in web/build."
 else
-    echo "New pages: not installed (no release download and no Node). Spooler shows the previous pages at / instead."
+    echo "Web pages: not installed (no release download and no Node). Spooler still starts; build them with: cd $DIR/web && npm ci && npm run build"
 fi
 exit 0

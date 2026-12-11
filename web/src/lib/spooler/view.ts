@@ -51,6 +51,21 @@ export const SPEED_MODES: [number, string][] = [[50, 'Silent'], [100, 'Normal'],
 
 export const isActive = (p: Printer) => ['printing', 'preparing', 'pausing', 'paused', 'stopping'].includes(p.state);
 
+/** Linking a *different* spool to the active tray during a print is ambiguous:
+ *  the old link was probably wrong (charge the whole print to the new spool),
+ *  but the spool may also have been swapped (split at this moment). Ask. */
+export const needsMidPrintChoice = (
+	p: Printer,
+	trayId: number,
+	current: number | null,
+	chosen: number | null
+): boolean =>
+	chosen != null &&
+	current != null &&
+	chosen !== current &&
+	isActive(p) &&
+	(p.canvas?.active_tray ?? -1) === trayId;
+
 /** 4980 -> "1h 23m", 300 -> "5m", 59 -> "<1m", 0 -> "0m". Under a minute is
  *  not "0m", which would read as done while a print still has seconds left. */
 export function duration(seconds: number | null | undefined): string {

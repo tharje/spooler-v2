@@ -36,3 +36,9 @@ def test_the_web_sources_have_no_links_or_labels_for_the_removed_interface():
         if path.suffix in (".ts", ".svelte", ".js", ".css") and stale.search(path.read_text()):
             found.append(str(path.relative_to(ROOT)))
     assert found == []
+
+
+def test_no_script_or_guide_promises_the_previous_pages():
+    """With no build, Spooler's page at / says how to build the web pages; there is no previous interface to fall back on."""
+    for name in ("CONTRIBUTING.md", "README.md", "scripts/install-web.sh", "scripts/mock_spooler.py", "setup.sh"):
+        assert "previous pages" not in (ROOT / name).read_text(), name
