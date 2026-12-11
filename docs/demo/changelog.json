@@ -1,5 +1,24 @@
 [
   {
+    "version": "2.5.0",
+    "date": "2026-12-15",
+    "changes": [
+      "A new look for the whole interface (SvelteKit and shadcn-svelte): printers, queue with its Inbox and board, requests, spools, stats and print history, service log with error codes, files, settings and sign-in, in light and dark. It is now what Spooler serves at /, and the previous interface is removed: addresses starting with /old/ go to the same page at /. A copy of the repository without a build says how to build it. Installs and the phone app keep working (#143, #146, #147, #174-#176, #191, #195, #196, #198, #204, #223)",
+      "Spooler has moved to the spooler-v2 organization on GitHub (github.com/spooler-v2/spooler-v2). The Docker image is now ghcr.io/spooler-v2/spooler-v2. The old image, ghcr.io/tharje/spooler-v2, gets each release for three months, and an install still on it shows how to change the image: line in docker-compose.yml. Old links to the repository, releases and the demo keep working (#214, #221, #222)",
+      "The page where people outside ask for a print, /ask, has the new look: one question at a time, and a list of what was sent from this device with each request's status. It is still a single file you can host elsewhere (Settings → API access) (#219)",
+      "A print that ended while Spooler was down keeps its history entry and filament deduction; a print record carries its id and queue job (#189, #197)",
+      "A powered-off printer shows offline in about 15 seconds (a CC1 in under a minute) instead of one to sixteen minutes, and says why it can't be reached, on the card and in the external API (#165, #171, #199)",
+      "Pause marks on the card follow the slicer's time position, a pause planned in the g-code is attributed to the file, and ;LAYER_CHANGE files count too (#167, #168, #178, #200)",
+      "A CC1 without an extrusion counter shows the filament used so far as an estimate (#177)",
+      "Spools: Canvas auto-link links the spool a scanned or hand-set slot matches, and asks when it can't tell (#206)",
+      "Who sees what: history, stats, print pictures and their live updates now follow which printers a user may see (#208, #217). Diagnostics lists recent print and connection records, only for the caller's printers, with no file names (#216)",
+      "Home Assistant: the millimetre filament sensor no longer shares the grams sensor's name (#166)",
+      "The external API's printer payload carries the slicer's pauses and layer count (#169)",
+      "The web demo at /spooler-v2/demo is the new interface with the same made-up data (#205). A built copy of the new interface comes with each release, so setup.sh needs no Node (#203)",
+      "For people running it: the version file and the what's-new list moved to the repository root; nothing changes in use (#218)"
+    ]
+  },
+  {
     "version": "2.4.1",
     "date": "2026-12-07",
     "changes": [

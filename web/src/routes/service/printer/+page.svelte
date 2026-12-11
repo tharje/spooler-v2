@@ -1,6 +1,6 @@
 <script lang="ts">
 	// One printer's service book, as _machineHtml() and _errorPanelHtml() in
-	// public/app-service.js: its print hours, the parts counting down to their
+	// the previous interface: its print hours, the parts counting down to their
 	// next service, the logbook, and its error codes. The printer is
 	// /service/printer?id=<printer id>; &tab=logbook|errors picks a tab, and
 	// &code=<code> (from the printer card) opens the error codes at that code.

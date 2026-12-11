@@ -12,6 +12,8 @@
 	import AddPrinterDialog from '#lib/spooler/AddPrinterDialog.svelte';
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { queueCounts } from '#lib/spooler/nav.svelte.js';
+	import { requests } from '#lib/spooler/requests.svelte.js';
+	import { inboxCount } from '#lib/spooler/requests.js';
 	import { isActive } from '#lib/spooler/view.js';
 	import { Search, Plus, Printer, Inbox, Wifi, WifiOff, ListOrdered } from '@lucide/svelte';
 
@@ -26,7 +28,7 @@
 		{ icon: Printer, label: 'Printing', value: `${printing} of ${printers.length}` },
 		{ icon: Wifi, label: 'Online', value: `${online} of ${printers.length}` },
 		{ icon: ListOrdered, label: 'In the queue', value: `${q.waiting} ${q.waiting === 1 ? 'job' : 'jobs'}` },
-		{ icon: Inbox, label: 'Inbox', value: `${q.inbox} waiting` }
+		{ icon: Inbox, label: 'Inbox', value: `${inboxCount(q.inbox, requests.list, requests.manage)} waiting` }
 	]);
 
 	// Today's date and the time, in the browser's own language and clock (24 h or 12 h).
@@ -44,7 +46,7 @@
 				<div class="min-w-0">
 					<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Printers</h1>
 					<p class="text-muted-foreground truncate text-sm first-letter:uppercase">
-						{today} · <time class="tabular-nums">{clock}</time> · {printers.length ? (online === printers.length ? 'all printers online' : `${online} of ${printers.length} online`) : live.connected ? 'no printers yet' : 'connecting…'}
+						{today} · <time class="tabular-nums">{clock}</time>{#if !printers.length} · {live.connected ? 'no printers yet' : 'connecting…'}{/if}
 					</p>
 				</div>
 				<div class="flex-1"></div>

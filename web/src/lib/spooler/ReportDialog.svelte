@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Report a bug: like openReport() in public/app-boot.js. Nothing is sent from
+	// Report a bug: like openReport() in the previous interface. Nothing is sent from
 	// here; it opens a prefilled GitHub issue with the (redacted) diagnostics.
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';

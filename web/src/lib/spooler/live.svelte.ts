@@ -1,5 +1,5 @@
 // Live state from Spooler: the same WebSocket and API the current frontend
-// (public/app-core.js) uses. One shared instance; components read it.
+// (the previous interface) used. One shared instance; components read it.
 
 import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
@@ -15,7 +15,7 @@ const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
 // In development the page runs on Vite's port and the API is proxied (see
 // vite.config.ts). The WebSocket goes straight to Spooler: the session cookie
 // is set for the host, not the port, so logging in on Spooler first is enough.
-// In production, the same choice as public/app-core.js: Spooler takes the
+// In production, the same choice as the previous interface: Spooler takes the
 // WebSocket on its own port, and a reverse proxy (Tailscale Serve, Caddy,
 // nginx) passes it on; only Spooler's own HTTPS port can't, and has a WSS port.
 function wsUrl(): string {
@@ -33,6 +33,7 @@ class Live {
 	ledgerAttention = $state(0);
 	user = $state<string | null>(null);
 	perms = $state<string[]>([]);
+	permsKnown = $state(false);   // false until /api/me has answered
 	// The advanced-control dialog: the printer it is open for.
 	controlFor = $state<string | null>(null);
 	// The file browser: the printer it is open for, and what the printer answered.
@@ -222,7 +223,7 @@ class Live {
 				if (typeof msg.attention === 'number') this.ledgerAttention = msg.attention;
 				this.loadLedger();
 				break;
-			// A print was logged: a queued job may have finished, as app-core.js reloads it.
+			// A print was logged: a queued job may have finished, as the previous interface reloaded it.
 			case 'history_entry':
 				if (this.enabled('job_queue')) this.loadQueue();
 				// The print hours grew, so a reminder may have come due.
@@ -291,7 +292,7 @@ class Live {
 
 	// Spoolman is optional, and "not known yet" counts as off here: unlike a
 	// hidden button, asking it costs a request the server refuses.
-	#spoolmanOn(): boolean {
+	spoolmanOn(): boolean {
 		return this.features.spoolman?.enabled === true;
 	}
 
@@ -380,7 +381,7 @@ class Live {
 	}
 
 	async loadSpools() {
-		if (!this.#spoolmanOn()) {
+		if (!this.spoolmanOn()) {
 			this.spools = [];
 			return;
 		}
@@ -389,7 +390,7 @@ class Live {
 	}
 
 	async loadLedger() {
-		if (!this.#spoolmanOn()) {
+		if (!this.spoolmanOn()) {
 			this.ledger = [];
 			this.ledgerAttention = 0;
 			return;
@@ -412,6 +413,7 @@ class Live {
 			const me = await r.json();
 			this.user = me.user ?? null;
 			this.perms = (me.permissions ?? []).map((x: { key: string } | string) => (typeof x === 'string' ? x : x.key));
+			this.permsKnown = true;
 		}
 		else if (r?.status === 401) this.needsLogin = true;
 	}

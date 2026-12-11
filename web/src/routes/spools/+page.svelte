@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The spools in Spoolman, as public/app-spools.js: what is left of each kind,
+	// The spools in Spoolman, as the previous interface: what is left of each kind,
 	// which printer it is on, the deductions still waiting for Spoolman, and
 	// adding or removing a spool.
 	import { onMount } from 'svelte';
@@ -97,7 +97,8 @@
 		</Card.Root>
 	{:else}
 		<p class="text-muted-foreground mx-0.5 mb-2 text-xs">{spools.length} {spools.length === 1 ? 'spool' : 'spools'} · {groups.length} {groups.length === 1 ? 'type' : 'types'}</p>
-		<div class="grid gap-2">
+		<!-- as wide as a printer card on the Printers page; a row opened to show its reels grows alone -->
+		<div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,340px),1fr))] items-start gap-2">
 			{#each groups as g (g.key)}
 				<SpoolGroup group={g} bind:open={() => ui.open.has(g.key), (v) => (v ? ui.open.add(g.key) : ui.open.delete(g.key))} onremove={remove} />
 			{:else}

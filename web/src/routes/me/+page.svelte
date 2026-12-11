@@ -1,5 +1,5 @@
 <script lang="ts">
-	// "Me": the signed-in user's own page, as public/app-me.js: who I am, my
+	// "Me": the signed-in user's own page, as the previous interface: who I am, my
 	// prints and records, milestones, what I may do, notifications and devices,
 	// my queue jobs and commands, and the account.
 	import { onMount } from 'svelte';
@@ -101,8 +101,6 @@
 		toast(`Signed out on ${d.signed_out} other device${d.signed_out === 1 ? '' : 's'}`);
 		load();
 	}
-	// Settings pages that aren't in the new frontend yet open in the current one.
-	const OLD_SETTINGS = '/#settings';
 </script>
 
 <svelte:head><title>Me – Spooler</title></svelte:head>
@@ -188,7 +186,7 @@
 				{:else}
 					<p class="text-muted-foreground">No devices get push notifications for you yet.</p>
 				{/if}
-				<Button size="sm" variant="secondary" href={OLD_SETTINGS} data-sveltekit-reload>Notification settings</Button>
+				<Button size="sm" variant="secondary" href={resolve('/settings/notifications')}>Notification settings</Button>
 			</Card.Content>
 		</Card.Root>
 

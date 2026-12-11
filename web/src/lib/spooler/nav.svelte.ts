@@ -1,7 +1,5 @@
 // The menu, shared by the sidebar (wide screens), the slide-in menu and the
-// tab bar (phones). A page that isn't in the new frontend yet opens in the
-// current one (public/, which takes the page from the #hash), so no menu item
-// is dead while the pages move over one by one.
+// tab bar (phones).
 import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, CircleUser } from '@lucide/svelte';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
@@ -10,7 +8,7 @@ import { requestsBadge } from './requests';
 import { requests } from './requests.svelte';
 import { service } from './service.svelte';
 
-export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; old: boolean; active: boolean; count?: number; tab?: boolean };
+export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; active: boolean; count?: number; tab?: boolean };
 
 // The same split as job_queue.py: the inbox waits to be sorted, the rest waits for a printer.
 export const queueCounts = () => ({
@@ -24,8 +22,7 @@ const here = (href: string) => {
 	const h = href.replace(/\/$/, '');
 	return path === h || (h !== resolve('/').replace(/\/$/, '') && path.startsWith(h + '/'));
 };
-const item = (icon: NavItem['icon'], label: string, href: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href, old: false, active: here(href), ...extra });
-const oldPage = (icon: NavItem['icon'], label: string, hash: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href: `/#${hash}`, old: true, active: false, ...extra });
+const item = (icon: NavItem['icon'], label: string, href: string, extra: Partial<NavItem> = {}): NavItem => ({ icon, label, href, active: here(href), ...extra });
 
 export function navItems(): NavItem[] {
 	const q = queueCounts();

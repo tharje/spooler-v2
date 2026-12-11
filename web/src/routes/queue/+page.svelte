@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The print queue, as public/app-queue.js: jobs wait until a matching printer
+	// The print queue, as the previous interface: jobs wait until a matching printer
 	// is free, and nothing starts by itself. Add a file, see when each printer is
 	// done with its share, filter, and act on each job.
 	import { onMount } from 'svelte';
@@ -30,7 +30,7 @@
 	import type { PrintRequest, QueueJob } from '#lib/spooler/types.js';
 
 	// Print requests waiting for a decision or their g-code, for whoever handles
-	// them. New ones show up while the page is open, as in app-requests.js.
+	// them. New ones show up while the page is open, as in the previous interface.
 	let requests = $state<PrintRequest[]>([]);
 	let manage = $state(false);
 	async function loadRequests() {
@@ -54,7 +54,7 @@
 		if (live.perms.length && live.enabled('print_requests')) loadRequests();
 	});
 
-	// List or board, remembered on this device (the same key as the current page).
+	// List or board, remembered on this device (the same key as before the new interface).
 	let view = $state<'list' | 'board'>(typeof localStorage !== 'undefined' && localStorage.getItem('spooler.queueView') === 'board' ? 'board' : 'list');
 	$effect(() => {
 		try {

@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Filament deductions Spoolman hasn't taken (yet), like renderLedger() in
-	// public/app-spools.js: Spooler writes every deduction to a ledger before
+	// the previous interface: Spooler writes every deduction to a ledger before
 	// sending it, and this lets you retry or discard what is stuck. What
 	// Spoolman already has is done and isn't listed.
 	import * as Card from '#lib/components/ui/card/index.js';

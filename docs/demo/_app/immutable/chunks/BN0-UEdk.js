@@ -1,0 +1,1 @@
+async function e(e,t=fetch){if(!e)return null;let n=await t(`/api/filament-meta`).catch(()=>null);if(!n?.ok)return null;let r=await n.json().catch(()=>({}));return{brands:r.brands??[],materials:r.materials??[]}}export{e as t};

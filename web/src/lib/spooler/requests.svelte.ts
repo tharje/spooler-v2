@@ -1,5 +1,5 @@
 // The print requests this user may see, shared by the Requests page and the
-// menu's count, as loadRequests() in public/app-requests.js: whoever handles
+// menu's count, as loadRequests() in the previous interface: whoever handles
 // requests gets everyone's ("manage"), the others their own.
 import { live } from './live.svelte';
 import type { PrintRequest } from './types';

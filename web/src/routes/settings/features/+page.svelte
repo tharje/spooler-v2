@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Features: switch Spooler's optional parts on and off, grouped as the current
-	// settings page does (public/app-integrations.js). Enforced on the server.
+	// settings page did (the previous interface). Enforced on the server.
 	import { onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';

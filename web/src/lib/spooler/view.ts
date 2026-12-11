@@ -63,7 +63,7 @@ export function duration(seconds: number | null | undefined): string {
 
 /** When the print should be done, from the printer's own estimate: "Done ~14:05",
  *  "Done tomorrow 08:10" or "Done Dec 9, 08:10", like formatFinishAt() in
- *  public/app-core.js. Nothing while paused: the estimate only moves on resume. */
+ *  the previous interface. Nothing while paused: the estimate only moves on resume. */
 export function doneAt(p: Printer, now = Date.now() / 1000): string | null {
 	if (!isActive(p) || isPaused(p) || !p.time_remaining) return null;
 	// server_time is when Spooler built the payload; count from there.
@@ -139,7 +139,7 @@ const REASON_BY: Record<string, string> = {
 	unknown: 'from printer screen, app, or unknown source'
 };
 
-/** Why the printer paused, stopped or failed, as renderReasonBox() in public/app-core.js
+/** Why the printer paused, stopped or failed, as renderReasonBox() in the previous interface
  *  words it. A pause from Spooler or one the file planned has a known cause, so no
  *  "not yet identified". */
 export function reasonText(r: Reason) {

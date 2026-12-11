@@ -1,4 +1,4 @@
-// Print requests as the queue's Inbox shows them, like public/app-requests.js:
+// Print requests as the queue's Inbox shows them, like the previous interface:
 // whoever handles requests meets the new and approved ones there, beside the
 // files sent from a slicer. Pure, so it is tested on its own.
 import type { PrintRequest, QueueJob } from './types';
@@ -7,6 +7,9 @@ export const IMAGE = /\.(png|jpe?g|webp)$/i;
 
 /** The new and approved requests, for whoever may handle them (/api/requests says "manage"). */
 export const inboxRequests = (reqs: PrintRequest[], manage: boolean) => (manage ? reqs.filter((r) => r.stage === 'new' || r.stage === 'approved') : []);
+
+/** What the Inbox holds in all: requests to decide on plus slicer files to sort. */
+export const inboxCount = (files: number, reqs: PrintRequest[], manage: boolean) => files + inboxRequests(reqs, manage).length;
 
 /** Queue jobs a request can be linked to: still to print, not a re-run, not linked yet. */
 export function linkableJobs(reqs: PrintRequest[], jobs: QueueJob[]): QueueJob[] {
@@ -75,7 +78,7 @@ export function requestSteps(stage: string): Step[] {
 export type RequestAction = 'withdraw' | 'remove' | 'inbox' | 'approve' | 'decline' | 'done' | 'unlink' | 'reopen' | 'delete';
 
 /**
- * The buttons a request gets, like public/app-requests.js. "mine" is whoever
+ * The buttons a request gets, like the previous interface. "mine" is whoever
  * asked; "list" is whoever handles requests while the queue is on (new and
  * approved ones are handled in its Inbox); "board" is the same while the
  * queue is off, so approving and declining happen here.

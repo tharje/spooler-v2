@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The footer from public/index.html: the version (opens the release notes),
+	// The footer from the previous interface: the version (opens the release notes),
 	// a notice when a newer release is out, Report bug, and a warning while
 	// login is switched off.
 	import { onMount } from 'svelte';

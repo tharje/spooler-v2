@@ -1,0 +1,1 @@
+var e={"/settings/users":`users.manage`,"/settings/api":`apitokens.manage`,"/settings/backup":`backup.manage`,"/settings/integrations":`settings.manage`};function t(t){let n=t.replace(/\/+$/,``);for(let[t,r]of Object.entries(e))if(n===t||n.startsWith(t+`/`))return r;return null}function n(e,n){let r=t(e);return r===null||n.includes(r)}export{n as t};
