@@ -41,6 +41,7 @@ Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** print
 > **Branches**
 > - `main` — latest stable release. This is what the Docker image (`ghcr.io/tharje/spooler-v2:latest`) is built from.
 > - `dev` — active development. New features and fixes land here first and are tested before being merged to `main`.
+> - `v3` — the road to Spooler 3.0 (a SQLite store and a plugin system). 2.5 is the last release before it; see [the compatibility notes](docs/frontend-compatibility.md).
 
 ## Quick start
 
@@ -141,7 +142,7 @@ cd spooler-v2
 ./setup.sh
 ```
 
-Check out a release (`git checkout v2.4.2`) to get its pages without Node: `setup.sh` downloads that release's ready build and checks it. Between releases it builds them with `npm` if Node is installed, and otherwise starts with the previous pages at `/`.
+Check out a release (`git checkout v2.5.0`) to get its pages without Node: `setup.sh` downloads that release's ready build and checks it. Between releases it builds them with `npm` if Node is installed. With neither, Spooler starts and the page at `/` says how to build it (`cd web && npm ci && npm run build`).
 
 Spoolman needs to run separately — see [Spoolman docs](https://github.com/Donkie/Spoolman).
 
@@ -405,7 +406,7 @@ ruff check .
 pytest
 ```
 
-`ruff check .` lints the code with the rules in [`ruff.toml`](ruff.toml). Tests run offline against fixtures — no real printer or Spoolman instance needed. CI runs the same lint and suite on every pull request and on pushes to `dev`/`main`; the Docker image is only built and published once tests pass.
+The pages live in [`web/`](web/README.md): `cd web && npm ci`, then `npm run check` (types), `npm test` (Vitest) and `npm run build`. `ruff check .` lints the Python with the rules in [`ruff.toml`](ruff.toml). Tests run offline against fixtures — no real printer or Spoolman instance needed. CI runs the same lint and suite on every pull request and on pushes to `dev`/`main`; the Docker image is only built and published once tests pass.
 
 `GET /api/health` reports version, uptime, and per-printer connection status (name/type/connected, no IPs or access codes). No login required — it's what the Docker `HEALTHCHECK` and any external uptime monitoring hit.
 
@@ -418,7 +419,7 @@ If you run a firmware version that works, add it to `tested_firmware.json` in th
 ## Stack
 
 - **Backend** – Python 3.12, `asyncio`, `websockets`, `aiomqtt`, `bcrypt`
-- **Frontend** – Vanilla HTML/CSS/JS, no build step
+- **Frontend** – [SvelteKit](https://svelte.dev/docs/kit) (Svelte 5) with [shadcn-svelte](https://www.shadcn-svelte.com/), built to static files in `web/`. Docker and each release ship the build, so running Spooler needs no Node
 - **Spool manager** – [Spoolman](https://github.com/Donkie/Spoolman) (official Docker image)
 - **Filament database** – [SpoolmanDB](https://github.com/Donkie/SpoolmanDB)
 
@@ -431,6 +432,7 @@ Bug reports, test results from your own printer and pull requests are welcome. T
 - [snazy2000](https://github.com/snazy2000) — modular backend refactor (auth, discovery, spoolman, printers modules), AMS/Canvas multi-material hub support
 - [foobarth](https://github.com/foobarth) — a valuable part of the team: code, reviews and design across the backend, the printers and CI, and test reports from his own printers
 - [zazab](https://github.com/zazab) — a login that survives closing the app: the session cookie keeps its lifetime, so an installed PWA stays signed in (#80)
+- [jarretlavallee](https://github.com/jarretlavallee) — Canvas auto-link: Spooler links the spool a scanned or hand-set slot matches, and asks when it can't tell (#206)
 
 ---
 

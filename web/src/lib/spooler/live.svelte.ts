@@ -33,6 +33,7 @@ class Live {
 	ledgerAttention = $state(0);
 	user = $state<string | null>(null);
 	perms = $state<string[]>([]);
+	permsKnown = $state(false);   // false until /api/me has answered
 	// The advanced-control dialog: the printer it is open for.
 	controlFor = $state<string | null>(null);
 	// The file browser: the printer it is open for, and what the printer answered.
@@ -291,7 +292,7 @@ class Live {
 
 	// Spoolman is optional, and "not known yet" counts as off here: unlike a
 	// hidden button, asking it costs a request the server refuses.
-	#spoolmanOn(): boolean {
+	spoolmanOn(): boolean {
 		return this.features.spoolman?.enabled === true;
 	}
 
@@ -380,7 +381,7 @@ class Live {
 	}
 
 	async loadSpools() {
-		if (!this.#spoolmanOn()) {
+		if (!this.spoolmanOn()) {
 			this.spools = [];
 			return;
 		}
@@ -389,7 +390,7 @@ class Live {
 	}
 
 	async loadLedger() {
-		if (!this.#spoolmanOn()) {
+		if (!this.spoolmanOn()) {
 			this.ledger = [];
 			this.ledgerAttention = 0;
 			return;
@@ -412,6 +413,7 @@ class Live {
 			const me = await r.json();
 			this.user = me.user ?? null;
 			this.perms = (me.permissions ?? []).map((x: { key: string } | string) => (typeof x === 'string' ? x : x.key));
+			this.permsKnown = true;
 		}
 		else if (r?.status === 401) this.needsLogin = true;
 	}
