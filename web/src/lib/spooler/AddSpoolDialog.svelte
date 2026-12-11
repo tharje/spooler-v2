@@ -10,6 +10,7 @@
 	import { toast } from 'svelte-sonner';
 	import { ScanBarcode } from '@lucide/svelte';
 	import { live } from './live.svelte';
+	import { loadFilamentMeta } from './filament-meta';
 	import BarcodeScanner from './BarcodeScanner.svelte';
 
 	let { open = $bindable(false) }: { open?: boolean } = $props();
@@ -21,11 +22,10 @@
 	let metaLoaded = false;
 	async function loadMeta() {
 		if (metaLoaded) return;
-		const r = await fetch('/api/filament-meta').catch(() => null);
-		if (!r?.ok) return;
-		const d = await r.json();
-		brands = d.brands ?? [];
-		materials = d.materials ?? [];
+		const d = await loadFilamentMeta(live.spoolmanOn());
+		if (!d) return;
+		brands = d.brands;
+		materials = d.materials;
 		metaLoaded = true;
 	}
 	$effect(() => {
