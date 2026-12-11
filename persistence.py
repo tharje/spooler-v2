@@ -251,6 +251,10 @@ def all_ledger_entries() -> list:
     return get_store().all_ledger()
 
 
+def ledger_for_job(job_id: str) -> list:
+    return get_store().ledger_for_job(job_id)
+
+
 def due_ledger_entries(now: float) -> list:
     return get_store().due_ledger(now)
 

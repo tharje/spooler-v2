@@ -167,7 +167,7 @@ def test_open_store_runs_the_one_time_history_and_ledger_imports():
     persistence.open_store()
 
     assert [e["filename"] for e in persistence.load_history()] == ["a.gcode"]
-    assert ledger.get(old["id"]) == old
+    assert ledger.get(old["id"]) == {**old, "job_id": None}
 
 
 def test_reimport_after_a_lost_flag_does_not_duplicate_entries_without_ids():
@@ -339,6 +339,12 @@ def test_a_version_3_store_is_backfilled_for_queries(tmp_path):
                 data TEXT NOT NULL
             );
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE ledger (
+                id TEXT PRIMARY KEY, history_id TEXT NOT NULL, printer_id TEXT,
+                spool_id INTEGER, grams REAL NOT NULL, mm REAL NOT NULL, created_at INTEGER,
+                status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+                sent_at INTEGER, next_try_at INTEGER, location TEXT, note TEXT
+            );
             INSERT INTO meta(key, value) VALUES ('history_imported', '1');
             """
         )
@@ -514,14 +520,26 @@ def test_a_version_1_store_is_migrated(tmp_path):
 # ── the ledger ──────────────────────────────────────────────────────────────
 
 def test_ledger_entries_live_in_the_store():
-    assert ledger.add("h" * 32, "p1", 7, 12.5, 400.0, location="Workshop", note="first")
+    assert ledger.add("h" * 32, "p1", 7, 12.5, 400.0, job_id="job-1",
+                      location="Workshop", note="first")
     assert not ledger.add("h" * 32, "p1", 7, 99.0, 999.0)     # same print + spool: no second entry
     entry = ledger.get("h" * 32 + ":7")
     assert entry["printer_id"] == "p1" and entry["spool_id"] == 7
+    assert entry["job_id"] == "job-1"
     assert entry["grams"] == 12.5 and entry["mm"] == 400.0
     assert entry["status"] == "pending" and entry["location"] == "Workshop" and entry["note"] == "first"
     assert ledger.all_entries() == [entry]
     assert not (persistence.DATA_DIR / "spoolman_ledger.json").exists()
+
+
+def test_ledger_entries_join_their_queue_job():
+    ledger.add("a" * 32, "p1", 7, 1.0, 30.0, job_id="job-1")
+    ledger.add("b" * 32, "p1", 8, 2.0, 60.0, job_id="job-1")
+    ledger.add("c" * 32, "p1", 9, 3.0, 90.0, job_id="job-2")
+
+    assert [e["id"] for e in ledger.for_job("job-1")] == ["a" * 32 + ":7", "b" * 32 + ":8"]
+    assert [e["id"] for e in ledger.for_job("job-2")] == ["c" * 32 + ":9"]
+    assert ledger.for_job("no-such-job") == []
 
 
 def test_append_history_writes_the_deduction_with_the_entry():
@@ -585,6 +603,69 @@ def test_a_version_2_store_gains_the_ledger_table(tmp_path):
         assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
 
 
+def test_a_version_4_store_gains_the_ledger_job_id(tmp_path):
+    db = tmp_path / "v4.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                printer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'finished',
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE ledger (
+                id TEXT PRIMARY KEY, history_id TEXT NOT NULL, printer_id TEXT,
+                spool_id INTEGER, grams REAL NOT NULL, mm REAL NOT NULL, created_at INTEGER,
+                status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+                sent_at INTEGER, next_try_at INTEGER, location TEXT, note TEXT
+            );
+            INSERT INTO prints(id, printer_id, state, data)
+                VALUES ('h', 'p1', 'finished', '{"id": "h", "queue_job_id": "job-1"}');
+            INSERT INTO ledger(id, history_id, printer_id, spool_id, grams, mm, status)
+                VALUES ('h:1', 'h', 'p1', 1, 5.0, 100.0, 'pending');
+            INSERT INTO ledger(id, history_id, printer_id, spool_id, grams, mm, status)
+                VALUES ('gone:1', 'gone', 'p1', 2, 2.0, 50.0, 'pending');
+            """
+        )
+        conn.execute("PRAGMA user_version=4")
+        conn.commit()
+
+    s = _for(db, tmp_path)
+    assert [e["id"] for e in s.load_history()] == ["h"]
+    entries = {e["id"]: e for e in s.all_ledger()}
+
+    with sqlite3.connect(tmp_path / "v4.db") as conn:
+        assert "job_id" in {row[1] for row in conn.execute("PRAGMA table_info(ledger)")}
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+    assert entries["h:1"]["job_id"] == "job-1"        # backfilled from the history row
+    assert entries["gone:1"]["job_id"] is None        # its history row is gone
+
+
+def test_a_v4_store_without_a_ledger_table_is_refused(tmp_path):
+    db = tmp_path / "v4-no-ledger.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                printer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'finished',
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            """
+        )
+        conn.execute("PRAGMA user_version=4")
+        conn.commit()
+
+    with pytest.raises(RuntimeError, match="no ledger table"):
+        _for(db, tmp_path).load_history()
+
+
 def test_legacy_ledger_json_is_imported_once_and_left_alone():
     old = {"id": "h" * 32 + ":7", "history_id": "h" * 32, "printer_id": "p1", "spool_id": 7,
            "grams": 12.5, "mm": 400.0, "created_at": 1000, "status": "pending", "attempts": 0,
@@ -593,12 +674,12 @@ def test_legacy_ledger_json_is_imported_once_and_left_alone():
     persistence.LEDGER_FILE.write_text(json.dumps([old]))
     before = persistence.LEDGER_FILE.read_text()
 
-    assert ledger.all_entries() == [old]
+    assert ledger.all_entries() == [{**old, "job_id": None}]
     assert persistence.get_store().import_ledger() == 0
     assert persistence.LEDGER_FILE.read_text() == before
 
     persistence.LEDGER_FILE.write_text("[]")
-    assert ledger.all_entries() == [old]
+    assert ledger.all_entries() == [{**old, "job_id": None}]
 
 
 def test_updating_a_ledger_entry_keeps_its_place():
