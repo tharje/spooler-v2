@@ -174,6 +174,19 @@ def test_admin_sees_all_printers():
     assert users.visible_printer_ids("boss", ["p1", "p2"]) == {"p1", "p2"}
 
 
+def test_printer_scope_for_an_api_key_freezes_the_visible_printers():
+    users.ensure_initialised()
+    users.create_role("shopa", ["view"], printers=["p1", "p2"])
+    users.create_user("kid", "secret1", "shopa")
+    assert users.printer_scope_for("kid", ["p1", "p2"]) == ["p1", "p2"]
+    assert users.printer_scope_for("kid", ["p1", "p2", "p3"]) == ["p1", "p2"]
+    assert users.printer_scope_for("kid", ["p1"]) == ["p1"]   # p2 does not exist yet
+    users.set_user_printers("kid", ["p2"])
+    assert users.printer_scope_for("kid", ["p1", "p2"]) == ["p2"]
+    users.create_user("boss", "secret1", "admin")
+    assert users.printer_scope_for("boss", []) == users.ALL_PRINTERS
+
+
 def test_can_cancel_job_rules():
     users.ensure_initialised()
     users.create_user("kid", "secret1", "operator")      # has job.cancel_own
