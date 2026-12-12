@@ -62,7 +62,9 @@ jobs:
   # A browser against the mock Spooler (made-up printers, no real ones): every page opens without
   # a console error or a refused call, as an admin and as a family member. See web/README.md.
   web-e2e:
-    runs-on: ubuntu-latest
+    # Pinned: the rolling image moved to a newer Ubuntu whose apt sources included a broken
+    # third-party mirror, and the browser install failed before any test ran (2026-12-12).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -82,7 +84,11 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
-      - run: npx playwright install --with-deps chromium
+      # No --with-deps: that runs apt-get, and one broken mirror in the runner image fails the
+      # whole job before a test starts. The Chromium libraries are part of the runner image
+      # (Chrome itself is preinstalled); if one is ever missing, the browser launch says so.
+      - name: Install the browser
+        run: npx playwright install chromium
         working-directory: web
       - name: Browser tests (Playwright)
         run: npm run e2e
