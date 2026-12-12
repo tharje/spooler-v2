@@ -33,7 +33,7 @@ from pathlib import Path
 import state
 import stats
 from features import is_enabled
-from persistence import DATA_DIR, _atomic_write, get_history_entry, update_history_entry
+from persistence import DATA_DIR, _atomic_write, update_history_entry
 from gcode import first_value, meta_for_file, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
 
@@ -423,8 +423,18 @@ def apply_due_priorities(now: float | None = None) -> bool:
     return changed
 
 
-def _history_labels(job: dict) -> dict:
-    """The job's labels as they go into its print's history entry."""
+PLANNED_LABEL_FIELDS = ("reference", "project", "note")
+
+
+def planned_labels(job: dict) -> dict:
+    """The job's reference, project and note as they go on its print record at
+    the start: only the ones that are set (#240)."""
+    return {k: job[k] for k in PLANNED_LABEL_FIELDS if job.get(k)}
+
+
+def _entry_label_edit(job: dict) -> dict:
+    """A label edit as a finished entry takes it: every field, so clearing one
+    removes it, plus the person's verdict."""
     return {"reference": job.get("reference") or "", "project": job.get("project"), "note": job.get("note"),
             "verdict": job.get("result")}
 
@@ -581,7 +591,16 @@ def update_job(job_id: str, changes: dict) -> dict:
                 if changes and set(changes) <= set(LABEL_FIELDS):
                     _save(jobs)
                     if job.get("history_id"):
-                        update_history_entry(job["history_id"], _history_labels(job))
+                        update_history_entry(job["history_id"], _entry_label_edit(job))
+                    elif job["status"] == "printing" and set(changes) & set(PLANNED_LABEL_FIELDS):
+                        # Not a row yet: the print record carries the labels from
+                        # its start, so the edit goes to the print it will become.
+                        # Published, not called: the printer's own loop is the one
+                        # writer of its running record.
+                        printer = state.printers.get(job.get("assigned_printer_id"))
+                        if printer is not None:
+                            state.publish("print_labels_changed", printer_id=printer.id,
+                                          data={"job_id": job["id"], "labels": planned_labels(job)})
                     return job
                 if job["status"] not in ("queued", "assigned") and changes.get("status") != "cancelled":
                     raise QueueError("That job is no longer in the queue.")
@@ -853,10 +872,15 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         if job_id and job["id"] != job_id:
             # the queue was reordered after the start dialog was opened
             raise QueueError("The queue has changed: this printer now has a different job. Check it and press start again.")
-    # Attribute the print to whoever queued it, and carry the job id into the
-    # print so the history entry can be joined without an in-memory handoff.
-    printer._pending_owner = job.get("owner")
-    printer._pending_job_id = job["id"]
+        # The copy that will print gets its own id when more are queued; the
+        # printer must carry that id (not the parent's), so the record and its
+        # later label edits point at the job that actually printed.
+        run_id = uuid.uuid4().hex if job["quantity"] > 1 else job["id"]
+        labels = planned_labels(job)
+    # Carry the job, its owner and its planned labels into the print as one
+    # handoff: the record has them from its start, so the entry it becomes
+    # needs nothing copied onto it (#240).
+    printer.set_pending_print(job.get("owner"), run_id, labels)
     ok = False
     try:
         if job.get("source") == "printer_file":
@@ -883,10 +907,9 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         raise QueueError(str(e))
     finally:
         # One clearing point: every path that did not start a print must not
-        # leave its job id (or owner) on the printer for the next print to pick up.
+        # leave its job id, owner or labels on the printer for the next print.
         if not ok:
-            printer._pending_owner = None
-            printer._pending_job_id = None
+            printer.clear_pending_print()
     with _lock:
         jobs = _load()
         for n, j in enumerate(jobs):
@@ -896,11 +919,12 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                     break
                 j["error"] = None
                 if j["quantity"] > 1:
-                    # more copies to go: the one now on the printer gets its own entry
+                    # more copies to go: the one now on the printer gets its own
+                    # entry, with the id the printer already carries
                     j["quantity"] -= 1
                     j["status"] = "queued"
                     j["assigned_printer_id"] = None
-                    run = _started(dict(j, id=uuid.uuid4().hex, quantity=1, run_of=j["id"]), printer_id)
+                    run = _started(dict(j, id=run_id, quantity=1, run_of=j["id"]), printer_id)
                     jobs.insert(n, run)
                 else:
                     _started(j, printer_id)
@@ -945,37 +969,20 @@ def print_ended(printer_id: str, end_state: str, message: str | None = None) -> 
         _save(jobs)
 
 
-def label_history_entry(print_id: str) -> None:
-    """Join a finished print to the job named in its saved history entry.
+def link_print(print_id: str, job_id: str) -> None:
+    """The history row a job's print became exists now: remember which one.
 
-    Runs after the entry is written, from its `queue_job_id`: no ordering
-    against `print_ended`, and the dict the printer built is never mutated.
-    The labels become part of the history row, so search, CSV, export and the
-    downgrade keep them; a later job edit follows through ``update_job``.
-
-    The whole lookup and write hold the queue lock: ``update_job`` writes a
-    job's labels to the same row, so a read outside the lock could overwrite a
-    newer edit with the snapshot it took first.
+    Sent after the append (``print_record_changed``), so the id always names a
+    row; a start that wrote no entry gets no link. The labels themselves are
+    not copied here: they have been on the print record since its start.
     """
     with _lock:
-        entry = get_history_entry(print_id)
-        if entry is None:
-            return
-        job_id = entry.get("queue_job_id")
-        if job_id is None:
-            return
         jobs = _load()
         job = next((j for j in jobs if j["id"] == job_id), None)
-        if job is None:
+        if job is None or job.get("history_id") == print_id:
             return
-        if job.get("history_id") != print_id:
-            job["history_id"] = print_id
-            _save(jobs)
-        # Only write when a label actually differs, so a second notification
-        # (the spools update) does not bump the entry's revision again.
-        labels = {k: v for k, v in _history_labels(job).items() if v}
-        if labels and any(entry.get(k) != v for k, v in labels.items()):
-            update_history_entry(print_id, labels)
+        job["history_id"] = print_id
+        _save(jobs)
 
 
 def expire_unstarted(now: float | None = None) -> None:
@@ -994,8 +1001,7 @@ def expire_unstarted(now: float | None = None) -> None:
                 # leave its ids for the next one either.
                 pr = state.printers.get(j.get("assigned_printer_id"))
                 if pr is not None and getattr(pr, "_pending_job_id", None) == j["id"]:
-                    pr._pending_owner = None
-                    pr._pending_job_id = None
+                    pr.clear_pending_print()
                 changed = True
         if changed:
             _save(jobs)

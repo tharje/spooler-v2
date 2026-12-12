@@ -32,6 +32,12 @@ class FakePrinter:
         self.started.append((filename, print_opts))
         return True
 
+    def set_pending_print(self, owner=None, job_id=None, labels=None):
+        self.pending = (owner, job_id, labels)
+
+    def clear_pending_print(self):
+        self.pending = None
+
     async def delete_files(self, names):
         self.deleted.append(names)
         return True
