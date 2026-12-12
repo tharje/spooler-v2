@@ -38,6 +38,7 @@ def wire() -> None:
     _wire_dataset()
     _wire_job_queue()
     _wire_prints()
+    _wire_print_labels()
     _wire_auto_light()
     _wire_notify()
     _wire_power()
@@ -166,15 +167,31 @@ def _wire_job_queue() -> None:
         data = payload["data"]
         job_queue.print_ended(payload["printer_id"], data["end_state"], data.get("error"))
 
-    async def labelled(payload: dict) -> None:
-        """The entry exists now: join the job named in it by its id."""
-        print_id = (payload.get("data") or {}).get("print_id")
-        if print_id:
-            await asyncio.to_thread(job_queue.label_history_entry, print_id)
+    async def linked(payload: dict) -> None:
+        """The finished row exists now: give the job that started it its id.
+
+        Nothing is read back or copied here — the labels have been on the print
+        record since the start; this only remembers which row it became."""
+        data = payload.get("data") or {}
+        print_id, job_id = data.get("print_id"), data.get("job_id")
+        if print_id and job_id:
+            await asyncio.to_thread(job_queue.link_print, print_id, job_id)
 
     state.subscribe("print_started", started)
     state.subscribe("print_ended", ended)
-    state.subscribe("print_record_changed", labelled)
+    state.subscribe("print_record_changed", linked)
+
+
+def _wire_print_labels() -> None:
+    """A label edit on a queue job is applied to the print record by the printer
+    itself, on its own loop — the one writer of that record."""
+    async def apply(payload: dict) -> None:
+        data = payload.get("data") or {}
+        printer = state.printers.get(payload["printer_id"])
+        if printer is not None and data.get("job_id"):
+            printer.set_print_labels(data["job_id"], data.get("labels") or {})
+
+    state.subscribe("print_labels_changed", apply)
 
 
 def _wire_auto_light() -> None:

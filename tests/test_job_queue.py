@@ -24,6 +24,16 @@ class FakePrinter:
         self.started = None
         self.upload_result = True
         self.start_result = True
+        self._pending_job_id = None
+        self._pending_owner = None
+        self._pending_labels = None
+
+    def set_pending_print(self, owner=None, job_id=None, labels=None):
+        self._pending_owner, self._pending_job_id = owner, job_id
+        self._pending_labels = dict(labels) if labels else None
+
+    def clear_pending_print(self):
+        self._pending_owner = self._pending_job_id = self._pending_labels = None
 
     def to_dict(self):
         return {"state": self._state}
@@ -435,6 +445,19 @@ def test_confirm_plate_cleared_leaves_the_job_printing_not_done(tmp_path):
     assert job["status"] == "printing" and job["assigned_printer_id"] == "p1"
 
 
+def test_confirm_plate_cleared_hands_the_job_labels_to_the_print(tmp_path):
+    """The planned labels ride on the print from the start, so the history entry
+    it becomes needs no copy from the job after the write (#240)."""
+    printer = FakePrinter("p1")
+    state.printers["p1"] = printer
+    job_queue.add_job(_gcode(tmp_path), "a.gcode",
+                      {"reference": "ORD-7", "project": "Garmin", "note": "tree support"})
+    job_queue.assign_ready_jobs()
+    run(job_queue.confirm_plate_cleared("p1"))
+    assert printer._pending_labels == {"reference": "ORD-7", "project": "Garmin",
+                                       "note": "tree support"}
+
+
 def _printing_on_p1(tmp_path, quantity=1):
     state.printers["p1"] = FakePrinter("p1")
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {"quantity": quantity})
@@ -456,6 +479,60 @@ def test_a_print_ending_on_another_printer_leaves_the_job_alone(tmp_path):
     _printing_on_p1(tmp_path)
     job_queue.print_ended("p2", "complete")
     assert job_queue.list_jobs()[0]["status"] == "printing"
+
+
+def test_editing_a_printing_jobs_labels_publishes_them_to_its_print(tmp_path, monkeypatch):
+    """A label edited while the print runs goes to the print record, so the entry
+    written at the end carries it: the record is the one owner (#240). Published,
+    not called, because the printer's loop is that record's only writer."""
+    _printing_on_p1(tmp_path)
+    job = job_queue.list_jobs()[0]
+    published = []
+    monkeypatch.setattr(state, "publish", lambda event, **kw: published.append((event, kw)))
+    job_queue.update_job(job["id"], {"reference": "ORD-9", "note": "stop at layer 40"})
+    assert published == [("print_labels_changed", {
+        "printer_id": "p1",
+        "data": {"job_id": job["id"],
+                 "labels": {"reference": "ORD-9", "note": "stop at layer 40"}}})]
+
+
+def test_the_printing_copy_carries_its_own_id_to_the_printer(tmp_path):
+    """With copies left, the print is the run copy, not the queued parent: the
+    printer must carry the id the record and the label edits will point at."""
+    printer = FakePrinter("p1")
+    state.printers["p1"] = printer
+    job_queue.add_job(_gcode(tmp_path), "a.gcode", {"quantity": 2})
+    job_queue.assign_ready_jobs()
+    run(job_queue.confirm_plate_cleared("p1"))
+    printing = next(j for j in job_queue.list_jobs() if j["status"] == "printing")
+    assert printing["quantity"] == 1 and printing["run_of"]
+    assert printer._pending_job_id == printing["id"]
+
+
+def test_a_copy_that_printed_is_linked_not_the_queued_parent(tmp_path):
+    _printing_on_p1(tmp_path, quantity=2)
+    listed = job_queue.list_jobs()
+    printing = next(j for j in listed if j["status"] == "printing")
+    parent = next(j for j in listed if j["id"] != printing["id"])
+    job_queue.link_print("h1", printing["id"])
+    by_id = {j["id"]: j for j in job_queue.list_jobs()}
+    assert by_id[printing["id"]]["history_id"] == "h1"
+    assert "history_id" not in by_id[parent["id"]]
+
+
+def test_linking_a_finished_print_records_its_history_id(tmp_path):
+    """The queue learns which row its job became from the finished-record event,
+    which is only sent after the append."""
+    _printing_on_p1(tmp_path)
+    job = job_queue.list_jobs()[0]
+    job_queue.link_print("h1", job["id"])
+    assert job_queue.list_jobs()[0]["history_id"] == "h1"
+
+
+def test_linking_an_unknown_job_changes_nothing(tmp_path):
+    _printing_on_p1(tmp_path)
+    job_queue.link_print("h1", "nope")
+    assert "history_id" not in job_queue.list_jobs()[0]
 
 
 def test_only_the_copy_that_printed_is_done(tmp_path):
@@ -553,6 +630,7 @@ def test_confirm_plate_cleared_leaves_job_assigned_when_start_fails(tmp_path):
     job = job_queue.list_jobs()[0]
     assert job["status"] == "assigned" and job["error"]
     assert printer._pending_job_id is None and printer._pending_owner is None
+    assert printer._pending_labels is None
 
 
 def test_confirm_clears_the_pending_ids_on_an_unexpected_error(tmp_path):
@@ -568,6 +646,7 @@ def test_confirm_clears_the_pending_ids_on_an_unexpected_error(tmp_path):
     with pytest.raises(RuntimeError):
         run(job_queue.confirm_plate_cleared("p1"))
     assert printer._pending_job_id is None and printer._pending_owner is None
+    assert printer._pending_labels is None
 
 
 def test_expire_clears_the_pending_ids_of_a_print_that_never_started(tmp_path):
@@ -580,6 +659,7 @@ def test_expire_clears_the_pending_ids_of_a_print_that_never_started(tmp_path):
 
     assert job_queue.list_jobs()[0]["status"] == "error"
     assert printer._pending_job_id is None and printer._pending_owner is None
+    assert printer._pending_labels is None
 
 
 def test_queued_file_keeps_its_print_info_for_the_start_dialog(tmp_path):
