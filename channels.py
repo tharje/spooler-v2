@@ -17,6 +17,7 @@ import mqtt_bridge
 import prints
 import spoolman
 import state
+from plugins import host as plugins_host
 
 
 def _wire_notify() -> None:
@@ -46,6 +47,12 @@ def wire() -> None:
     _wire_tray_inventory()
     _wire_records()
     _wire_canvas_autolink()
+    _wire_plugins()
+
+
+def _wire_plugins() -> None:
+    """Forward the bus's occurrences to the loaded plugins (the host owns the rest)."""
+    plugins_host.host.wire()
 
 
 _bridge_hook_removers: list = []     # this channel's listeners, taken back on re-wire
@@ -107,6 +114,9 @@ def _wire_tray_inventory() -> None:
     dispatches in subscription order, so the bridge always sees the new join."""
     async def rebuild(payload: dict) -> None:
         spoolman.rebuild_tray_spools()
+        # The join is current now: the occurrence plugins get is the rebuilt
+        # inventory, not the link edit (the draft's split of the two events).
+        state.publish("tray_inventory_updated", printer_id=payload.get("printer_id", ""))
 
     async def changed(payload: dict) -> None:
         await mqtt_bridge.on_tray_map_changed(payload)

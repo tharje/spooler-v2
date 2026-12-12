@@ -70,6 +70,7 @@ import telegram_commands
 import update_check
 import logs
 import uploads
+from plugins import host as plugin_host
 from backup import check_startup_backup, daily_backup_loop
 from http_handler import run_http, run_https, set_ws_adopter
 from persistence import (DATA_DIR, cleanup_orphan_snapshots, load_printers, load_tray_map,
@@ -213,6 +214,10 @@ async def main() -> None:
     # first events have their subscribers.
     state.remember_loop()
     channels.wire()
+    try:
+        await plugin_host.host.load_all()
+    except Exception as e:
+        log.warning(f"[Plugins] loading failed: {type(e).__name__}: {e}")
 
     asyncio.create_task(session_cleanup_loop())
     asyncio.create_task(daily_backup_loop())
