@@ -1,0 +1,564 @@
+"""The plugin contract, round one of #144: loading, dispatch, lifecycle, capabilities.
+
+Every test drives the same surface a plugin sees (`core`) or the loader's own
+rules; nothing reaches into a plugin's module except to read what its handlers
+recorded.
+"""
+
+import asyncio
+import textwrap
+import time
+
+import pytest
+
+import capabilities
+import prints
+import state
+from plugins import host as host_mod
+from plugins import signals
+
+
+class FakePrinter:
+    """The shape the plugin API reads: canonical state and a capability set."""
+
+    def __init__(self, printer_id="p1", caps=("printer.layer",)):
+        self.id = printer_id
+        self.name = f"Printer {printer_id}"
+        self.capabilities = frozenset(caps)
+
+    def to_dict(self):
+        return {"id": self.id, "name": self.name, "state": "idle", "printing": False}
+
+
+@pytest.fixture
+def plugins_root(tmp_path):
+    root = tmp_path / "plugins"
+    root.mkdir()
+    return root
+
+
+def make_plugin(root, plugin_id="example", body="", *, version="1.0.0", requires=(),
+                entry="def setup(core):\n    pass\n"):
+    d = root / plugin_id
+    d.mkdir()
+    manifest = (
+        f'id = "{plugin_id}"\nname = "Example"\nversion = "{version}"\napi_version = 1\n'
+        f'entry = "plugin.py"\n'
+    )
+    if requires:
+        manifest += "requires = [" + ", ".join(f'"{r}"' for r in requires) + "]\n"
+    (d / "plugin.toml").write_text(manifest)
+    (d / "plugin.py").write_text(textwrap.dedent(entry))
+    (d / "extra.py").write_text(textwrap.dedent(body))
+    return d
+
+
+def make_host(root, **over):
+    values = {"failure_limit": 2, "long_timeout": 1.0, "short_timeout": 1.0}
+    values.update(over)
+    return host_mod.PluginHost(root, **values)
+
+
+# ── loading ─────────────────────────────────────────────────────────────────
+
+async def test_a_plugin_is_loaded_started_and_receives_a_signal(plugins_root):
+    entry = """
+        seen = []
+
+        def on_start(payload):
+            seen.append(payload)
+
+        def setup(core):
+            core.on("lifecycle:start", on_start)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    assert await h.load_all() == ["example"]
+    loaded = h.plugins["example"]
+    assert loaded.state == host_mod.STARTED
+    assert loaded.module.seen and loaded.module.seen[0]["plugin_id"] == "example"
+
+
+async def test_an_unknown_signal_is_refused_at_registration(plugins_root):
+    entry = """
+        def setup(core):
+            core.on("event:not_a_thing", lambda payload: None)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    loaded = h.plugins["example"]
+    assert loaded.state == host_mod.DISABLED         # setup started, so it is disabled
+    assert "no event 'not_a_thing'" in (loaded.error or "")
+
+
+async def test_a_plugin_without_setup_is_refused(plugins_root):
+    make_plugin(plugins_root, entry="value = 1\n")
+    h = make_host(plugins_root)
+    await h.load_all()
+    assert h.plugins["example"].state == host_mod.FAILED
+    assert "no setup(core)" in (h.plugins["example"].error or "")
+
+
+async def test_a_forbidden_import_is_refused(plugins_root):
+    make_plugin(plugins_root, entry="import state\n\ndef setup(core):\n    pass\n")
+    h = make_host(plugins_root)
+    await h.load_all()
+    assert h.plugins["example"].state == host_mod.FAILED
+    assert "core only" in (h.plugins["example"].error or "")
+
+
+async def test_plugins_load_in_the_order_their_requirements_ask_for(plugins_root):
+    order = str(plugins_root / "order.txt")
+    make_plugin(plugins_root, "alpha", version="1.0.0",
+                entry=f"def setup(core):\n    open({order!r}, 'a').write('a')")
+    make_plugin(plugins_root, "beta", requires=["plugin:alpha"], version="1.0.0",
+                entry=f"def setup(core):\n    open({order!r}, 'a').write('b')")
+    h = make_host(plugins_root)
+    assert await h.load_all() == ["alpha", "beta"]
+    assert (plugins_root / "order.txt").read_text() == "ab"
+
+
+async def test_a_cycle_is_refused(plugins_root):
+    make_plugin(plugins_root, "alpha", requires=["plugin:beta"])
+    make_plugin(plugins_root, "beta", requires=["plugin:alpha"])
+    h = make_host(plugins_root)
+    assert await h.load_all() == []
+    assert any("cycle" in error for _, error in h.errors)
+
+
+async def test_a_missing_plugin_dependency_is_refused(plugins_root):
+    make_plugin(plugins_root, "beta", requires=["plugin:alpha"])
+    h = make_host(plugins_root)
+    assert await h.load_all() == []
+    assert any("not installed" in error for _, error in h.errors)
+
+
+async def test_install_then_upgrade_follows_the_marker(plugins_root):
+    entry = """
+        seen = []
+
+        def setup(core):
+            core.on("lifecycle:install", lambda p: seen.append(("install", p["version"])))
+            core.on("lifecycle:upgrade", lambda p: seen.append(("upgrade", p["from"], p["version"])))
+    """
+    d = make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    assert h.plugins["example"].module.seen == [("install", "1.0.0")]
+
+    # a new version of the same plugin
+    (d / "plugin.toml").write_text((d / "plugin.toml").read_text().replace("1.0.0", "1.1.0"))
+    h2 = make_host(plugins_root)
+    await h2.load_all()
+    assert h2.plugins["example"].module.seen == [("upgrade", "1.0.0", "1.1.0")]
+
+
+# ── dispatch, timeouts, breaker ─────────────────────────────────────────────
+
+async def test_a_failing_handler_disables_the_plugin_after_the_limit(plugins_root):
+    entry = """
+        calls = []
+
+        def boom(payload):
+            calls.append(1)
+            raise RuntimeError("nope")
+
+        def setup(core):
+            core.on("event:print_started", boom)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root, failure_limit=2)
+    await h.load_all()
+    await h.dispatch("event:print_started", {})
+    assert h.plugins["example"].state == host_mod.STARTED
+    await h.dispatch("event:print_started", {})
+    assert h.plugins["example"].state == host_mod.DISABLED
+    await h.dispatch("event:print_started", {})
+    assert len(h.plugins["example"].module.calls) == 2      # no delivery once disabled
+
+
+async def test_a_slow_sync_handler_does_not_delay_another_plugin(plugins_root):
+    slow = """
+        import time
+        handled = []
+
+        def slow(payload):
+            time.sleep(0.5)
+            handled.append(True)
+
+        def setup(core):
+            core.on("event:print_started", slow)
+    """
+    fast = """
+        handled = []
+
+        def setup(core):
+            core.on("event:print_started", lambda payload: handled.append(True))
+    """
+    make_plugin(plugins_root, "slow", entry=slow)
+    make_plugin(plugins_root, "fast", entry=fast)
+    h = make_host(plugins_root, short_timeout=0.2)
+    await h.load_all()
+    started = time.monotonic()
+    await h.dispatch("event:print_started", {})
+    assert h.plugins["fast"].module.handled == [True]
+    assert h.plugins["slow"].module.handled == []
+    assert h.plugins["slow"].failures == 1                # the timeout is counted
+    assert time.monotonic() - started < 0.5
+
+
+async def test_an_async_handler_gets_the_same_deadline(plugins_root):
+    entry = """
+        import asyncio
+
+        async def slow(payload):
+            await asyncio.sleep(1)
+
+        def setup(core):
+            core.on("event:print_started", slow)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root, short_timeout=0.05)
+    await h.load_all()
+    await h.dispatch("event:print_started", {})
+    assert h.plugins["example"].failures == 1
+
+
+# ── core reads, capabilities, activation ────────────────────────────────────
+
+async def test_reads_are_snapshots_and_cannot_mutate_core_state(plugins_root, monkeypatch):
+    printer = FakePrinter("p1", caps=("printer.layer",))
+    monkeypatch.setattr(state, "printers", {"p1": printer})
+    entry = """
+        printers_api = []
+        states = []
+
+        def on_start(payload):
+            listed = printers_api[0].list()
+            listed[0]["name"] = "changed"
+            states.append(printers_api[0].get("p1")["name"])
+
+        def setup(core):
+            printers_api.append(core.printers)
+            core.on("lifecycle:start", on_start)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    assert h.plugins["example"].module.states == ["Printer p1"]
+
+
+async def test_capabilities_carry_every_registry_name(monkeypatch):
+    monkeypatch.setattr(state, "printers", {"p1": FakePrinter("p1", caps=("printer.layer",))})
+    h = make_host(None)
+    caps = h.capabilities_of("p1")
+    assert set(caps) == set(capabilities.CAPABILITIES)
+    assert caps["printer.layer"] is True
+    assert caps["printer.light"] is False
+    assert caps["file.pauses_by_layer"] is None
+
+
+async def test_the_activation_report_names_the_missing_capability(monkeypatch):
+    monkeypatch.setattr(state, "printers", {
+        "p1": FakePrinter("p1", caps=("printer.layer",)),
+        "p2": FakePrinter("p2", caps=("printer.upload",)),
+    })
+    h = make_host(None)
+    h.plugins["example"] = host_mod.LoadedPlugin(
+        manifest=host_mod.manifest_mod.Manifest(
+            id="example", name="Example", version="1.0.0", api_version=1,
+            entry="plugin.py", requires=("printer.layer",), directory=None))
+    report = h.activation("example")
+    assert report["supported"] == ["p1"]
+    assert report["unsupported"] == [{"printer_id": "p2", "missing": ["printer.layer"]}]
+    assert report["none"] is False
+
+
+async def test_no_matching_printer_is_none(monkeypatch):
+    monkeypatch.setattr(state, "printers", {"p2": FakePrinter("p2", caps=("printer.upload",))})
+    h = make_host(None)
+    h.plugins["example"] = host_mod.LoadedPlugin(
+        manifest=host_mod.manifest_mod.Manifest(
+            id="example", name="Example", version="1.0.0", api_version=1,
+            entry="plugin.py", requires=("printer.layer",), directory=None))
+    assert h.activation("example")["none"] is True
+
+
+async def test_a_print_change_reaches_the_plugin(plugins_root):
+    entry = """
+        changes = []
+
+        def setup(core):
+            core.prints.on_change(lambda payload: changes.append(payload))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    prints.notify("p1", "h1")
+    for _ in range(50):
+        if h.plugins["example"].module.changes:
+            break
+        await asyncio.sleep(0.01)
+    assert h.plugins["example"].module.changes == [{"printer_id": "p1", "print_id": "h1"}]
+
+
+# ── lifecycle: suspend, resume, stop ────────────────────────────────────────
+
+async def test_suspension_stops_delivery_refuses_core_and_cancels_tasks(plugins_root):
+    entry = """
+        import asyncio
+
+        seen = []
+        task = None
+
+        async def forever():
+            await asyncio.sleep(60)
+
+        def setup(core):
+            core.on("event:print_started", lambda payload: seen.append(payload))
+            global task
+            task = core.tasks.spawn(forever())
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    loaded = h.plugins["example"]
+    await h.dispatch("event:print_started", {})
+    assert loaded.module.seen
+
+    await h.suspend("example")
+    assert loaded.state == host_mod.SUSPENDED
+    await asyncio.sleep(0)
+    assert loaded.module.task.cancelled()
+    await h.dispatch("event:print_started", {})
+    assert len(loaded.module.seen) == 1
+    with pytest.raises(host_mod.PluginSuspended):
+        loaded.core.prints.recent()
+
+    await h.resume("example")
+    await h.dispatch("event:print_started", {})
+    assert len(loaded.module.seen) == 2
+    assert loaded.core.prints.recent() is not None
+
+
+async def test_stop_refuses_core_calls(plugins_root):
+    make_plugin(plugins_root)
+    h = make_host(plugins_root)
+    await h.load_all()
+    loaded = h.plugins["example"]
+    await h.stop("example")
+    assert loaded.state == host_mod.STOPPED
+    with pytest.raises(host_mod.PluginSuspended):
+        loaded.core.printers.list()
+
+
+# ── the bus and startup ─────────────────────────────────────────────────────
+
+async def test_channels_wire_forwards_events_and_startup_to_the_host(plugins_root, monkeypatch):
+    """The assembly: channels.wire() is what connects the bus to the plugins."""
+    import channels
+    from plugins import host as host_mod
+    entry = """
+        seen = []
+
+        def setup(core):
+            core.on("event:print_started", lambda payload: seen.append(("print", payload["data"])))
+            core.on("event:startup_complete", lambda payload: seen.append(("startup", None)))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    monkeypatch.setattr(host_mod, "host", h)
+    state.reset_subscriptions()
+    channels.wire()
+    try:
+        state.publish("print_started", printer_id="p1", data={"print_id": "h1"})
+        for _ in range(50):
+            if ("print", {"print_id": "h1"}) in h.plugins["example"].module.seen:
+                break
+            await asyncio.sleep(0.01)
+        state.publish("startup_complete")          # what server.py does once loaded
+        for _ in range(50):
+            if ("startup", None) in h.plugins["example"].module.seen:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        state.reset_subscriptions()
+    assert h.plugins["example"].module.seen == [("print", {"print_id": "h1"}), ("startup", None)]
+
+
+# ── the example plugin and the fake host ────────────────────────────────────
+
+async def test_the_example_plugin_loads_and_is_started(plugins_root):
+    import shutil
+    from pathlib import Path
+    source = Path(__file__).resolve().parent.parent / "examples" / "plugins" / "print-log"
+    shutil.copytree(source, plugins_root / "print-log")
+    h = make_host(plugins_root)
+    assert await h.load_all() == ["print-log"]
+    await h.dispatch("event:print_started", {"data": {"print_id": "h1"}})
+    assert h.plugins["print-log"].state == host_mod.STARTED
+
+
+async def test_the_fake_host_drives_a_plugin_without_spooler(tmp_path):
+    from plugins.testing import FakeHost
+    entry = tmp_path / "plugin.py"
+    entry.write_text(textwrap.dedent("""
+        seen = []
+
+        def setup(core):
+            core.on("event:print_started", lambda payload: seen.append(payload["data"]))
+
+    """))
+    host = FakeHost(printers=[{"id": "p1", "name": "Bench",
+                               "capabilities": ["printer.layer"]}])
+    module = host.load(entry)
+    await host.emit("event:print_started", {"data": {"print_id": "h1"}})
+    assert module.seen == [{"print_id": "h1"}]
+    assert host.printers.capabilities("p1")["printer.layer"] is True
+    assert host.printers.capabilities("p1")["printer.light"] is False
+    await host.close()
+
+
+# ── the rest of the round-one contract ─────────────────────────────────────
+
+async def test_a_sync_handler_that_returns_a_coroutine_is_awaited(plugins_root):
+    entry = """
+        seen = []
+
+        async def inner(payload):
+            seen.append(True)
+
+        def setup(core):
+            core.on("event:print_started", lambda payload: inner(payload))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    await h.dispatch("event:print_started", {})
+    assert h.plugins["example"].module.seen == [True]
+
+
+async def test_disabling_runs_the_stop_signal_and_cancels_tasks(plugins_root):
+    entry = """
+        import asyncio
+        seen = []
+        task = None
+
+        def setup(core):
+            core.on("lifecycle:stop", lambda payload: seen.append(payload["reason"]))
+            global task
+            task = core.tasks.spawn(asyncio.sleep(60))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    loaded = h.plugins["example"]
+    await h.disable("example", "test")
+    assert loaded.state == host_mod.DISABLED
+    assert loaded.module.seen == ["test"]
+    await asyncio.sleep(0)
+    assert loaded.module.task.cancelled()
+
+
+async def test_uninstall_stops_tells_the_plugin_and_unloads(plugins_root):
+    entry = """
+        seen = []
+
+        def setup(core):
+            core.on("lifecycle:stop", lambda payload: seen.append("stop"))
+            core.on("lifecycle:uninstall", lambda payload: seen.append("uninstall"))
+    """
+    directory = make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    await h.uninstall("example")
+    assert h.plugins.get("example") is None          # unloaded
+    assert directory.exists()                         # files stay unless asked
+    assert h.errors == []
+
+
+async def test_suspension_carries_its_reason_and_clears_on_resume(plugins_root):
+    entry = """
+        seen = []
+
+        def setup(core):
+            core.on("lifecycle:suspend", lambda payload: seen.append(payload["reason"]))
+            core.on("lifecycle:resume", lambda payload: seen.append("resumed"))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    await h.suspend("example", "an upgrade is running")
+    assert h.plugins["example"].suspended_reason == "an upgrade is running"
+    assert h.plugins["example"].module.seen == ["an upgrade is running"]
+    await h.resume("example")
+    assert h.plugins["example"].suspended_reason is None
+    assert h.plugins["example"].module.seen == ["an upgrade is running", "resumed"]
+
+
+async def test_printers_changed_reaches_the_plugin(plugins_root):
+    entry = """
+        seen = []
+
+        def setup(core):
+            core.on("lifecycle:printers_changed", lambda payload: seen.append("printers"))
+            core.on("lifecycle:capabilities_changed", lambda payload: seen.append("capabilities"))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    await h.printers_changed()
+    assert h.plugins["example"].module.seen == ["printers", "capabilities"]
+
+
+async def test_a_malformed_payload_is_refused_before_delivery(plugins_root):
+    entry = """
+        seen = []
+
+        def setup(core):
+            core.on("lifecycle:start", lambda payload: seen.append(payload))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    with pytest.raises(signals.BadPayload):
+        await h.dispatch("lifecycle:start", {})
+
+
+async def test_two_directories_with_one_id_are_refused(plugins_root):
+    make_plugin(plugins_root, "example")
+    other = plugins_root / "duplicate"
+    other.mkdir()
+    (other / "plugin.toml").write_text('id = "example"\nname = "Dup"\nversion = "1.0.0"\n'
+                                       'api_version = 1\nentry = "plugin.py"\n')
+    (other / "plugin.py").write_text("def setup(core):\n    pass\n")
+    h = make_host(plugins_root)
+    assert await h.load_all() == ["example"]
+    assert any("also declared by" in error for _, error in h.errors)
+
+
+async def test_a_print_change_inside_the_window_is_delivered_once_more(plugins_root):
+    entry = """
+        seen = []
+
+        def setup(core):
+            core.printers.on_change(lambda payload: seen.append(payload["printer_id"]))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root, printer_change_every=0.05)
+    await h.load_all()
+    monkeypatch_printers = {"p1": FakePrinter("p1")}
+    state.printers.update(monkeypatch_printers)
+    try:
+        await h._forward_status({"printer_id": "p1"})     # delivered now
+        await h._forward_status({"printer_id": "p1"})     # inside the window: scheduled
+        assert h.plugins["example"].module.seen == ["p1"]
+        for _ in range(50):
+            if len(h.plugins["example"].module.seen) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert h.plugins["example"].module.seen == ["p1", "p1"]
+    finally:
+        state.printers.clear()

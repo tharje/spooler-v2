@@ -1,0 +1,720 @@
+"""The plugin host: discovery, ordering, loading, dispatch and lifecycle.
+
+Round one of the #144 contract. The host owns everything the draft says the
+core owns: who is loaded, what state it is in, when a handler runs, how long
+it may take, when it is disabled, and when it is suspended. A plugin gets one
+`core` object and cannot reach the rest of Spooler except through it.
+
+What is not here on purpose (round two, reviewed separately): UI slots,
+settings and secrets, notifications, plugin storage, and routes.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import concurrent.futures
+import importlib.util
+import json
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+
+import capabilities
+import persistence
+import prints
+import state
+
+from . import manifest as manifest_mod
+from . import signals
+
+log = logging.getLogger(__name__)
+
+#: The draft's §2: setup/install/upgrade/start get 10 s, everything else 5 s.
+LONG_TIMEOUT_S = 10.0
+SHORT_TIMEOUT_S = 5.0
+#: Consecutive failures before a plugin is disabled (the breaker).
+FAILURE_LIMIT = 5
+#: `printers.on_change` is coalesced to at most one call per printer per second.
+PRINTER_CHANGE_EVERY_S = 1.0
+#: The pseudo-signal `core.printers.on_change` registers under.
+PRINTER_CHANGE = "__printer_change__"
+
+INSTALLED = "installed"
+LOADED = "loaded"
+STARTED = "started"
+SUSPENDED = "suspended"
+STOPPED = "stopped"
+DISABLED = "disabled"
+FAILED = "failed"
+
+#: Modules a plugin may not import directly (the draft's §10).
+FORBIDDEN_IMPORTS = frozenset({
+    "state", "persistence", "store", "channels", "server", "job_queue", "printers",
+    "prints", "spoolman", "ledger", "notify", "push", "records", "http_handler",
+    "http_admin", "http_external", "http_common", "ws_handler", "mqtt_bridge",
+    "plugins",
+})
+
+MARKER_NAME = ".spooler-plugin"
+
+
+def _register(handlers: list, handler) -> Callable[[], None]:
+    """Append a handler and return its unsubscribe function."""
+    handlers.append(handler)
+
+    def unsubscribe() -> None:
+        try:
+            handlers.remove(handler)
+        except ValueError:
+            pass
+
+    return unsubscribe
+
+
+class PluginSuspended(RuntimeError):
+    """A call into `core` while the plugin is suspended, stopped or disabled."""
+
+
+class PluginLoadError(RuntimeError):
+    """A plugin that cannot be loaded, with a message a person can act on."""
+
+
+@dataclass
+class LoadedPlugin:
+    manifest: manifest_mod.Manifest
+    module: ModuleType | None = None
+    core: Core | None = None
+    state: str = INSTALLED
+    handlers: dict[str, list] = field(default_factory=dict)
+    failures: int = 0
+    tasks: set[asyncio.Future | concurrent.futures.Future] = field(default_factory=set)
+    error: str | None = None
+    suspended_reason: str | None = None
+    last_printer_change: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def id(self) -> str:
+        return self.manifest.id
+
+    @property
+    def running(self) -> bool:
+        return self.state == STARTED
+
+
+def plugins_dir() -> Path:
+    """Where installed plugins live: `DATA_DIR/plugins` (resolved per call)."""
+    return persistence.DATA_DIR / "plugins"
+
+
+class PluginHost:
+    """One host per process. `load_all` once at startup, `wire` from channels."""
+
+    def __init__(self, directory: Path | None = None, *, failure_limit: int = FAILURE_LIMIT,
+                 long_timeout: float = LONG_TIMEOUT_S, short_timeout: float = SHORT_TIMEOUT_S,
+                 printer_change_every: float = PRINTER_CHANGE_EVERY_S):
+        self._directory = directory
+        self.failure_limit = failure_limit
+        self.long_timeout = long_timeout
+        self.short_timeout = short_timeout
+        self.printer_change_every = printer_change_every
+        self.plugins: dict[str, LoadedPlugin] = {}
+        self.errors: list[tuple[Path, str]] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._pending_changes: set[tuple[str, str]] = set()
+
+    # ── loading ──────────────────────────────────────────────────────────────
+
+    @property
+    def directory(self) -> Path:
+        return self._directory if self._directory is not None else plugins_dir()
+
+    async def load_all(self) -> list[str]:
+        """Load every plugin in the directory. Returns the ids that started.
+
+        A broken plugin is recorded in `errors` (and shows as failed); it never
+        stops the others from loading.
+        """
+        self.plugins.clear()
+        self.errors.clear()
+        self._loop = asyncio.get_running_loop()
+        found = await asyncio.to_thread(self._discover)
+        for m in self._ordered(found):
+            await self._load_one(m)
+        return [p.id for p in self.plugins.values() if p.state == STARTED]
+
+    def _discover(self) -> list[manifest_mod.Manifest]:
+        """Read every manifest (blocking; `load_all` runs this in a thread)."""
+        found: list[manifest_mod.Manifest] = []
+        seen: dict[str, Path] = {}
+        for path in sorted(self.directory.iterdir() if self.directory.is_dir() else []):
+            if not path.is_dir() or path.name.startswith("."):
+                continue
+            try:
+                m = manifest_mod.load(path)
+            except manifest_mod.PluginError as e:
+                self.errors.append((path, str(e)))
+                log.warning("[Plugins] %s", e)
+                continue
+            if m.id in seen:
+                message = f"plugin id {m.id!r} is also declared by {seen[m.id]}, so {path} is ignored"
+                self.errors.append((path, message))
+                log.warning("[Plugins] %s", message)
+                continue
+            seen[m.id] = path
+            found.append(m)
+        return found
+
+    def _ordered(self, manifests: list[manifest_mod.Manifest]) -> list[manifest_mod.Manifest]:
+        """Order by `plugin:<id>` requirements; a missing one or a cycle is refused."""
+        by_id = {m.id: m for m in manifests}
+        ordered: list[manifest_mod.Manifest] = []
+        visiting: set[str] = set()
+        done: set[str] = set()
+        broken: set[str] = set()
+
+        def visit(m: manifest_mod.Manifest, trail: list[str]) -> None:
+            if m.id in done or m.id in broken or m.id in visiting:
+                return
+            visiting.add(m.id)
+            ok = True
+            for dep in m.plugin_requires:
+                other = by_id.get(dep)
+                if other is None:
+                    self.errors.append((m.directory,
+                                        f"{m.id!r} requires plugin {dep!r}, which is not installed"))
+                    ok = False
+                    continue
+                if dep in visiting:
+                    cycle = " -> ".join([*trail, m.id, dep])
+                    broken.update([m.id, dep])
+                    self.errors.append((m.directory, f"plugin requirement cycle: {cycle}"))
+                    ok = False
+                    continue
+                visit(other, [*trail, m.id])
+                if dep in broken:
+                    ok = False
+            visiting.discard(m.id)
+            if ok:
+                done.add(m.id)
+                ordered.append(m)
+            else:
+                broken.add(m.id)
+
+        for m in manifests:
+            visit(m, [])
+        return ordered
+
+    async def _load_one(self, m: manifest_mod.Manifest) -> None:
+        loaded = LoadedPlugin(manifest=m)
+        in_lifecycle = False
+        try:
+            module, marker = await asyncio.to_thread(_prepare_plugin, m)
+            loaded.module = module
+            core = Core(self, loaded)
+            loaded.core = core
+            setup = getattr(module, "setup", None)
+            if not callable(setup):
+                raise PluginLoadError(f"{m.id}: {m.entry} has no setup(core)")
+            in_lifecycle = True
+            await self._run_sync(setup, core, timeout=self.long_timeout, plugin=loaded)
+            loaded.state = LOADED
+            self.plugins[m.id] = loaded
+            if marker is None:
+                await self._run_control(loaded, "lifecycle:install",
+                                        {"version": m.version}, timeout=self.long_timeout)
+            elif marker.get("version") != m.version:
+                await self._run_control(loaded, "lifecycle:upgrade",
+                                        {"from": marker.get("version"), "version": m.version},
+                                        timeout=self.long_timeout)
+            await self._run_control(loaded, "lifecycle:start", {}, timeout=self.long_timeout)
+            if loaded.state == LOADED:
+                loaded.state = STARTED
+            await asyncio.to_thread(_write_marker, m)
+            log.info("[Plugins] loaded %s %s (api %s)", m.id, m.version, m.api_version)
+        except Exception as e:
+            # Before setup: the plugin never ran (failed). In setup/install/
+            # upgrade/start: the draft says it is disabled, so drop its work.
+            loaded.state = DISABLED if in_lifecycle else FAILED
+            loaded.error = f"{type(e).__name__}: {e}"
+            self._cancel_tasks(loaded)
+            self.plugins[m.id] = loaded
+            self.errors.append((m.directory, loaded.error))
+            log.warning("[Plugins] %s failed to load: %s", m.id, loaded.error)
+
+    async def _run_control(self, loaded: LoadedPlugin, name: str, payload: dict,
+                           timeout: float) -> None:
+        """A lifecycle signal from the host itself, not from the bus.
+
+        A failing handler is logged and counted; it never aborts the
+        transition (the draft's rule for stop/suspend/uninstall)."""
+        for handler in list(loaded.handlers.get(name, [])):
+            try:
+                await self._call(loaded, handler, {**payload, "plugin_id": loaded.id}, timeout)
+            except Exception:
+                pass
+
+    async def _run_sync(self, fn, *args, timeout: float, plugin: LoadedPlugin | None = None):
+        """Run a plugin's sync callable off the loop, under the same deadline."""
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout)
+        except TimeoutError:
+            if plugin is not None and self._failed(
+                    plugin, f"{getattr(fn, '__name__', fn)} timed out after {timeout:g}s"):
+                await self._disable(plugin, "a start step timed out")
+            raise
+
+    # ── dispatch ─────────────────────────────────────────────────────────────
+
+    def wire(self) -> None:
+        """Forward the bus's occurrences to the plugins.
+
+        Called from `channels.wire()`, which resets the bus first, so calling
+        this again re-subscribes cleanly."""
+        for name in signals.EVENTS:
+            state.subscribe(name, self._forward(name))
+        state.subscribe("status_update", self._forward_status)
+
+    def _forward(self, name: str):
+        async def handler(payload: dict) -> None:
+            await self.dispatch(f"event:{name}", payload)
+        return handler
+
+    async def _forward_status(self, payload: dict) -> None:
+        printer_id = payload.get("printer_id")
+        if not printer_id:
+            return
+        now = time.monotonic()
+        for loaded in list(self.plugins.values()):
+            if not loaded.running or not loaded.handlers.get(PRINTER_CHANGE):
+                continue
+            last = loaded.last_printer_change.get(printer_id, 0.0)
+            if now - last < self.printer_change_every:
+                self._schedule_change(loaded, printer_id)
+                continue
+            await self._deliver_change(loaded, printer_id)
+
+    def _schedule_change(self, loaded: LoadedPlugin, printer_id: str) -> None:
+        """A change inside the coalescing window: deliver the state once it ends.
+
+        Handlers re-read the state, so the trailing call is the only one that
+        matters — dropping it would leave the last change unseen."""
+        key = (loaded.id, printer_id)
+        if key in self._pending_changes or self._loop is None or self._loop.is_closed():
+            return
+        self._pending_changes.add(key)
+        delay = self.printer_change_every
+
+        def fire() -> None:
+            if self._loop is not None and not self._loop.is_closed():
+                self._loop.create_task(self._deliver_change(loaded, printer_id))
+
+        self._loop.call_later(delay, fire)
+
+    async def _deliver_change(self, loaded: LoadedPlugin, printer_id: str) -> None:
+        self._pending_changes.discard((loaded.id, printer_id))
+        if not loaded.running:
+            return
+        loaded.last_printer_change[printer_id] = time.monotonic()
+        for handler in list(loaded.handlers.get(PRINTER_CHANGE, [])):
+            try:
+                await self._call(loaded, handler, {"printer_id": printer_id}, self.short_timeout)
+            except Exception:
+                pass
+
+    async def dispatch(self, name: str, payload: dict) -> None:
+        """Send one signal to every running plugin that registered for it."""
+        signals.validate_payload(name, payload)
+        tasks = []
+        for loaded in list(self.plugins.values()):
+            if not loaded.running:
+                continue
+            handlers = list(loaded.handlers.get(name, []))
+            if handlers:
+                tasks.append(self._deliver(loaded, handlers, name, payload))
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _deliver(self, loaded: LoadedPlugin, handlers: list, name: str, payload: dict) -> None:
+        for handler in handlers:
+            if not loaded.running:
+                return
+            timeout = self.short_timeout
+            try:
+                await self._call(loaded, handler, payload, timeout)
+            except Exception:
+                pass       # counted by _call; the other handlers still run
+
+    async def _call(self, loaded: LoadedPlugin, handler, payload: dict, timeout: float) -> None:
+        try:
+            if asyncio.iscoroutinefunction(handler):
+                await asyncio.wait_for(handler(payload), timeout)
+            else:
+                result = await asyncio.wait_for(asyncio.to_thread(handler, payload), timeout)
+                if asyncio.iscoroutine(result):
+                    await asyncio.wait_for(result, timeout)
+        except TimeoutError:
+            if self._failed(loaded, f"a handler timed out after {timeout:g}s"):
+                await self._disable(loaded, "repeated timeouts")
+            raise
+        except Exception as e:
+            if self._failed(loaded, f"{type(e).__name__}: {e}"):
+                await self._disable(loaded, "repeated failures")
+            raise
+        else:
+            loaded.failures = 0
+
+    def _failed(self, loaded: LoadedPlugin, reason: str) -> bool:
+        """Count a failure; True when the plugin should be disabled now."""
+        loaded.failures += 1
+        loaded.error = reason
+        log.warning("[Plugins] %s: %s (%d/%d)", loaded.id, reason, loaded.failures, self.failure_limit)
+        return loaded.failures >= self.failure_limit and loaded.state in (STARTED, LOADED)
+
+    async def _disable(self, loaded: LoadedPlugin, reason: str) -> None:
+        """The breaker's path: stop delivery and tasks, then tell the plugin once.
+
+        The state is set first, so no further delivery reaches it while the
+        stop handler runs."""
+        if loaded.state in (DISABLED, FAILED):
+            return
+        loaded.state = DISABLED
+        if loaded.core is not None:
+            loaded.core._suspended = True
+        log.warning("[Plugins] %s disabled after %d consecutive failures (%s)",
+                    loaded.id, loaded.failures, reason)
+        await self._run_control(loaded, "lifecycle:stop", {"reason": reason},
+                                timeout=self.short_timeout)
+        self._cancel_tasks(loaded)
+
+    # ── lifecycle ────────────────────────────────────────────────────────────
+
+    async def stop(self, plugin_id: str) -> None:
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None or loaded.state in (STOPPED, DISABLED, FAILED):
+            return
+        await self._run_control(loaded, "lifecycle:stop", {}, timeout=self.short_timeout)
+        self._cancel_tasks(loaded)
+        loaded.state = STOPPED
+        if loaded.core is not None:
+            loaded.core._suspended = True
+
+    async def suspend(self, plugin_id: str, reason: str | None = None) -> None:
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None or loaded.state != STARTED:
+            return
+        loaded.state = SUSPENDED
+        loaded.suspended_reason = reason
+        if loaded.core is not None:
+            loaded.core._suspended = True
+        await self._run_control(loaded, "lifecycle:suspend", {"reason": reason},
+                                timeout=self.short_timeout)
+        self._cancel_tasks(loaded)
+
+    async def resume(self, plugin_id: str) -> None:
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None or loaded.state != SUSPENDED:
+            return
+        loaded.state = STARTED
+        loaded.suspended_reason = None
+        if loaded.core is not None:
+            loaded.core._suspended = False
+        await self._run_control(loaded, "lifecycle:resume", {}, timeout=self.short_timeout)
+
+    async def disable(self, plugin_id: str, reason: str | None = None) -> None:
+        """Disable a plugin: the draft's "disable = stop", with tasks cancelled."""
+        loaded = self.plugins.get(plugin_id)
+        if loaded is not None:
+            await self._disable(loaded, reason or "disabled")
+
+    async def uninstall(self, plugin_id: str, remove_files: bool = False) -> None:
+        """Stop, tell the plugin, unload it. Files stay unless removal is explicit."""
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            return
+        if loaded.state != STOPPED:
+            await self.stop(plugin_id)
+        await self._run_control(loaded, "lifecycle:uninstall", {}, timeout=self.short_timeout)
+        self.plugins.pop(plugin_id, None)
+        if remove_files:
+            import shutil
+            shutil.rmtree(loaded.manifest.directory, ignore_errors=False)
+
+    async def printers_changed(self) -> None:
+        """Printers were added, removed or changed their capabilities (§5).
+
+        The activation report is computed on demand and is always current; this
+        tells each plugin to re-read it."""
+        for loaded in list(self.plugins.values()):
+            if not loaded.running:
+                continue
+            await self._run_control(loaded, "lifecycle:printers_changed", {},
+                                    timeout=self.short_timeout)
+            await self._run_control(loaded, "lifecycle:capabilities_changed", {},
+                                    timeout=self.short_timeout)
+
+    def _cancel_tasks(self, loaded: LoadedPlugin) -> None:
+        for task in list(loaded.tasks):
+            task.cancel()
+        loaded.tasks.clear()
+
+    # ── activation ───────────────────────────────────────────────────────────
+
+    def activation(self, plugin_id: str) -> dict:
+        """Which printers can run this plugin (the draft's §5).
+
+        Capabilities are per printer, so a printer that lacks one is reported,
+        not a load failure. File capabilities are a per-file condition and do
+        not gate activation.
+        """
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            raise KeyError(plugin_id)
+        needed = []
+        for name in loaded.manifest.capability_requires:
+            cap = capabilities.get(name)
+            if cap is not None and cap.scope == capabilities.PRINTER:
+                needed.append(name)
+        supported: list[str] = []
+        unsupported: list[dict] = []
+        for printer in state.printers.values():
+            have: frozenset[str] = getattr(printer, "capabilities", frozenset())
+            missing = [name for name in needed if name not in have]
+            if missing:
+                unsupported.append({"printer_id": printer.id, "missing": missing})
+            else:
+                supported.append(printer.id)
+        return {"supported": supported, "unsupported": unsupported, "none": not supported}
+
+    def capabilities_of(self, printer_id: str) -> dict[str, bool | None]:
+        """Every registry name with a value: supported (True), not (False), file (None)."""
+        printer = state.printers.get(printer_id)
+        if printer is None:
+            raise KeyError(printer_id)
+        have: frozenset[str] = getattr(printer, "capabilities", frozenset())
+        out: dict[str, bool | None] = {}
+        for name, cap in capabilities.CAPABILITIES.items():
+            out[name] = (name in have) if cap.scope == capabilities.PRINTER else None
+        return out
+
+
+# ── the core object ─────────────────────────────────────────────────────────
+
+class Core:
+    """The one object a plugin gets. Every call is checked against its state."""
+
+    def __init__(self, host: PluginHost, loaded: LoadedPlugin):
+        self._host = host
+        self._loaded = loaded
+        self._suspended = False
+        self.plugin_id = loaded.id
+        self.prints = PrintsAPI(self)
+        self.printers = PrintersAPI(self)
+        self.tasks = TasksAPI(self)
+
+    def on(self, name: str, handler):
+        """Register a handler for one signal. The only core→plugin path."""
+        self._check()
+        name = signals.validate(name)
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        handlers = self._loaded.handlers.setdefault(name, [])
+        if handler in handlers:
+            return lambda: None
+        return _register(handlers, handler)
+
+    def _check(self) -> None:
+        if self._suspended or self._loaded.state in (SUSPENDED, STOPPED, DISABLED, FAILED):
+            raise PluginSuspended(
+                f"plugin {self._loaded.id!r} is {self._loaded.state}; calls into core are refused")
+
+
+class PrintsAPI:
+    """Read-only print records; `on_change` re-reads rather than carrying data."""
+
+    def __init__(self, core: Core):
+        self._core = core
+
+    def current(self, printer_id: str) -> dict | None:
+        self._core._check()
+        return prints.current(printer_id)
+
+    def get(self, print_id: str) -> dict | None:
+        self._core._check()
+        return prints.get(print_id)
+
+    def recent(self, limit: int = 20) -> list[dict]:
+        self._core._check()
+        return prints.recent(limit)
+
+    def query(self, **filters) -> list[dict]:
+        self._core._check()
+        return prints.query(**filters)
+
+    def on_change(self, handler):
+        self._core._check()
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        host = self._core._host
+        loaded = self._core._loaded
+
+        def adapter(payload: dict) -> None:
+            # prints.notify is a sync call; run the handler under the same
+            # deadline as any other, off the caller's stack.
+            if not loaded.running:
+                return
+            coro = host._call(loaded, handler, payload, host.short_timeout)
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not None:
+                running.create_task(coro)
+                return
+            loop = host._loop
+            if loop is not None and not loop.is_closed():
+                asyncio.run_coroutine_threadsafe(coro, loop)
+                return
+            # No loop anywhere (a script or a sync test): run it, count a failure.
+            coro.close()
+            try:
+                result = handler(payload)
+                if asyncio.iscoroutine(result):
+                    result.close()
+            except Exception as e:
+                host._failed(loaded, f"{type(e).__name__}: {e}")
+
+        return prints.subscribe(adapter)
+
+
+class PrintersAPI:
+    """Canonical printer state only: no protocol payloads, no serials."""
+
+    def __init__(self, core: Core):
+        self._core = core
+
+    def list(self) -> list[dict]:
+        self._core._check()
+        return [p.to_dict() for p in state.printers.values()]
+
+    def get(self, printer_id: str) -> dict | None:
+        self._core._check()
+        printer = state.printers.get(printer_id)
+        return printer.to_dict() if printer is not None else None
+
+    def capabilities(self, printer_id: str) -> dict[str, bool | None]:
+        self._core._check()
+        try:
+            return self._core._host.capabilities_of(printer_id)
+        except KeyError:
+            return {}
+
+    def on_change(self, handler):
+        """Called at most once per printer per second; read the state in it."""
+        self._core._check()
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        handlers = self._core._loaded.handlers.setdefault(PRINTER_CHANGE, [])
+        return _register(handlers, handler)
+
+
+class TasksAPI:
+    """Tasks bound to the plugin's life: cancelled at stop or suspend."""
+
+    def __init__(self, core: Core):
+        self._core = core
+
+    def spawn(self, coro, name: str | None = None):
+        """Start a task in the host's loop, even when called from setup's thread.
+
+        Returns an `asyncio.Task` from the loop's own thread and a thread-safe
+        future when called from the worker thread `setup` runs in; both are
+        cancelled at stop or suspend."""
+        self._core._check()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        task: asyncio.Future | concurrent.futures.Future
+        if loop is None:
+            loop = self._core._host._loop
+            if loop is None or loop.is_closed():
+                raise RuntimeError("no running event loop for a plugin task")
+            task = asyncio.run_coroutine_threadsafe(coro, loop)
+        else:
+            task = loop.create_task(coro)
+        if name and isinstance(task, asyncio.Task):
+            task.set_name(name)
+        loaded = self._core._loaded
+        loaded.tasks.add(task)
+        task.add_done_callback(loaded.tasks.discard)
+        return task
+
+
+# ── helpers ─────────────────────────────────────────────────────────────────
+
+def _refuse_forbidden_imports(m: manifest_mod.Manifest) -> None:
+    """The import check the draft asks the loader to enforce (§10)."""
+    for path in sorted(m.directory.rglob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, SyntaxError) as e:
+            raise PluginLoadError(f"{m.id}: cannot read {path.name}: {e}") from e
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module]
+            for name in names:
+                root = name.split(".", 1)[0]
+                if root in FORBIDDEN_IMPORTS:
+                    raise PluginLoadError(
+                        f"{m.id}: {path.relative_to(m.directory)} imports {name!r}; "
+                        f"a plugin talks to Spooler through core only")
+
+
+def _import_plugin(m: manifest_mod.Manifest) -> ModuleType:
+    module_name = f"spooler_plugin_{m.id}"
+    spec = importlib.util.spec_from_file_location(module_name, m.entry_path)
+    if spec is None or spec.loader is None:
+        raise PluginLoadError(f"{m.id}: cannot import {m.entry}")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as e:
+        raise PluginLoadError(f"{m.id}: {m.entry} raised {type(e).__name__}: {e}") from e
+    return module
+
+
+def _prepare_plugin(m: manifest_mod.Manifest) -> tuple[ModuleType, dict | None]:
+    """The blocking part of loading: scan, import, read the install marker."""
+    _refuse_forbidden_imports(m)
+    return _import_plugin(m), _marker(m)
+
+
+def _marker(m: manifest_mod.Manifest) -> dict | None:
+    path = m.directory / MARKER_NAME
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        log.warning("[Plugins] %s: unreadable %s (%s); treating it as a first install",
+                    m.id, MARKER_NAME, e)
+        return None
+
+
+def _write_marker(m: manifest_mod.Manifest) -> None:
+    try:
+        (m.directory / MARKER_NAME).write_text(json.dumps({"version": m.version}))
+    except OSError as e:
+        log.warning("[Plugins] %s: cannot write %s: %s", m.id, MARKER_NAME, e)
+
+
+#: The host the process runs. Tests build their own; channels wires this one.
+host = PluginHost()

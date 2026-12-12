@@ -1,0 +1,189 @@
+"""A fake host for plugin authors: the same `core` surface, in memory.
+
+Run a plugin's ``setup`` against it, emit signals and read what it did — no
+Spooler, no printer, no data folder. It is a development aid, not a security
+boundary and not a second implementation of the contract: the real loader and
+its contract tests are the reference.
+
+    host = FakeHost(printers=[{"id": "p1", "name": "Bench",
+                               "capabilities": ["printer.layer"]}])
+    module = host.load("path/to/plugin.py")
+    await host.emit("event:print_started", {"data": {"print_id": "h1"}})
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import inspect
+from pathlib import Path
+
+import capabilities
+
+from . import signals
+
+
+class FakeHost:
+    """The core object a plugin sees, backed by dictionaries."""
+
+    def __init__(self, printers: list[dict] | None = None, prints: list[dict] | None = None):
+        self.plugin_id = "fake"
+        self.prints = Prints(prints or [])
+        self.printers = Printers(printers or [])
+        self.tasks = Tasks()
+        self._handlers: dict[str, list] = {}
+        self._closed = False
+
+    # ── the plugin's side ────────────────────────────────────────────────────
+
+    def on(self, name: str, handler):
+        signals.validate(name)
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        handlers = self._handlers.setdefault(name, [])
+        handlers.append(handler)
+
+        def unsubscribe() -> None:
+            try:
+                handlers.remove(handler)
+            except ValueError:
+                pass
+
+        return unsubscribe
+
+    def load(self, path: str | Path):
+        """Import an entry module and call its ``setup(core)``."""
+        path = Path(path)
+        spec = importlib.util.spec_from_file_location(f"fake_plugin_{path.stem}", path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot import {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        setup = getattr(module, "setup", None)
+        if not callable(setup):
+            raise RuntimeError(f"{path} has no setup(core)")
+        setup(self)
+        return module
+
+    # ── driving it ───────────────────────────────────────────────────────────
+
+    async def emit(self, name: str, payload: dict | None = None) -> None:
+        signals.validate(name)
+        for handler in list(self._handlers.get(name, [])):
+            data = payload or {}
+            if inspect.iscoroutinefunction(handler):
+                await handler(data)
+            else:
+                handler(data)
+
+    async def lifecycle(self, name: str) -> None:
+        await self.emit(f"lifecycle:{name}", {"plugin_id": self.plugin_id})
+
+    async def close(self) -> None:
+        self._closed = True
+        self.tasks.cancel_all()
+
+    def _check(self) -> None:
+        if self._closed:
+            raise RuntimeError("the fake host is closed")
+
+
+class Prints:
+    """In-memory print records with change notifications."""
+
+    def __init__(self, records: list[dict]):
+        self._records = {r["print_id"]: dict(r) for r in records}
+        self._changes: list = []
+
+    def current(self, printer_id: str) -> dict | None:
+        return next((dict(r) for r in self._records.values()
+                     if r.get("printer_id") == printer_id and r.get("state") != "finished"), None)
+
+    def get(self, print_id: str) -> dict | None:
+        record = self._records.get(print_id)
+        return dict(record) if record is not None else None
+
+    def recent(self, limit: int = 20) -> list[dict]:
+        """Newest first, like the real registry."""
+        return [dict(r) for r in list(self._records.values())[-limit:][::-1]]
+
+    def query(self, **filters) -> list[dict]:
+        return [dict(r) for r in self._records.values()
+                if all(r.get(k) == v for k, v in filters.items())]
+
+    def on_change(self, handler):
+        self._changes.append(handler)
+
+        def unsubscribe() -> None:
+            try:
+                self._changes.remove(handler)
+            except ValueError:
+                pass
+
+        return unsubscribe
+
+    def add(self, record: dict) -> None:
+        """Make a record (and tell the plugin, as the core would)."""
+        self._records[record["print_id"]] = dict(record)
+        for handler in list(self._changes):
+            handler({"print_id": record["print_id"]})
+
+
+class Printers:
+    """In-memory printer state; capabilities use the real registry."""
+
+    def __init__(self, printers: list[dict]):
+        self._printers = {p["id"]: dict(p) for p in printers}
+        self._changes: list = []
+
+    def list(self) -> list[dict]:
+        return [dict(p) for p in self._printers.values()]
+
+    def get(self, printer_id: str) -> dict | None:
+        printer = self._printers.get(printer_id)
+        return dict(printer) if printer is not None else None
+
+    def capabilities(self, printer_id: str) -> dict[str, bool | None]:
+        printer = self._printers.get(printer_id)
+        if printer is None:
+            return {}
+        have = set(printer.get("capabilities") or ())
+        return {name: (name in have) if cap.scope == capabilities.PRINTER else None
+                for name, cap in capabilities.CAPABILITIES.items()}
+
+    def on_change(self, handler):
+        self._changes.append(handler)
+
+        def unsubscribe() -> None:
+            try:
+                self._changes.remove(handler)
+            except ValueError:
+                pass
+
+        return unsubscribe
+
+    def change(self, printer: dict) -> None:
+        """Replace a printer's state and tell the plugin."""
+        self._printers[printer["id"]] = dict(printer)
+        for handler in list(self._changes):
+            handler({"printer_id": printer["id"]})
+
+
+class Tasks:
+    """Tasks bound to the fake host, cancelled on close."""
+
+    def __init__(self):
+        self._tasks: set[asyncio.Task] = set()
+
+    def spawn(self, coro, name: str | None = None):
+        task = asyncio.ensure_future(coro)
+        if name:
+            task.set_name(name)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def cancel_all(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+        self._tasks.clear()
