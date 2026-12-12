@@ -309,6 +309,17 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         return [e for e in history
                 if not e.get("printer_id") or e["printer_id"] in visible]
 
+    def _token_printer_scope(self):
+        """What a key made in this session may see: "*" when the caller sees
+        every printer (login off, no bound identity, or an all-printer role),
+        else the printer ids their role or own override allows."""
+        if not AUTH_ENABLED:
+            return users.ALL_PRINTERS
+        user = current_user(self)
+        if not user:
+            return users.ALL_PRINTERS
+        return users.printer_scope_for(user, state.printers)
+
     def _require_printer(self, printer_id: str) -> bool:
         """Guard a per-printer endpoint; 403 (as 'not found' so hidden printers
         stay invisible) when the user may not see it."""
