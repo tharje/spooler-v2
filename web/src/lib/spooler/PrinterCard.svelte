@@ -277,14 +277,14 @@
 			border-left: 1px solid var(--border);
 		}
 
-		/* The rail is a column of its own: a printer without a spool section leaves the
-		   controls at the card's foot instead of a blank tail under them. */
+		/* The rail is a column of its own: the temperatures and controls sit at the card's
+		   foot, so a tall spool block or a missing one does not leave a blank tail. */
 		.detail-col {
 			display: flex;
 			flex-direction: column;
 		}
 
-		.detail-col > .controls-row {
+		.detail-col > .temps-row {
 			margin-top: auto;
 		}
 	}
