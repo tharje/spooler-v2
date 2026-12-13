@@ -65,14 +65,16 @@
 			<span class="relative inline-flex size-2.5 rounded-full {p.connected ? 'bg-info' : 'bg-muted-foreground'}"></span>
 		</span>
 		<div class="min-w-0 flex-1">
-			<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
-			<Card.Description class="flex flex-wrap items-center gap-x-1.5 text-xs">
-				<span class="hidden break-words md:inline">{fullName(p)}</span>
-				<span class="break-words md:hidden">{shortName(p)}</span>
+			<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+				<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
+				<span class="text-muted-foreground text-xs break-words">
+					<span class="hidden md:inline">{fullName(p)}</span>
+					<span class="md:hidden">{shortName(p)}</span>
+				</span>
 				{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
-					<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="flex items-center gap-1 text-warning hover:underline" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
+					<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="flex items-center gap-1 text-xs text-warning hover:underline" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
 				{/if}
-			</Card.Description>
+			</div>
 		</div>
 		{#if p.firmware_tested === false && p.firmware_version}
 			<a href={ISSUES_URL} target="_blank" rel="noopener"
