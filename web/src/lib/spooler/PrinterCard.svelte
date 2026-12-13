@@ -229,7 +229,7 @@
 									title={s.ask ? `Which spool is in slot ${s.n}? Pick it` : s.unlinked && spoolman ? `Slot ${s.n} is loaded, but no spool is linked: its filament isn't tracked` : `Link a spool to slot ${s.n}`}
 									onclick={() => openPicker(s.n - 1)}
 								>
-									<Reel pct={s.pct} color={s.color} label={String(s.n)} size={reelSize} />
+									<Reel pct={s.grams != null ? s.pct : null} color={s.color} label={String(s.n)} size={reelSize} />
 									<div class="w-full text-2xs font-semibold break-words">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
 									<div class="w-full text-3xs break-words {s.ask || (s.unlinked && spoolman) ? 'text-warning font-semibold leading-tight' : 'text-muted-foreground'}">{s.name}</div>
 								</button>
