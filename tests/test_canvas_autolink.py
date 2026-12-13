@@ -142,6 +142,48 @@ async def test_the_first_look_links_nothing(env):
     assert env["links"] == [] and env["fetch"] == 0
 
 
+PLA_PLUS_WHITE = {"material": "PLA+", "name": "PLA+", "brand": "ELEGOO", "color": "#F6F6F6",
+                  "min_temp": 200, "max_temp": 230}
+
+
+async def test_a_restart_keeps_a_link_the_first_record_agrees_with(env):
+    state.tray_map["p"] = {"0": 5}
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert state.tray_map == {"p": {"0": 5}} and env["links"] == []
+
+
+async def test_a_restart_drops_a_link_the_first_record_contradicts(env):
+    """The printer says the slot holds a white PLA+ roll, not the linked black one."""
+    features.set_enabled("canvas_autolink", False)      # off still means the truth
+    state.tray_map["p"] = {"0": 4}
+    env["index"][4] = {"material": "PLA+", "color_hex": "000000", "archived": False}
+    await canvas_autolink.on_status(_payload("p", PLA_PLUS_WHITE))
+    assert state.tray_map == {"p": {}}
+
+
+async def test_a_restart_relinks_a_contradicted_slot_when_auto_link_is_on(env):
+    state.tray_map["p"] = {"0": 4}
+    env["index"][4] = {"material": "PLA+", "color_hex": "000000", "archived": False}
+    env["index"][41] = {"material": "PLA+", "color_hex": "F6F6F6", "archived": False}
+    await canvas_autolink.on_status(_payload("p", PLA_PLUS_WHITE))
+    assert state.tray_map == {"p": {"0": 41}}
+
+
+async def test_a_restart_keeps_the_links_when_spoolman_is_down(env):
+    state.tray_map["p"] = {"0": 4}
+    env["down"] = True
+    await canvas_autolink.on_status(_payload("p", PLA_PLUS_WHITE))
+    assert state.tray_map == {"p": {"0": 4}}
+
+
+async def test_a_change_the_link_contradicts_is_dropped_with_auto_link_off(env):
+    features.set_enabled("canvas_autolink", False)
+    state.tray_map["p"] = {"0": 5}
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    assert state.tray_map == {"p": {}}
+
+
 async def test_a_scan_that_matches_one_spool_links_it(env):
     await canvas_autolink.on_status(_payload("p", None, None, None, RAINBOW))
     await canvas_autolink.on_status(_payload("p", None, None, None, GRAY_PLA))
@@ -162,14 +204,13 @@ async def test_a_tie_links_nothing_and_clears_a_spool_of_another_material(env):
     assert state.tray_choices == {"p": {"0": [1, 22]}}
 
 
-async def test_a_color_change_keeps_the_link_and_asks(env):
-    """Colors are too loose to rule a spool out: the same spool can be
-    #808080 in Spoolman and the preset #898989 on the printer."""
+async def test_a_far_color_change_drops_the_link_and_asks(env):
+    """The printer reports another colour: the linked spool is not in the slot."""
     state.tray_map["p"] = {"0": 15}
     await canvas_autolink.on_status(_payload("p", RAPID_RED))
     await canvas_autolink.on_status(_payload("p", BLACK_PETG))
-    assert state.tray_map == {"p": {"0": 15}}
-    assert state.tray_choices == {"p": {"0": [1, 15, 22]}}
+    assert state.tray_map == {"p": {}}
+    assert state.tray_choices == {"p": {"0": [1, 22]}}
 
 
 async def test_a_preset_color_close_to_one_spool_links_it(env):
@@ -195,8 +236,8 @@ def test_an_exact_color_beats_a_close_one():
 
 async def test_a_tie_that_includes_the_linked_spool_keeps_it(env):
     state.tray_map["p"] = {"0": 22}
-    await canvas_autolink.on_status(_payload("p", RAPID_RED))
     await canvas_autolink.on_status(_payload("p", BLACK_PETG))
+    await canvas_autolink.on_status(_payload("p", dict(BLACK_PETG, min_temp=235)))
     assert state.tray_map == {"p": {"0": 22}} and env["links"] == []
 
 
@@ -219,8 +260,8 @@ async def test_a_tie_asks_on_the_card_with_only_the_matching_spools(env):
 
 async def test_a_tie_that_includes_the_linked_spool_still_asks(env):
     state.tray_map["p"] = {"0": 22}
-    await canvas_autolink.on_status(_payload("p", RAPID_RED))
     await canvas_autolink.on_status(_payload("p", BLACK_PETG))
+    await canvas_autolink.on_status(_payload("p", dict(BLACK_PETG, min_temp=235)))
     assert state.tray_choices == {"p": {"0": [1, 22]}} and state.tray_map == {"p": {"0": 22}}
 
 
@@ -380,7 +421,7 @@ async def test_a_manual_link_stays_until_the_slot_changes_again(env):
 
 async def test_an_already_linked_spool_is_not_linked_again(env):
     state.tray_map["p"] = {"0": 5}
-    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
     await canvas_autolink.on_status(_payload("p", GRAY_PLA))
     assert env["links"] == []
 
@@ -419,7 +460,7 @@ async def test_a_cleared_record_keeps_the_link(env):
     state.tray_map["p"] = {"0": 5}
     await canvas_autolink.on_status(_payload("p", GRAY_PLA))
     await canvas_autolink.on_status(_payload("p", dict(GRAY_PLA, color="")))
-    assert state.tray_map == {"p": {"0": 5}} and env["fetch"] == 0
+    assert state.tray_map == {"p": {"0": 5}} and env["fetch"] == 1
 
 
 async def test_a_record_that_blanks_and_comes_back_is_not_a_scan(env):
@@ -466,13 +507,13 @@ async def test_two_slots_swapping_spools_release_neither(env, monkeypatch):
     assert released == []
 
 
-async def test_two_slots_swapping_spools_of_one_material_ask(env):
-    """Only the colors changed, so neither link is ruled out."""
+async def test_two_slots_swapping_spools_of_one_material_swap_their_links(env):
+    """Both colours are contradicted at once, so each slot takes the other's spool."""
     state.tray_map["p"] = {"0": 5, "1": 19}
     await canvas_autolink.on_status(_payload("p", GRAY_PLA, RAINBOW))
     await canvas_autolink.on_status(_payload("p", RAINBOW, GRAY_PLA))
-    assert state.tray_map == {"p": {"0": 5, "1": 19}}
-    assert state.tray_choices == {"p": {"0": [5, 19], "1": [5, 19]}}
+    assert state.tray_map == {"p": {"0": 19, "1": 5}}
+    assert state.tray_choices == {}
 
 
 async def test_an_archived_linked_spool_is_cleared_not_asked_about(env):
@@ -485,10 +526,11 @@ async def test_an_archived_linked_spool_is_cleared_not_asked_about(env):
 
 async def test_a_close_color_on_a_linked_slot_asks(env):
     """Close isn't exact: it may be the linked spool set to a preset color."""
+    env["index"][50] = {"material": "PLA", "color_hex": "7A8182", "archived": False}
     state.tray_map["p"] = {"0": 5}
     await canvas_autolink.on_status(_payload("p", GRAY_PLA))
-    await canvas_autolink.on_status(_payload("p", dict(RAINBOW, color="#5B4BB8")))
-    assert state.tray_map == {"p": {"0": 5}} and state.tray_choices == {"p": {"0": [5, 19]}}
+    await canvas_autolink.on_status(_payload("p", dict(RAINBOW, color="#7A8182")))
+    assert state.tray_map == {"p": {"0": 5}} and state.tray_choices == {"p": {"0": [5, 50]}}
 
 
 async def test_off_means_off_and_turning_it_on_starts_with_a_fresh_look(env):
@@ -592,12 +634,12 @@ async def test_a_tag_scanned_on_a_cc2_links_its_spool(env, cc2):
     assert state.tray_map == {"cc2": {"3": 31}}
 
 
-async def test_a_tag_scanned_without_pulling_the_spool_keeps_the_link_and_asks(env, cc2):
-    """PLA+ Black set on the screen, then a RAPID Brown tag scanned with no
-    spool pulled: same material, another color, so the card asks."""
+async def test_a_tag_scanned_without_pulling_the_spool_relinks_the_new_one(env, cc2):
+    """PLA+ Black set on the screen, then a RAPID Brown tag scanned with no spool
+    pulled: the printer reports brown, so the black link is not kept."""
     await cc2("before", "black", "brown")
-    assert state.tray_map == {"cc2": {"3": 30}}
-    assert state.tray_choices == {"cc2": {"3": [30, 31]}}
+    assert state.tray_map == {"cc2": {"3": 31}}
+    assert state.tray_choices == {}
 
 
 async def test_a_spool_swapped_on_a_cc2_links_the_new_one(env, cc2, monkeypatch):
@@ -612,19 +654,19 @@ async def test_a_spool_swapped_on_a_cc2_links_the_new_one(env, cc2, monkeypatch)
     assert released == [31]
 
 
-async def test_a_cc2_slot_set_on_the_screen_with_its_spool_in_still_asks(env, cc2):
+async def test_a_cc2_slot_set_on_the_screen_relinks_the_matching_spool(env, cc2):
     env["index"][32] = {"material": "PLA", "color_hex": "FFEE40", "archived": False}
     state.tray_map["cc2"] = {"3": 31}
     await cc2("brown", "preset")
-    assert state.tray_map == {"cc2": {"3": 31}}
-    assert state.tray_choices == {"cc2": {"3": [31, 32]}}
+    assert state.tray_map == {"cc2": {"3": 32}}
+    assert state.tray_choices == {}
 
 
 async def test_pulling_a_spool_and_putting_one_back_changes_no_link(env, cc2):
     """No new record, so nothing is known about the spool now in the slot."""
     state.tray_map["cc2"] = {"3": 31}
     await cc2("brown", "pulled", "inserted")
-    assert state.tray_map == {"cc2": {"3": 31}} and env["fetch"] == 0
+    assert state.tray_map == {"cc2": {"3": 31}} and env["fetch"] == 1
 
 
 async def test_an_empty_slot_is_forgotten_once_its_record_changes(env):
@@ -635,10 +677,10 @@ async def test_an_empty_slot_is_forgotten_once_its_record_changes(env):
     await canvas_autolink.on_status(_payload("p", dict(GRAY_PLA, min_temp=200)))
     assert state.tray_map == {"p": {"0": 5}}          # the same spool, re-set
     await canvas_autolink.on_status(_payload("p", RAINBOW))
-    assert state.tray_map == {"p": {"0": 5}} and state.tray_choices == {"p": {"0": [5, 19]}}
+    assert state.tray_map == {"p": {"0": 19}} and state.tray_choices == {}
 
 
 async def test_loading_and_unloading_on_a_cc2_changes_no_link(env, cc2):
-    state.tray_map["cc2"] = {"1": 2}
+    state.tray_map["cc2"] = {"3": 31}
     await cc2("brown", "load", "unload")
-    assert state.tray_map == {"cc2": {"1": 2}} and env["fetch"] == 0
+    assert state.tray_map == {"cc2": {"3": 31}} and env["fetch"] == 1

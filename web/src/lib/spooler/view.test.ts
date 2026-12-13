@@ -179,10 +179,19 @@ describe('Canvas slots', () => {
 	it('flags a loaded slot with no spool linked, but not an empty or unreported one', () => {
 		const unloaded = { ...canvas, trays: canvas.trays.map((t) => (t.id === 2 ? { ...t, status: 0 } : t)) };
 		const s = slots(printer({ tray_slots: 4, canvas: unloaded, tray_spools: linked }));
-		expect(s[2]).toMatchObject({ name: 'Not linked' });
+		expect(s[2]).toMatchObject({ name: 'Empty', empty: true });
 		expect(s[2].unlinked).toBeUndefined();
 		expect(s[1].unlinked).toBeUndefined();
 		expect(s[0].unlinked).toBeUndefined();
+	});
+
+	it('shows an empty slot as empty, even when a spool is still linked', () => {
+		// The printer keeps the last slot record after a spool is pulled; the link is
+		// bookkeeping for the deduction, not proof that the spool is there.
+		const emptied = { ...canvas, trays: canvas.trays.map((t) => (t.id === 0 ? { ...t, status: 0 } : t)) };
+		const s = slots(printer({ tray_slots: 4, canvas: emptied, tray_spools: linked }));
+		expect(s[0]).toMatchObject({ n: 1, material: '', name: 'Empty', empty: true, color: null });
+		expect(s[0].grams).toBeNull();
 	});
 
 	it('shows no slots on a printer without a Canvas', () => {
