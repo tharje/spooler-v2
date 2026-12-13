@@ -77,6 +77,9 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 - A new component of our own is only for when nothing shipped fits. Propose it first (what it is for and why no shipped one fits) and build it once it is agreed.
 - Spooler's own components live in `web/src/lib/spooler/`: today the spool reel, the printer picker and the shared confirm dialog, among others.
 - Icons are lucide, 16 px (`size-4`) next to text, in the text's colour.
+- A control keeps its place. A state change may add or hide an action (Pause and Stop appear
+  while printing), but the controls already there do not move — on the printer card the power
+  button stays at the far left, with pause and stop next to it.
 - A destructive action always asks first, with the shared confirm dialog (`ask()`).
 - Results show as a toast (svelte-sonner): short, one line where possible.
 
