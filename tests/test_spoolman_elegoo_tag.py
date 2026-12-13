@@ -254,6 +254,7 @@ def test_all_writes_one_a2_file_and_bin_per_spool(tmp_path):
     manifest = (out / "index.tsv").read_text(encoding="utf-8").splitlines()
     assert manifest[0].startswith("spool_id\tfile\t")
     assert len(manifest) == 3
+    assert "\x1b[" not in "\n".join(manifest)
 
 
 def test_all_skips_archived_unless_asked(tmp_path):
@@ -453,7 +454,7 @@ def test_clipboard_without_a_tool_returns_none(monkeypatch):
 
 
 def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=False,
-                     **arg_overrides):
+                     colors=None, **arg_overrides):
     said, copied, marked, untagged = [], [], [], []
 
     monkeypatch.setattr(tag_script, "fetch_spools", lambda base, auth: spools)
@@ -477,7 +478,7 @@ def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=Fals
 
     result = tag_script.interactive(
         interactive_args(url_only=url_only, **arg_overrides), None,
-        ask=scripted_answers(answers), say=said.append, copy=copy,
+        ask=scripted_answers(answers), say=said.append, copy=copy, colors=colors,
     )
     return result, said, copied, marked, untagged
 
@@ -575,6 +576,62 @@ def test_loopback_detection():
         assert tag_script.is_loopback_url(url), url
     for url in ("http://192.0.2.10:7912", "https://spool.example.com", "http://spoolman:7912"):
         assert not tag_script.is_loopback_url(url), url
+
+
+def test_colour_marker_paints_the_exact_rgb_and_picks_readable_text():
+    marker = tag_script.colour_marker((0x12, 0x34, 0x57), colors=True)
+    assert marker == "\x1b[48;2;18;52;87m\x1b[38;2;255;255;255m #123457 \x1b[0m"
+    assert "\x1b[38;2;0;0;0m" in tag_script.colour_marker((255, 255, 255), colors=True)
+    assert "\x1b[38;2;255;255;255m" in tag_script.colour_marker((0, 0, 0), colors=True)
+    assert tag_script.colour_marker((0x12, 0x34, 0x57)) == "#123457"
+    assert tag_script.colour_marker(None) == ""
+
+
+def test_spool_line_and_summary_colour_the_spool_rgb():
+    item = spool_entry(12)
+    line = tag_script.spool_line(item, colors=True)
+    assert "\x1b[48;2;18;52;87m" in line
+    assert "#123457" in line
+    summary = spool_summary(item, build_image(item), colors=True)
+    assert "\x1b[48;2;18;52;87m" in summary
+    assert "#123457" in spool_summary(item, build_image(item))
+
+
+def test_colours_enabled_respects_terminal_and_environment(monkeypatch):
+    class Tty:
+        def isatty(self):
+            return True
+
+    class Pipe:
+        def isatty(self):
+            return False
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TERM", raising=False)
+    assert tag_script.colours_enabled(Tty())
+    assert not tag_script.colours_enabled(Pipe())
+
+    monkeypatch.setenv("NO_COLOR", "")
+    assert not tag_script.colours_enabled(Tty())
+
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert tag_script.colours_enabled(Pipe())
+    monkeypatch.setenv("FORCE_COLOR", "false")
+    assert not tag_script.colours_enabled(Tty())
+
+    monkeypatch.delenv("FORCE_COLOR")
+    monkeypatch.setenv("TERM", "dumb")
+    assert not tag_script.colours_enabled(Tty())
+
+
+def test_interactive_can_force_colour(monkeypatch):
+    spools = [spool_entry(12, tagged=True, source="factory"), spool_entry(13)]
+    _, said, _, _, _ = _run_interactive(monkeypatch, spools, ["q"], colors=True)
+    assert any("\x1b[48;2;" in line for line in said)
+    assert any("\x1b[32m" in line for line in said)  # a tagged spool
+    assert any("\x1b[33m" in line for line in said)  # tag on #12
 
 
 def test_interactive_requires_the_has_nfc_tag_extra_field(monkeypatch):

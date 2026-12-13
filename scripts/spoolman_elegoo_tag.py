@@ -234,6 +234,40 @@ class TagError(Exception):
     """A clear, user-facing reason the tag cannot be built or written."""
 
 
+def colours_enabled(stream=None) -> bool:
+    """ANSI colours only on a terminal, and never when NO_COLOR is set."""
+    stream = stream or sys.stdout
+    if "NO_COLOR" in os.environ or os.environ.get("TERM") == "dumb":
+        return False
+    force = os.environ.get("FORCE_COLOR")
+    if force is not None:
+        return force.strip().lower() not in ("0", "false", "no", "off")
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
+def colour_marker(rgb: tuple[int, int, int] | None, *, text: str | None = None,
+                  colors: bool = False) -> str:
+    """A #RRGGBB label, optionally on a truecolour swatch of that exact RGB."""
+    if rgb is None:
+        return text or ""
+    r, g, b = rgb
+    label = text or f"#{r:02X}{g:02X}{b:02X}"
+    if not colors:
+        return label
+    # Black text on a light swatch, white on a dark one.
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    foreground = "0;0;0" if luma >= 140 else "255;255;255"
+    return f"\x1b[48;2;{r};{g};{b}m\x1b[38;2;{foreground}m {label} \x1b[0m"
+
+
+def spool_colour(spool: dict) -> tuple[int, int, int] | None:
+    """The spool's exact RGB, or None when Spoolman has no usable colour."""
+    try:
+        return parse_color(spool.get("filament") or {})
+    except TagError:
+        return None
+
+
 def is_loopback_url(url: str) -> bool:
     """True when a phone could not reach this URL on the LAN."""
     host = (urlparse(url).hostname or "").lower()
@@ -534,7 +568,8 @@ def tag_slug(spool: dict, image: bytes) -> str:
 
 
 def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
-                  subtype: str | None = None, url_only: bool = False) -> str:
+                  subtype: str | None = None, url_only: bool = False,
+                  colors: bool = False) -> str:
     filament = spool.get("filament") or {}
     base, picked_subtype, mat_code, sub_code = pick_material(spool)
     if material:
@@ -557,10 +592,11 @@ def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
         if url_only
         else "pages 16-39 (0x40-0x9F)"
     )
+    colour = colour_marker((r, g, b), colors=colors)
     return (
         f"Spool {spool.get('id')}: {name or '(unnamed)'}\n"
         f"  material: {base} (0x{mat_code:08X}), subtype: {picked_subtype} (0x{sub_code:04X})\n"
-        f"  colour:   #{r:02X}{g:02X}{b:02X}\n"
+        f"  colour:   {colour}\n"
         f"  nozzle:   {low}-{high} C\n"
         f"  weight:   {weight} g, diameter {diameter / 100:.2f} mm\n"
         f"  block:    {block}"
@@ -634,14 +670,14 @@ def newest_first(spools: list[dict]) -> list[dict]:
     )
 
 
-def spool_line(spool: dict) -> str:
+def spool_line(spool: dict, *, colors: bool = False) -> str:
     filament = spool.get("filament") or {}
     vendor = (filament.get("vendor") or {}).get("name")
     descriptor = " ".join(
         str(part) for part in (vendor, filament.get("material"), filament.get("name")) if part
     ) or "(unnamed filament)"
-    colour = str(filament.get("color_hex") or "").lstrip("#")[:6].upper()
-    suffix = f"  #{colour}" if len(colour) == 6 else ""
+    colour = colour_marker(spool_colour(spool), colors=colors)
+    suffix = f"  {colour}" if colour else ""
     return f"{int(spool.get('id') or 0):>4}  {descriptor}{suffix}"
 
 
@@ -655,12 +691,18 @@ def spool_status(spool: dict, spools: list[dict]) -> str:
     return ""
 
 
-def print_menu(spools: list[dict], say=print) -> None:
+def print_menu(spools: list[dict], say=print, *, colors: bool = False) -> None:
     say("\nSpoolman spools, newest registered first:")
     for spool in spools:
         status = spool_status(spool, spools)
-        suffix = f"  [{status}]" if status else ""
-        say(f"  {spool_line(spool)}{suffix}")
+        if status:
+            if colors:
+                code = "33" if status.startswith("tag on ") else "32"
+                status = f"\x1b[{code}m{status}\x1b[0m"
+            suffix = f"  [{status}]"
+        else:
+            suffix = ""
+        say(f"  {spool_line(spool, colors=colors)}{suffix}")
 
 
 def _request(url: str, *, auth: tuple[str, str] | None, method: str = "GET",
@@ -922,12 +964,13 @@ def _tag_kind(args, ask) -> tuple[bool, str]:
 
 
 def write_spool(spool: dict, args, auth: tuple[str, str] | None, fields: set[str],
-                *, ask=input, say=print, copy=copy_to_clipboard) -> None:
+                *, ask=input, say=print, copy=copy_to_clipboard,
+                colors: bool = False) -> None:
     spool_id = int(spool.get("id") or 0)
     url = f"{args.url_base.rstrip('/')}/spool/show/{spool_id}"
     url_only, source = _tag_kind(args, ask)
     image = build_image(spool, url=url)
-    say("\n" + spool_summary(spool, image, url_only=url_only))
+    say("\n" + spool_summary(spool, image, url_only=url_only, colors=colors))
     say(f"  NDEF URL: {url}")
     if not _yes(_prompt(ask, f"Write spool #{spool_id} to this tag? [y/N] ")):
         say("Skipped.")
@@ -954,14 +997,15 @@ def write_spool(spool: dict, args, auth: tuple[str, str] | None, fields: set[str
 
 
 def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set[str],
-             *, ask=input, say=print, copy=copy_to_clipboard) -> None:
+             *, ask=input, say=print, copy=copy_to_clipboard,
+             colors: bool = False) -> None:
     tagged = [spool for spool in spools if spool_has_tag(spool)]
     if not tagged:
         say("No spool is marked as tagged; nothing to move.")
         return
     say("\nTagged spools:")
     for spool in tagged:
-        say(f"  {spool_line(spool)}")
+        say(f"  {spool_line(spool, colors=colors)}")
 
     source_spool = _pick_spool(tagged, ask, say, "Move the tag from which spool id? ")
     if source_spool is None:
@@ -983,7 +1027,7 @@ def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set
         return
     say(f"\nIdentical replacement spools for #{source_id}, newest first:")
     for spool in targets:
-        say(f"  {spool_line(spool)}")
+        say(f"  {spool_line(spool, colors=colors)}")
     target = _pick_spool(targets, ask, say, "Move the tag to which spool id? ")
     if target is None:
         return
@@ -1023,9 +1067,11 @@ def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set
 
 
 def interactive(args, auth: tuple[str, str] | None, *, ask=input, say=print,
-                copy=copy_to_clipboard) -> int:
+                copy=copy_to_clipboard, colors: bool | None = None) -> int:
     """Tag spools one at a time, newest first, with A2 commands on the clipboard."""
     args.url_base = phone_url_base(args)
+    if colors is None:
+        colors = colours_enabled()
     fields = fetch_spool_fields(args.spoolman, auth)
     require_tag_field(fields)
 
@@ -1038,13 +1084,14 @@ def interactive(args, auth: tuple[str, str] | None, *, ask=input, say=print,
         raise TagError("Spoolman has no active spools to tag")
 
     while True:
-        print_menu(spools, say)
+        print_menu(spools, say, colors=colors)
         choice = _prompt(ask, "\nSpool id, m to move a tag, q to quit: ").strip().lower()
         if choice in ("", "q", "quit"):
             return 0
         if choice == "m":
             try:
-                move_tag(spools, args, auth, fields, ask=ask, say=say, copy=copy)
+                move_tag(spools, args, auth, fields, ask=ask, say=say, copy=copy,
+                         colors=colors)
             except TagError as exc:
                 say(f"error: {exc}")
             continue
@@ -1070,7 +1117,8 @@ def interactive(args, auth: tuple[str, str] | None, *, ask=input, say=print,
             )
             continue
         try:
-            write_spool(spool, args, auth, fields, ask=ask, say=say, copy=copy)
+            write_spool(spool, args, auth, fields, ask=ask, say=say, copy=copy,
+                        colors=colors)
         except TagError as exc:
             say(f"error: {exc}")
 
@@ -1098,6 +1146,7 @@ def run_all(args, auth: tuple[str, str] | None) -> int:
 
     out_dir = args.out_dir or Path("elegoo-tags")
     out_dir.mkdir(parents=True, exist_ok=True)
+    use_colour = colours_enabled()
 
     rows: list[tuple] = []
     errors: list[tuple] = []
@@ -1117,11 +1166,14 @@ def run_all(args, auth: tuple[str, str] | None) -> int:
 
             filament = spool.get("filament") or {}
             base, subtype, _, _ = pick_material(spool)
-            color = f"#{image[0x50]:02X}{image[0x51]:02X}{image[0x52]:02X}"
+            rgb = (image[0x50], image[0x51], image[0x52])
+            colour_hex = f"#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
+            colour_text = colour_marker(rgb, colors=use_colour)
             vendor = (filament.get("vendor") or {}).get("name") or ""
             name = filament.get("name") or ""
-            rows.append((sid, a2_path.name, vendor, base, subtype, color, name, url or ""))
-            print(f"  {sid:>4}  {a2_path.name}  {base}/{subtype} {color}")
+            rows.append((sid, a2_path.name, vendor, base, subtype, colour_hex, name,
+                         url or ""))
+            print(f"  {sid:>4}  {a2_path.name}  {base}/{subtype} {colour_text}")
         except (TagError, OSError) as exc:
             errors.append((sid, str(exc)))
             print(f"  {sid:>4}  ERROR: {exc}", file=sys.stderr)
@@ -1252,7 +1304,7 @@ def main() -> int:
 
     if not args.plain:
         print(spool_summary(spool, image, material=args.material, subtype=args.subtype,
-                            url_only=args.url_only))
+                            url_only=args.url_only, colors=colours_enabled()))
         if url:
             print(f"  NDEF URL: {url}")
         pages = "4-15 (URL only)" if args.url_only else "4-39"
