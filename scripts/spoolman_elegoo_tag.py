@@ -67,13 +67,14 @@ asks before marking the spool in Spoolman.  A spool whose filament already has
 a tagged spool is skipped: use m to move that tag to the replacement.
 
 The Elegoo profile is matched from Spoolman's material and name.  For an exact
-match, add per-filament (or per-spool) extra fields:
-    elegoo_material  Text/Choice   PLA, PETG, PA, ...
-    elegoo_subtype   Text/Choice   PLA BASIC, RAPID PETG, ...
+match, add a per-filament (or per-spool) extra field:
+    elegoo_subtype  Text/Choice   PLA BASIC, RAPID PETG, ...
     elegoo_min_temp / elegoo_max_temp  Integer
-An Elegoo spool whose material is PLA and whose name has no subtype word maps
-to PLA BASIC (the vendor's standard PLA); other brands stay PLA.  --material
-and --subtype override the extras and the name matching.
+The base material comes from Spoolman's material; elegoo_subtype only names the
+vendor profile.  When an Elegoo spool's name is ambiguous (for example
+"PLA Green"), --interactive asks for the subtype and offers to save it on the
+filament; --all reports the spool instead of guessing.  --material/--subtype
+are one-off overrides.
 """
 
 from __future__ import annotations
@@ -91,6 +92,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 # 180 bytes: a known-good Elegoo/NDEF tag image.  Only 0x10-0x9F are written.
@@ -243,6 +245,43 @@ class TagError(Exception):
     """A clear, user-facing reason the tag cannot be built or written."""
 
 
+class Profile(NamedTuple):
+    """The resolved Elegoo profile and where it came from."""
+
+    base: str
+    subtype: str
+    material_code: int
+    subtype_code: int
+    source: str  # cli, extra, name, base, ambiguous
+    ambiguous: bool = False
+
+
+class AmbiguousProfile(TagError):
+    """The data does not say which Elegoo subtype this spool is."""
+
+    def __init__(self, spool: dict, profile: Profile):
+        filament = spool.get("filament") or {}
+        name = " ".join(
+            str(part) for part in (
+                (filament.get("vendor") or {}).get("name"),
+                filament.get("material"),
+                filament.get("name"),
+            ) if part
+        ) or "(unnamed filament)"
+        suggestion = "PLA BASIC" if profile.base == "PLA" else profile.base
+        known = ", ".join(sorted(subtypes_for(profile.base)))
+        super().__init__(
+            f"Spool {int(spool.get('id') or 0)} ({name}) has no Elegoo subtype "
+            f"in Spoolman. Set elegoo_subtype on its filament (for example "
+            f"{suggestion!r}) or pass --subtype. Known {profile.base} subtypes: {known}."
+        )
+
+
+def subtypes_for(base: str) -> list[str]:
+    family = MATERIAL_FAMILIES[base]
+    return [name for name, code in SUBTYPE_CODES.items() if code >> 8 == family]
+
+
 def colours_enabled(stream=None) -> bool:
     """ANSI colours only on a terminal, and never when NO_COLOR is set."""
     stream = stream or sys.stdout
@@ -316,14 +355,6 @@ def normalize_text(*parts: object) -> str:
     return re.sub(r"\s+", " ", text.upper()).strip()
 
 
-def elegoo_default_subtype(base: str, subtype: str, filament: dict) -> str:
-    """Elegoo's plain PLA is sold as PLA Basic; Spoolman often has only 'PLA Green'."""
-    if base != "PLA" or subtype != "PLA":
-        return subtype
-    vendor = normalize_text((filament.get("vendor") or {}).get("name"))
-    return "PLA BASIC" if _has_word(vendor, "ELEGOO") else subtype
-
-
 def pick_material(spool: dict) -> tuple[str, str, int, int]:
     """Return (base material, subtype name, material code, subtype code)."""
     filament = spool.get("filament") or {}
@@ -355,7 +386,6 @@ def pick_material(spool: dict) -> tuple[str, str, int, int]:
              if SUBTYPE_CODES[s] >> 8 == family and matches(s)),
             base,
         )
-        subtype = elegoo_default_subtype(base, subtype, filament)
         return base, subtype, MATERIAL_CODES[base], SUBTYPE_CODES[subtype]
 
     # Base may be implied only by a subtype ("PAHT-CF", "PCTG").
@@ -389,58 +419,81 @@ def pick_subtype(base: str, subtype: str | None) -> tuple[str, int]:
     return base, SUBTYPE_CODES[base]
 
 
-def resolve_material(spool: dict, material: str | None = None,
-                     subtype: str | None = None) -> tuple[str, str, int, int]:
-    """Pick the Elegoo profile: CLI overrides, then extra fields, then names.
+def _validate_material(value: str) -> str:
+    key = normalize_text(value)
+    if key not in MATERIAL_CODES:
+        raise TagError(
+            f"Unknown Elegoo material {value!r}. Known: "
+            + ", ".join(sorted(MATERIAL_CODES))
+        )
+    return key
 
-    Set per-filament (or per-spool) Spoolman extra fields ``elegoo_material`` and
-    ``elegoo_subtype`` when the name alone is ambiguous; they win over the
-    word-matching heuristic.  CLI --material/--subtype win over both.
+
+def _family_has_other_subtypes(base: str) -> bool:
+    family = MATERIAL_FAMILIES[base]
+    return any(
+        code >> 8 == family and name != base
+        for name, code in SUBTYPE_CODES.items()
+    )
+
+
+def resolve_profile(spool: dict, material: str | None = None,
+                    subtype: str | None = None) -> Profile:
+    """Resolve the Elegoo profile: CLI, filament extra, then name matching.
+
+    ``elegoo_subtype`` is the only vendor-specific field; the base material
+    comes from Spoolman.  A base-only match for an Elegoo spool is marked
+    ambiguous so the caller can ask instead of guessing.
     """
+    filament = spool.get("filament") or {}
     if material or subtype:
-        base, picked, mat_code, sub_code = pick_material(spool)
         if material:
-            base = normalize_text(material)
-            if base not in MATERIAL_CODES:
-                raise TagError(
-                    f"Unknown Elegoo material {material!r}. Known: "
-                    + ", ".join(sorted(MATERIAL_CODES))
-                )
+            base = _validate_material(material)
             mat_code = MATERIAL_CODES[base]
-            picked, sub_code = pick_subtype(base, subtype)
         else:
-            picked, sub_code = pick_subtype(base, subtype)
-        return base, picked, mat_code, sub_code
+            base, _picked, mat_code, _sub_code = pick_material(spool)
+        picked, sub_code = pick_subtype(base, subtype)
+        return Profile(base, picked, mat_code, sub_code, "cli")
 
-    explicit_material = extra_text(spool, "elegoo_material")
     explicit_subtype = extra_text(spool, "elegoo_subtype")
-    if explicit_material:
-        base = normalize_text(explicit_material)
-        if base not in MATERIAL_CODES:
+    if explicit_subtype:
+        key = normalize_text(explicit_subtype)
+        if key not in SUBTYPE_CODES:
             raise TagError(
-                f"Unknown Elegoo material {explicit_material!r} in the "
-                "elegoo_material extra field. Known: "
-                + ", ".join(sorted(MATERIAL_CODES))
+                f"Unknown Elegoo subtype {explicit_subtype!r} in elegoo_subtype. "
+                "Known: " + ", ".join(sorted(SUBTYPE_CODES))
             )
-        mat_code = MATERIAL_CODES[base]
-        if explicit_subtype:
-            picked, sub_code = pick_subtype(base, explicit_subtype)
-        else:
-            picked = base
-            try:
-                heuristic_base, heuristic_subtype, _, _ = pick_material(spool)
-            except TagError:
-                heuristic_base = heuristic_subtype = None
-            if (heuristic_base == base and heuristic_subtype in SUBTYPE_CODES
-                    and SUBTYPE_CODES[heuristic_subtype] >> 8 == MATERIAL_FAMILIES[base]):
-                picked = heuristic_subtype
-            sub_code = SUBTYPE_CODES[picked]
-        return base, picked, mat_code, sub_code
+        family = SUBTYPE_CODES[key] >> 8
+        try:
+            base, _picked, mat_code, _sub_code = pick_material(spool)
+        except TagError:
+            base = next(
+                (name for name, value in MATERIAL_FAMILIES.items() if value == family),
+                None,
+            )
+            if base is None:
+                raise
+            mat_code = MATERIAL_CODES[base]
+        picked, sub_code = pick_subtype(base, key)
+        return Profile(base, picked, mat_code, sub_code, "extra")
 
     base, picked, mat_code, sub_code = pick_material(spool)
-    if explicit_subtype:
-        picked, sub_code = pick_subtype(base, explicit_subtype)
-    return base, picked, mat_code, sub_code
+    vendor = normalize_text((filament.get("vendor") or {}).get("name"))
+    ambiguous = (
+        _has_word(vendor, "ELEGOO")
+        and picked == base
+        and _family_has_other_subtypes(base)
+    )
+    source = "base" if picked == base else "name"
+    return Profile(base, picked, mat_code, sub_code, source, ambiguous)
+
+
+def url_only_profile(profile: Profile) -> Profile:
+    """A placeholder block for --url-only: pages 16-39 are not written."""
+    return Profile(
+        profile.base, profile.base, profile.material_code,
+        SUBTYPE_CODES[profile.base], "url-only",
+    )
 
 
 def parse_color(filament: dict) -> tuple[int, int, int]:
@@ -555,10 +608,14 @@ def build_image(
     material: str | None = None,
     subtype: str | None = None,
     when: date | None = None,
+    profile: Profile | None = None,
 ) -> bytes:
     """Return the 180-byte tag image for a Spoolman spool dict."""
     filament = spool.get("filament") or {}
-    base, _picked_subtype, mat_code, sub_code = resolve_material(spool, material, subtype)
+    profile = profile or resolve_profile(spool, material, subtype)
+    if profile.ambiguous:
+        raise AmbiguousProfile(spool, profile)
+    base, mat_code, sub_code = profile.base, profile.material_code, profile.subtype_code
 
     r, g, b = parse_color(filament)
     low, high = pick_temps(spool, base)
@@ -620,7 +677,7 @@ def tag_slug(spool: dict, image: bytes) -> str:
     filament = spool.get("filament") or {}
     vendor = (filament.get("vendor") or {}).get("name")
     name = filament.get("name")
-    base, _, _, _ = resolve_material(spool)
+    base = resolve_profile(spool).base
     color = bytes(image[0x50:0x53]).hex().upper()
     parts = [
         f"{int(spool.get('id') or 0):04d}",
@@ -635,9 +692,11 @@ def tag_slug(spool: dict, image: bytes) -> str:
 
 def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
                   subtype: str | None = None, url_only: bool = False,
-                  colors: bool = False) -> str:
+                  profile: Profile | None = None, colors: bool = False) -> str:
     filament = spool.get("filament") or {}
-    base, picked_subtype, mat_code, sub_code = resolve_material(spool, material, subtype)
+    profile = profile or resolve_profile(spool, material, subtype)
+    base, picked_subtype = profile.base, profile.subtype
+    mat_code, sub_code = profile.material_code, profile.subtype_code
     r, g, b = image[0x50], image[0x51], image[0x52]
     low = int.from_bytes(image[0x54:0x56], "big")
     high = int.from_bytes(image[0x56:0x58], "big")
@@ -653,9 +712,11 @@ def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
         else "pages 16-39 (0x40-0x9F)"
     )
     colour = colour_marker((r, g, b), colors=colors)
+    not_written = " (not written)" if url_only else ""
     return (
         f"Spool {spool.get('id')}: {name or '(unnamed)'}\n"
-        f"  material: {base} (0x{mat_code:08X}), subtype: {picked_subtype} (0x{sub_code:04X})\n"
+        f"  material: {base} (0x{mat_code:08X}), subtype: {picked_subtype} "
+        f"(0x{sub_code:04X}){not_written}\n"
         f"  colour:   {colour}\n"
         f"  nozzle:   {low}-{high} C\n"
         f"  weight:   {weight} g, diameter {diameter / 100:.2f} mm\n"
@@ -894,28 +955,35 @@ def link_tag(base_url: str, spool_id: int, uid: str,
         raise TagError(f"Spoolman refused to link the tag (HTTP {status}): {reply[:300]!r}")
 
 
-def fetch_spool_fields(base_url: str, auth: tuple[str, str] | None) -> set[str]:
-    """The extra-field keys Spoolman accepts for spools."""
+def fetch_extra_fields(base_url: str, entity: str,
+                       auth: tuple[str, str] | None) -> set[str]:
+    """The extra-field keys Spoolman accepts for an entity ('spool', 'filament')."""
     status, body = _request(
-        f"{base_url.rstrip('/')}/api/v1/field/spool", auth=auth
+        f"{base_url.rstrip('/')}/api/v1/field/{entity}", auth=auth
     )
     if status != 200:
         raise TagError(
-            f"Spoolman answered HTTP {status} for its spool extra fields. "
-            "In Spoolman open Settings -> Extra Fields -> Spools and add "
-            f"{TAG_FIELD} as Boolean (Spoolman 0.22 or newer), then try again."
+            f"Spoolman answered HTTP {status} for its {entity} extra fields"
         )
     try:
         data = json.loads(body)
     except json.JSONDecodeError as exc:
         raise TagError(f"Spoolman returned invalid JSON for its extra fields: {exc}") from exc
     if not isinstance(data, list):
-        raise TagError("Spoolman's spool extra-field list is not a JSON array")
+        raise TagError(f"Spoolman's {entity} extra-field list is not a JSON array")
     return {
         str(field["key"])
         for field in data
         if isinstance(field, dict) and field.get("key")
     }
+
+
+def fetch_spool_fields(base_url: str, auth: tuple[str, str] | None) -> set[str]:
+    return fetch_extra_fields(base_url, "spool", auth)
+
+
+def fetch_filament_fields(base_url: str, auth: tuple[str, str] | None) -> set[str]:
+    return fetch_extra_fields(base_url, "filament", auth)
 
 
 def require_tag_field(fields: set[str]) -> None:
@@ -935,19 +1003,29 @@ def _now_iso() -> str:
     )
 
 
-def patch_spool_extra(base_url: str, spool_id: int, extra: dict,
-                      auth: tuple[str, str] | None) -> None:
+def patch_extra(base_url: str, entity: str, entity_id: int, extra: dict,
+                auth: tuple[str, str] | None) -> None:
     """PATCH only these extra keys; Spoolman 0.22+ merges them per key."""
     body = json.dumps({"extra": extra}).encode()
     status, reply = _request(
-        f"{base_url.rstrip('/')}/api/v1/spool/{spool_id}",
+        f"{base_url.rstrip('/')}/api/v1/{entity}/{entity_id}",
         auth=auth, method="PATCH", body=body,
     )
     if not 200 <= status < 300:
         raise TagError(
-            f"Spoolman refused to update spool {spool_id} (HTTP {status}): "
+            f"Spoolman refused to update {entity} {entity_id} (HTTP {status}): "
             f"{reply[:300]!r}"
         )
+
+
+def patch_spool_extra(base_url: str, spool_id: int, extra: dict,
+                      auth: tuple[str, str] | None) -> None:
+    patch_extra(base_url, "spool", spool_id, extra, auth)
+
+
+def patch_filament_extra(base_url: str, filament_id: int, extra: dict,
+                         auth: tuple[str, str] | None) -> None:
+    patch_extra(base_url, "filament", filament_id, extra, auth)
 
 
 def mark_spool_tagged(base_url: str, spool_id: int, source: str, fields: set[str],
@@ -1040,14 +1118,109 @@ def _tag_kind(args, ask) -> tuple[bool, str]:
     return False, TAG_SOURCE_WRITTEN
 
 
-def write_spool(spool: dict, args, auth: tuple[str, str] | None, fields: set[str],
-                *, ask=input, say=print, copy=copy_to_clipboard,
-                colors: bool = False) -> None:
+def _choose_profile(spool: dict, profile: Profile, ask, say) -> Profile | None:
+    """Ask for the missing Elegoo subtype; None cancels."""
+    filament = spool.get("filament") or {}
+    label = " ".join(
+        str(part) for part in (
+            (filament.get("vendor") or {}).get("name"),
+            filament.get("material"),
+            filament.get("name"),
+        ) if part
+    ) or "(unnamed filament)"
+    if profile.base == "PLA":
+        answer = _prompt(
+            ask,
+            f"Spoolman says {label}. Is this Elegoo PLA Basic? [Y/n] ",
+        )
+        if not answer.strip() or _yes(answer):
+            return Profile(
+                "PLA", "PLA BASIC", MATERIAL_CODES["PLA"],
+                SUBTYPE_CODES["PLA BASIC"], "ambiguous",
+            )
+    examples = ", ".join(sorted(subtypes_for(profile.base))[:4])
+    while True:
+        answer = _prompt(
+            ask,
+            f"Elegoo subtype for {profile.base} (for example {examples}); "
+            "leave empty to cancel: ",
+        )
+        if not answer.strip():
+            return None
+        try:
+            subtype, code = pick_subtype(profile.base, answer)
+        except TagError as exc:
+            say(f"error: {exc}")
+            continue
+        return Profile(
+            profile.base, subtype, MATERIAL_CODES[profile.base], code, "ambiguous"
+        )
+
+
+def _offer_save_profile(spools: list[dict], spool: dict, profile: Profile,
+                        filament_fields: set[str], args,
+                        auth: tuple[str, str] | None, *, ask, say) -> None:
+    """Offer to remember a prompted subtype on the filament; never fatal."""
+    if profile.source != "ambiguous":
+        return
+    filament = spool.get("filament") or {}
+    filament_id = filament.get("id")
+    if filament_id is None:
+        say("Cannot save the profile: Spoolman did not give a filament id.")
+        return
+    if "elegoo_subtype" not in filament_fields:
+        say(
+            "Not saved: add elegoo_subtype (Text) under Settings -> Extra Fields "
+            "-> Filaments to remember this choice."
+        )
+        return
+    answer = _prompt(
+        ask,
+        f"Save {profile.subtype} as this filament's elegoo_subtype? [Y/n] ",
+    )
+    if answer.strip() and not _yes(answer):
+        return
+    try:
+        patch_filament_extra(
+            args.spoolman, int(filament_id),
+            {"elegoo_subtype": json.dumps(profile.subtype)}, auth,
+        )
+    except TagError as exc:
+        say(f"warning: the tag is written, but the profile was not saved: {exc}")
+        return
+    for item in spools:
+        other = item.get("filament") or {}
+        if other.get("id") != filament_id:
+            continue
+        extra = other.setdefault("extra", {})
+        if isinstance(extra, dict):
+            extra["elegoo_subtype"] = json.dumps(profile.subtype)
+    say(f"Saved {profile.subtype} as elegoo_subtype on filament {filament_id}.")
+
+
+def write_spool(spool: dict, spools: list[dict], args,
+                auth: tuple[str, str] | None, fields: set[str],
+                filament_fields: set[str], *, ask=input, say=print,
+                copy=copy_to_clipboard, colors: bool = False) -> None:
     spool_id = int(spool.get("id") or 0)
     url = f"{args.url_base.rstrip('/')}/spool/show/{spool_id}"
     url_only, source = _tag_kind(args, ask)
-    image = build_image(spool, url=url)
-    say("\n" + spool_summary(spool, image, url_only=url_only, colors=colors))
+    if url_only:
+        # A stock tag keeps its factory filament block; no profile decision.
+        profile = resolve_profile(spool)
+        write_profile = url_only_profile(profile)
+    else:
+        profile = resolve_profile(spool)
+        if profile.ambiguous:
+            chosen = _choose_profile(spool, profile, ask, say)
+            if chosen is None:
+                say("Skipped.")
+                return
+            profile = chosen
+        write_profile = profile
+    image = build_image(spool, url=url, profile=write_profile)
+    say("\n" + spool_summary(spool, image, url_only=url_only, profile=profile,
+                             colors=colors))
     say(f"  NDEF URL: {url}")
     if not _yes(_prompt(ask, f"Write spool #{spool_id} to this tag? [y/N] ")):
         say("Skipped.")
@@ -1071,6 +1244,10 @@ def write_spool(spool: dict, args, auth: tuple[str, str] | None, fields: set[str
         extra[TAG_FIELD] = json.dumps(True)
         extra[TAG_SOURCE_FIELD] = json.dumps(source)
     say(f"Spool #{spool_id} is now marked as tagged.")
+    if not url_only:
+        _offer_save_profile(
+            spools, spool, profile, filament_fields, args, auth, ask=ask, say=say
+        )
 
 
 def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set[str],
@@ -1118,7 +1295,11 @@ def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set
         return
 
     url = f"{args.url_base.rstrip('/')}/spool/show/{target_id}"
-    commands = a2_commands(build_image(target, url=url), url_only=True)
+    source_profile = resolve_profile(source_spool)
+    url_profile = url_only_profile(source_profile)
+    commands = a2_commands(
+        build_image(target, url=url, profile=url_profile), url_only=True
+    )
     via = copy(", ".join(commands))
     if via:
         say(f"Copied {len(commands)} A2 commands to the clipboard ({via}).")
@@ -1151,6 +1332,16 @@ def interactive(args, auth: tuple[str, str] | None, *, ask=input, say=print,
         colors = colours_enabled()
     fields = fetch_spool_fields(args.spoolman, auth)
     require_tag_field(fields)
+    try:
+        filament_fields = fetch_filament_fields(args.spoolman, auth)
+    except TagError as exc:
+        say(f"warning: {exc}")
+        filament_fields = set()
+    if "elegoo_subtype" not in filament_fields:
+        say(
+            "Note: add elegoo_subtype (Text) under Settings -> Extra Fields -> "
+            "Filaments to remember a chosen Elegoo profile."
+        )
 
     spools = [
         spool for spool in fetch_spools(args.spoolman, auth)
@@ -1184,18 +1375,22 @@ def interactive(args, auth: tuple[str, str] | None, *, ask=input, say=print,
             say(f"No spool {wanted} in the list.")
             continue
         if spool_has_tag(spool):
-            say(f"Spool {wanted} already has a tag. Use m to move it.")
-            continue
-        other = tagged_spool_for(spools, spool)
-        if other is not None:
-            say(
-                f"Spool {wanted} is not offered: its filament already has a tag on "
-                f"#{int(other.get('id') or 0)}. Use m to move that tag."
-            )
-            continue
+            if not _yes(_prompt(
+                ask,
+                f"Spool {wanted} already has a tag. Rewrite it? [y/N] ",
+            )):
+                continue
+        else:
+            other = tagged_spool_for(spools, spool)
+            if other is not None:
+                say(
+                    f"Spool {wanted} is not offered: its filament already has a tag on "
+                    f"#{int(other.get('id') or 0)}. Use m to move that tag."
+                )
+                continue
         try:
-            write_spool(spool, args, auth, fields, ask=ask, say=say, copy=copy,
-                        colors=colors)
+            write_spool(spool, spools, args, auth, fields, filament_fields,
+                        ask=ask, say=say, copy=copy, colors=colors)
         except TagError as exc:
             say(f"error: {exc}")
 
@@ -1230,10 +1425,14 @@ def run_all(args, auth: tuple[str, str] | None) -> int:
     for spool in sorted(spools, key=lambda s: int(s.get("id") or 0)):
         sid = int(spool.get("id") or 0)
         try:
+            profile = resolve_profile(spool)
+            if profile.ambiguous and not args.url_only:
+                raise AmbiguousProfile(spool, profile)
             url = None
             if args.url_base:
                 url = f"{args.url_base.rstrip('/')}/spool/show/{sid}"
-            image = build_image(spool, url=url)
+            write_profile = url_only_profile(profile) if args.url_only else profile
+            image = build_image(spool, url=url, profile=write_profile)
             stem = tag_slug(spool, image) + ("-url" if args.url_only else "")
             a2_path = out_dir / f"{stem}.a2.txt"
             bin_path = out_dir / f"{stem}.bin"
@@ -1242,7 +1441,7 @@ def run_all(args, auth: tuple[str, str] | None) -> int:
             bin_path.write_bytes(image)
 
             filament = spool.get("filament") or {}
-            base, subtype, _, _ = resolve_material(spool)
+            base, subtype = profile.base, profile.subtype
             rgb = (image[0x50], image[0x51], image[0x52])
             colour_hex = f"#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
             colour_text = colour_marker(rgb, colors=use_colour)
@@ -1375,13 +1574,20 @@ def main() -> int:
     url = None
     if args.url_base:
         url = f"{args.url_base.rstrip('/')}/spool/show/{spool_id}"
-    image = build_image(spool, url=url, material=args.material, subtype=args.subtype)
+    profile = resolve_profile(spool, args.material, args.subtype)
+    if args.url_only:
+        write_profile = url_only_profile(profile)
+    else:
+        if profile.ambiguous:
+            raise AmbiguousProfile(spool, profile)
+        write_profile = profile
+    image = build_image(spool, url=url, profile=write_profile)
 
     commands = a2_commands(image, url_only=args.url_only)
 
     if not args.plain:
-        print(spool_summary(spool, image, material=args.material, subtype=args.subtype,
-                            url_only=args.url_only, colors=colours_enabled()))
+        print(spool_summary(spool, image, profile=profile, url_only=args.url_only,
+                            colors=colours_enabled()))
         if url:
             print(f"  NDEF URL: {url}")
         pages = "4-15 (URL only)" if args.url_only else "4-39"

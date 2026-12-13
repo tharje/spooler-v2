@@ -17,13 +17,14 @@ from scripts.spoolman_elegoo_tag import (
     a2_commands,
     build_image,
     copy_to_clipboard,
+    fetch_filament_fields,
     fetch_spool_fields,
     mark_spool_tagged,
     mark_spool_untagged,
     newest_first,
     pick_material,
     require_tag_field,
-    resolve_material,
+    resolve_profile,
     spool_has_tag,
     spool_summary,
     tag_slug,
@@ -101,71 +102,94 @@ def test_material_and_name_words_find_the_subtype_in_any_order(
     assert (base, subtype) == (expected_base, expected_subtype)
 
 
-def test_elegoo_plain_pla_falls_back_to_pla_basic():
+def test_elegoo_plain_pla_is_ambiguous_not_guessed():
     item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"},
                  color_hex="0FA860")
-    base, subtype, _, code = pick_material(item)
-    assert (base, subtype) == ("PLA", "PLA BASIC")
-    assert code == SUBTYPE_CODES["PLA BASIC"]
-    image = build_image(item, when=date(2026, 12, 13))
-    assert image[0x4C:0x4E] == SUBTYPE_CODES["PLA BASIC"].to_bytes(2, "big")
-    assert image[0x50:0x53] == bytes.fromhex("0FA860")
+    assert pick_material(item)[:2] == ("PLA", "PLA")
+    profile = resolve_profile(item)
+    assert profile.ambiguous
+    assert profile.subtype == "PLA"
+    assert profile.source == "base"
+    with pytest.raises(tag_script.AmbiguousProfile, match="elegoo_subtype"):
+        build_image(item, when=date(2026, 12, 13))
 
 
-def test_non_elegoo_plain_pla_stays_plain_pla():
-    base, subtype, _, _ = pick_material(spool(material="PLA", name="Green"))
-    assert (base, subtype) == ("PLA", "PLA")
+def test_non_elegoo_plain_pla_is_not_ambiguous():
+    item = spool(material="PLA", name="Green")
+    profile = resolve_profile(item)
+    assert not profile.ambiguous
+    assert profile.subtype == "PLA"
+    image = build_image(item, when=date(2026, 1, 1))
+    assert image[0x4C:0x4E] == SUBTYPE_CODES["PLA"].to_bytes(2, "big")
 
 
-def test_elegoo_pla_matte_still_beats_the_plain_pla_fallback():
+def test_elegoo_pla_matte_from_the_name_is_not_ambiguous():
     item = spool(material="PLA", name="Matte White", vendor={"name": "Elegoo"})
-    assert pick_material(item)[:2] == ("PLA", "PLA MATTE")
+    profile = resolve_profile(item)
+    assert not profile.ambiguous
+    assert profile.subtype == "PLA MATTE"
+    assert profile.source == "name"
 
 
 def test_explicit_elegoo_subtype_wins_over_the_name():
     item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
     item["filament"]["extra"] = {"elegoo_subtype": json.dumps("PLA MATTE")}
-    assert resolve_material(item)[:2] == ("PLA", "PLA MATTE")
+    profile = resolve_profile(item)
+    assert not profile.ambiguous
+    assert profile.subtype == "PLA MATTE"
+    assert profile.source == "extra"
 
 
-def test_explicit_elegoo_material_and_subtype_on_the_spool():
+def test_explicit_elegoo_subtype_on_the_spool():
     item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
-    item["extra"] = {
-        "elegoo_material": json.dumps("PETG"),
-        "elegoo_subtype": json.dumps("RAPID PETG"),
-    }
-    base, subtype, mat_code, sub_code = resolve_material(item)
-    assert (base, subtype) == ("PETG", "RAPID PETG")
-    assert mat_code == 0x80698471
-    assert sub_code == SUBTYPE_CODES["RAPID PETG"]
+    item["extra"] = {"elegoo_subtype": json.dumps("PLA BASIC")}
+    profile = resolve_profile(item)
+    assert profile.subtype == "PLA BASIC"
+    assert profile.source == "extra"
 
 
-def test_explicit_elegoo_material_keeps_the_name_matched_subtype():
-    item = spool(material="PLA", name="Matte White", vendor={"name": "Elegoo"})
-    item["filament"]["extra"] = {"elegoo_material": json.dumps("PLA")}
-    assert resolve_material(item)[:2] == ("PLA", "PLA MATTE")
+def test_explicit_elegoo_subtype_can_supply_the_base_when_the_name_cannot():
+    item = spool(material="Unobtainium", name="Green", vendor={"name": "Elegoo"})
+    item["filament"]["extra"] = {"elegoo_subtype": json.dumps("PLA BASIC")}
+    profile = resolve_profile(item)
+    assert (profile.base, profile.subtype) == ("PLA", "PLA BASIC")
 
 
-def test_explicit_elegoo_material_from_another_family_resets_the_subtype():
+def test_explicit_elegoo_subtype_must_match_the_spoolman_material():
+    item = spool(material="PETG", name="Green", vendor={"name": "Elegoo"})
+    item["filament"]["extra"] = {"elegoo_subtype": json.dumps("PLA BASIC")}
+    with pytest.raises(TagError, match="does not belong"):
+        resolve_profile(item)
+
+
+def test_unknown_elegoo_subtype_is_an_error():
     item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
-    item["filament"]["extra"] = {"elegoo_material": json.dumps("PETG")}
-    assert resolve_material(item)[:2] == ("PETG", "PETG")
+    item["filament"]["extra"] = {"elegoo_subtype": json.dumps("PLA UNOBTAINIUM")}
+    with pytest.raises(TagError, match="Unknown Elegoo subtype"):
+        resolve_profile(item)
 
 
 def test_cli_material_and_subtype_win_over_the_extras():
     item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
-    item["filament"]["extra"] = {
-        "elegoo_material": json.dumps("PETG"),
-        "elegoo_subtype": json.dumps("RAPID PETG"),
-    }
-    assert resolve_material(item, "PLA", "PLA MATTE")[:2] == ("PLA", "PLA MATTE")
+    item["filament"]["extra"] = {"elegoo_subtype": json.dumps("PLA BASIC")}
+    profile = resolve_profile(item, "PLA", "PLA MATTE")
+    assert profile.subtype == "PLA MATTE"
+    assert profile.source == "cli"
 
 
-def test_unknown_elegoo_extra_material_is_an_error():
-    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
-    item["filament"]["extra"] = {"elegoo_material": json.dumps("Unobtainium")}
-    with pytest.raises(TagError, match="elegoo_material"):
-        resolve_material(item)
+def test_cli_material_works_when_the_spoolman_name_is_unsupported():
+    item = spool(material="Unobtainium", name="Green")
+    profile = resolve_profile(item, "PLA", None)
+    assert (profile.base, profile.subtype) == ("PLA", "PLA")
+
+
+def test_elegoo_pla_basic_image_uses_the_basic_subtype_code():
+    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"},
+                 color_hex="0FA860")
+    item["filament"]["extra"] = {"elegoo_subtype": json.dumps("PLA BASIC")}
+    image = build_image(item, when=date(2026, 12, 13))
+    assert image[0x4C:0x4E] == SUBTYPE_CODES["PLA BASIC"].to_bytes(2, "big")
+    assert image[0x50:0x53] == bytes.fromhex("0FA860")
 
 
 def test_json_encoded_temperatures_are_decoded():
@@ -356,6 +380,24 @@ def test_all_keeps_going_after_a_bad_spool_and_exits_nonzero(tmp_path):
     assert "no colour" in result.stderr
 
 
+def test_all_reports_an_ambiguous_elegoo_profile_and_writes_nothing(tmp_path):
+    result, out = run_all(tmp_path, [elegoo_pla_green(9)], check=False)
+    assert result.returncode == 1
+    assert "elegoo_subtype" in result.stderr
+    assert "PLA BASIC" in result.stderr
+    assert not list(out.glob("*.a2.txt"))
+
+
+def test_all_url_only_does_not_need_a_subtype_for_an_ambiguous_elegoo(tmp_path):
+    result, out = run_all(
+        tmp_path, [elegoo_pla_green(9)], "--url-only",
+        "--url-base", "http://192.0.2.10:7912",
+    )
+    assert result.returncode == 0
+    a2 = next(out.glob("*.a2.txt")).read_text(encoding="ascii")
+    assert a2.count("A2:") == 12
+
+
 # --- interactive spool tagging -------------------------------------------------
 
 
@@ -370,6 +412,17 @@ def spool_entry(spool_id, *, filament_id=7, registered="2026-12-01T10:00:00Z",
     if source:
         extra["nfc_tag_source"] = json.dumps(source)
     item["extra"] = extra if tagged else {}
+    return item
+
+
+def elegoo_pla_green(spool_id=9, **kwargs):
+    item = spool_entry(spool_id, **kwargs)
+    item["filament"].update({
+        "vendor": {"name": "Elegoo"},
+        "material": "PLA",
+        "name": "Green",
+        "color_hex": "0FA860",
+    })
     return item
 
 
@@ -446,6 +499,36 @@ def test_spoolman_extra_fields_are_fetched_and_has_nfc_tag_is_required(monkeypat
     require_tag_field(fields)
     with pytest.raises(TagError, match="has_nfc_tag"):
         require_tag_field({"something_else"})
+
+
+def test_filament_extra_fields_use_the_filament_endpoint(monkeypatch):
+    def fake_request(url, *, auth, method="GET", body=None, timeout=10):
+        assert url == "http://spoolman.local:7912/api/v1/field/filament"
+        return 200, json.dumps([{"key": "elegoo_subtype"}]).encode()
+
+    monkeypatch.setattr(tag_script, "_request", fake_request)
+    assert fetch_filament_fields("http://spoolman.local:7912", None) == {
+        "elegoo_subtype"
+    }
+
+
+def test_patching_a_filament_extra_uses_the_filament_route(monkeypatch):
+    seen = {}
+
+    def fake_request(url, *, auth, method="GET", body=None, timeout=10):
+        seen.update(url=url, method=method, body=body)
+        return 200, b"{}"
+
+    monkeypatch.setattr(tag_script, "_request", fake_request)
+    tag_script.patch_filament_extra(
+        "http://spoolman.local:7912", 7,
+        {"elegoo_subtype": json.dumps("PLA BASIC")}, None,
+    )
+    assert seen["url"] == "http://spoolman.local:7912/api/v1/filament/7"
+    assert seen["method"] == "PATCH"
+    assert json.loads(seen["body"]) == {
+        "extra": {"elegoo_subtype": json.dumps("PLA BASIC")}
+    }
 
 
 def test_marking_a_tag_patches_only_the_defined_extra_fields(monkeypatch):
@@ -529,14 +612,22 @@ def test_clipboard_without_a_tool_returns_none(monkeypatch):
     assert copy_to_clipboard("A2:04:00000000") is None
 
 
-def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=False,
-                     colors=None, **arg_overrides):
-    said, copied, marked, untagged = [], [], [], []
+def _run_interactive(monkeypatch, spools, answers, *, fields=None,
+                     filament_fields=None, url_only=False, colors=None,
+                     **arg_overrides):
+    said, copied, marked, untagged, saved = [], [], [], [], []
 
     monkeypatch.setattr(tag_script, "fetch_spools", lambda base, auth: spools)
     monkeypatch.setattr(
         tag_script, "fetch_spool_fields",
-        lambda base, auth: fields or {"has_nfc_tag", "nfc_tag_source", "nfc_tag_written_at"},
+        lambda base, auth: (
+            {"has_nfc_tag", "nfc_tag_source", "nfc_tag_written_at"}
+            if fields is None else fields
+        ),
+    )
+    monkeypatch.setattr(
+        tag_script, "fetch_filament_fields",
+        lambda base, auth: {"elegoo_subtype"} if filament_fields is None else filament_fields,
     )
     monkeypatch.setattr(
         tag_script, "mark_spool_tagged",
@@ -547,6 +638,11 @@ def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=Fals
         tag_script, "mark_spool_untagged",
         lambda base, spool_id, auth: untagged.append(spool_id),
     )
+    monkeypatch.setattr(
+        tag_script, "patch_filament_extra",
+        lambda base, filament_id, extra, auth:
+            saved.append((filament_id, extra)),
+    )
 
     def copy(text):
         copied.append(text)
@@ -556,12 +652,12 @@ def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=Fals
         interactive_args(url_only=url_only, **arg_overrides), None,
         ask=scripted_answers(answers), say=said.append, copy=copy, colors=colors,
     )
-    return result, said, copied, marked, untagged
+    return result, said, copied, marked, untagged, saved
 
 
 def test_interactive_copies_the_full_commands_and_marks_the_spool(monkeypatch):
     spools = [spool_entry(12)]
-    result, said, copied, marked, _ = _run_interactive(
+    result, said, copied, marked, _, _ = _run_interactive(
         monkeypatch, spools, ["12", "b", "y", "y", "q"]
     )
     assert result == 0
@@ -573,7 +669,7 @@ def test_interactive_copies_the_full_commands_and_marks_the_spool(monkeypatch):
 
 def test_interactive_url_only_skips_the_tag_kind_question(monkeypatch):
     spools = [spool_entry(12)]
-    _, said, copied, marked, _ = _run_interactive(
+    _, said, copied, marked, _, _ = _run_interactive(
         monkeypatch, spools, ["12", "y", "y", "q"], url_only=True
     )
     assert copied[0].count("A2:") == 12
@@ -583,7 +679,7 @@ def test_interactive_url_only_skips_the_tag_kind_question(monkeypatch):
 
 def test_interactive_shows_tag_on_the_spools_filament_and_does_not_offer_it(monkeypatch):
     spools = [spool_entry(12, tagged=True, source="factory"), spool_entry(13)]
-    _, said, copied, marked, _ = _run_interactive(monkeypatch, spools, ["13", "q"])
+    _, said, copied, marked, _, _ = _run_interactive(monkeypatch, spools, ["13", "q"])
     assert copied == [] and marked == []
     assert any("tag on #12" in line for line in said)
     assert any("already has a tag on #12" in line for line in said)
@@ -591,7 +687,7 @@ def test_interactive_shows_tag_on_the_spools_filament_and_does_not_offer_it(monk
 
 def test_interactive_no_at_the_confirm_returns_to_the_menu(monkeypatch):
     spools = [spool_entry(12)]
-    _, said, copied, marked, _ = _run_interactive(
+    _, said, copied, marked, _, _ = _run_interactive(
         monkeypatch, spools, ["12", "b", "n", "q"]
     )
     assert copied == [] and marked == []
@@ -600,7 +696,7 @@ def test_interactive_no_at_the_confirm_returns_to_the_menu(monkeypatch):
 
 def test_interactive_write_failure_does_not_mark_the_spool(monkeypatch):
     spools = [spool_entry(12)]
-    _, said, copied, marked, _ = _run_interactive(
+    _, said, copied, marked, _, _ = _run_interactive(
         monkeypatch, spools, ["12", "b", "y", "n", "q"]
     )
     assert len(copied) == 1
@@ -608,12 +704,86 @@ def test_interactive_write_failure_does_not_mark_the_spool(monkeypatch):
     assert any("No marker written" in line for line in said)
 
 
-def test_interactive_move_rewrites_only_the_url_and_moves_the_marker(monkeypatch):
+def test_interactive_asks_for_an_ambiguous_elegoo_profile_and_saves_it(monkeypatch):
+    spools = [elegoo_pla_green(9)]
+    _, said, copied, marked, _, saved = _run_interactive(
+        monkeypatch, spools, ["9", "b", "y", "y", "y", "y", "q"]
+    )
+    assert len(copied) == 1 and copied[0].count("A2:") == 36
+    assert marked == [(9, "written")]
+    assert saved == [(7, {"elegoo_subtype": json.dumps("PLA BASIC")})]
+    profile = tag_script.Profile(
+        "PLA", "PLA BASIC", tag_script.MATERIAL_CODES["PLA"],
+        tag_script.SUBTYPE_CODES["PLA BASIC"], "ambiguous",
+    )
+    expected = build_image(
+        elegoo_pla_green(9), url="http://spoolman.local:7912/spool/show/9",
+        profile=profile,
+    )
+    assert copied[0] == ", ".join(a2_commands(expected))
+    assert any("Saved PLA BASIC" in line for line in said)
+
+
+def test_interactive_can_choose_another_subtype_without_saving_it(monkeypatch):
+    spools = [elegoo_pla_green(9)]
+    _, said, copied, marked, _, saved = _run_interactive(
+        monkeypatch, spools, ["9", "b", "n", "PLA MATTE", "y", "y", "n", "q"]
+    )
+    assert marked == [(9, "written")]
+    assert saved == []
+    profile = tag_script.Profile(
+        "PLA", "PLA MATTE", tag_script.MATERIAL_CODES["PLA"],
+        tag_script.SUBTYPE_CODES["PLA MATTE"], "ambiguous",
+    )
+    expected = build_image(
+        elegoo_pla_green(9), url="http://spoolman.local:7912/spool/show/9",
+        profile=profile,
+    )
+    assert copied[0] == ", ".join(a2_commands(expected))
+
+
+def test_interactive_url_only_does_not_ask_for_an_ambiguous_profile(monkeypatch):
+    spools = [elegoo_pla_green(9)]
+    _, _, copied, marked, _, saved = _run_interactive(
+        monkeypatch, spools, ["9", "y", "y", "q"], url_only=True
+    )
+    assert copied[0].count("A2:") == 12
+    assert marked == [(9, "factory")]
+    assert saved == []
+
+
+def test_interactive_can_rewrite_an_already_tagged_spool(monkeypatch):
+    spools = [elegoo_pla_green(9, tagged=True, source="written")]
+    _, _, copied, marked, _, saved = _run_interactive(
+        monkeypatch, spools, ["9", "y", "b", "y", "y", "y", "n", "q"]
+    )
+    assert copied[0].count("A2:") == 36
+    assert marked == [(9, "written")]
+    assert saved == []
+
+
+def test_interactive_declining_a_rewrite_returns_to_the_menu(monkeypatch):
+    spools = [elegoo_pla_green(9, tagged=True, source="written")]
+    _, _, copied, marked, _, _ = _run_interactive(
+        monkeypatch, spools, ["9", "n", "q"]
+    )
+    assert copied == [] and marked == []
+
+
+def test_interactive_reports_a_missing_filament_field_without_saving(monkeypatch):
+    spools = [elegoo_pla_green(9)]
+    _, said, _, marked, _, saved = _run_interactive(
+        monkeypatch, spools, ["9", "b", "y", "y", "y", "q"],
+        filament_fields=set(),
+    )
+    assert marked == [(9, "written")]
+    assert saved == []
+    assert any("Not saved" in line for line in said)
     spools = [
         spool_entry(12, tagged=True, source="factory"),
         spool_entry(13),
     ]
-    _, said, copied, marked, untagged = _run_interactive(
+    _, said, copied, marked, untagged, _ = _run_interactive(
         monkeypatch, spools, ["m", "12", "13", "y", "y", "q"]
     )
     assert len(copied) == 1
@@ -635,7 +805,7 @@ def test_interactive_requires_a_reachable_url_base(monkeypatch):
 
 def test_interactive_defaults_url_base_to_spoolman(monkeypatch):
     spools = [spool_entry(12)]
-    _, _, copied, marked, _ = _run_interactive(
+    _, _, copied, marked, _, _ = _run_interactive(
         monkeypatch, spools, ["12", "b", "y", "y", "q"],
         url_base=None, spoolman="http://192.0.2.10:7912",
     )
@@ -704,7 +874,7 @@ def test_colours_enabled_respects_terminal_and_environment(monkeypatch):
 
 def test_interactive_can_force_colour(monkeypatch):
     spools = [spool_entry(12, tagged=True, source="factory"), spool_entry(13)]
-    _, said, _, _, _ = _run_interactive(monkeypatch, spools, ["q"], colors=True)
+    _, said, _, _, _, _ = _run_interactive(monkeypatch, spools, ["q"], colors=True)
     assert any("\x1b[48;2;" in line for line in said)
     assert any("\x1b[32m" in line for line in said)  # a tagged spool
     assert any("\x1b[33m" in line for line in said)  # tag on #12
@@ -756,6 +926,32 @@ def test_url_only_defaults_the_url_to_spoolman(tmp_path):
     assert result.returncode == 0, result.stderr
     image = (out / "elegoo-tag-spool-12-url.bin").read_bytes()
     assert b"192.0.2.10:7912/spool/show/12" in image
+
+
+def test_single_spool_reports_an_ambiguous_elegoo_profile(tmp_path):
+    source = tmp_path / "spool.json"
+    source.write_text(json.dumps(elegoo_pla_green(9)), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--from-json", str(source), "--plain"],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+    assert result.returncode == 2
+    assert "elegoo_subtype" in result.stderr
+    assert "PLA BASIC" in result.stderr
+
+
+def test_url_only_single_spool_does_not_need_an_ambiguous_subtype(tmp_path):
+    source = tmp_path / "spool.json"
+    source.write_text(json.dumps(elegoo_pla_green(9)), encoding="utf-8")
+    out = tmp_path / "out"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--from-json", str(source), "--url-only",
+         "--spoolman", "http://192.0.2.10:7912", "--out-dir", str(out)],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    image = (out / "elegoo-tag-spool-9-url.bin").read_bytes()
+    assert b"192.0.2.10:7912/spool/show/9" in image
 
 
 def test_an_explicit_url_base_wins_over_a_loopback_spoolman():
