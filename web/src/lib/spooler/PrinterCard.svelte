@@ -32,7 +32,7 @@
 	const eta = $derived(done ? done.replace(/^Done /, '') : null);
 	const pct = $derived(Math.round(p.progress ?? 0));
 	// The spools grow with the card, so a wide card's detail rail does not end in a large blank.
-	const reelSize = 'clamp(36px, 8cqi, 64px)';
+	const reelSize = 'clamp(36px, 8cqi, 96px)';
 	const pz = $derived(pauses(p));
 	const reason = $derived(p.state_reason ? reasonText(p.state_reason) : null);
 	const stale = $derived(isStale(p, live.serverNow()));
