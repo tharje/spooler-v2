@@ -47,7 +47,7 @@ export const speed = (p: Printer) =>
 /** The speed modes on every printer card. A CC2 only knows these four (method 1031).
  *  A CC1 takes any percentage, but gets the same four buttons. A speed set
  *  elsewhere (for example 75 % on the printer) shows as a number, with no button lit. */
-export const SPEED_MODES: [number, string][] = [[50, 'Silent'], [100, 'Normal'], [130, 'Sport'], [160, 'Ludicrous']];
+export const SPEED_MODES: [number, string][] = [[50, 'Silent'], [100, 'Balanced'], [130, 'Sport'], [160, 'Ludicrous']];
 
 export const isActive = (p: Printer) => ['printing', 'preparing', 'pausing', 'paused', 'stopping'].includes(p.state);
 

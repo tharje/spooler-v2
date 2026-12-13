@@ -88,9 +88,10 @@ def test_apply_cc2_status_reads_speed_from_speed_mode(printer, mode, pct):
 
 
 def test_apply_cc2_status_reads_the_move_speed_in_mm_s(printer):
-    printer._cc2_state["gcode_move"] = {"speed_mode": 1, "speed": 150.4}
+    # The firmware reports mm/min: 4800 is 80 mm/s, what the printer's display shows.
+    printer._cc2_state["gcode_move"] = {"speed_mode": 1, "speed": 4800}
     printer._apply_cc2_status()
-    assert printer.status["PrintSpeed"] == 150
+    assert printer.status["PrintSpeed"] == 80
 
 
 def test_apply_cc2_status_has_no_move_speed_when_the_frame_omits_it(printer):
