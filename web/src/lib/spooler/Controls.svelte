@@ -1,6 +1,7 @@
 <script lang="ts">
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
 	import { Button, buttonVariants } from '#lib/components/ui/button/index.js';
+	import { Slider } from '#lib/components/ui/slider/index.js';
 	import { Pause, Play, Square, Lightbulb, Power, Timer, SlidersHorizontal } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import type { Printer } from './types';
@@ -12,6 +13,10 @@
 	const paused = $derived(isPaused(p));
 	const lightOn = $derived(live.lightOn(p));
 	const pct = $derived(speed(p));
+	// The slider has one stop per mode; a speed set elsewhere lands on the nearest one.
+	const speedIndex = $derived(
+		SPEED_MODES.reduce((best, [value], i) => (Math.abs(value - pct) < Math.abs(SPEED_MODES[best][0] - pct) ? i : best), 0)
+	);
 	const webhooks = $derived(
 		live.enabled('webhook_buttons') ? live.buttons.filter((b) => (b.kind ?? 'webhook') !== 'power' && b.placement === p.id) : []
 	);
@@ -32,6 +37,21 @@
 </script>
 
 <div class="flex flex-wrap items-center gap-2">
+	{#if power}
+		<Button
+			variant="outline"
+			size="icon"
+			class="relative size-8 {powerState === 'on' ? 'border-success/60 bg-success/10' : ''} {autoOff ? 'animate-pulse border-warning/70' : ''}"
+			aria-label={power.label || 'Power'}
+			aria-pressed={powerState === 'on' ? true : powerState === 'off' ? false : 'mixed'}
+			title="{power.label || 'Power'}: {powerHint}"
+			onclick={() => live.runButton(power.id, p.id)}
+		>
+			<Power class="size-4 {powerState === 'on' ? 'text-success' : powerState === 'off' ? 'text-muted-foreground' : ''}" />
+			{#if autoOff}<Timer class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full bg-warning p-0.5 text-background" />{/if}
+		</Button>
+	{/if}
+
 	{#if printing}
 		<Button variant="secondary" size="sm" onclick={() => live.action(p.id, 'pause')}><Pause />Pause</Button>
 	{:else if paused}
@@ -55,21 +75,6 @@
 				</AlertDialog.Footer>
 			</AlertDialog.Content>
 		</AlertDialog.Root>
-	{/if}
-
-	{#if power}
-		<Button
-			variant="outline"
-			size="icon"
-			class="relative size-8 {powerState === 'on' ? 'border-success/60 bg-success/10' : ''} {autoOff ? 'animate-pulse border-warning/70' : ''}"
-			aria-label={power.label || 'Power'}
-			aria-pressed={powerState === 'on' ? true : powerState === 'off' ? false : 'mixed'}
-			title="{power.label || 'Power'}: {powerHint}"
-			onclick={() => live.runButton(power.id, p.id)}
-		>
-			<Power class="size-4 {powerState === 'on' ? 'text-success' : powerState === 'off' ? 'text-muted-foreground' : ''}" />
-			{#if autoOff}<Timer class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full bg-warning p-0.5 text-background" />{/if}
-		</Button>
 	{/if}
 
 	<div class="flex-1"></div>
@@ -105,12 +110,23 @@
 {/if}
 
 {#if printing || paused}
-	<div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-		<span class="text-muted-foreground shrink-0 text-xs">Speed {pct}%</span>
-		<div class="flex flex-wrap gap-1.5">
-			{#each SPEED_MODES as [value, label]}
-				<Button size="xs" variant={pct === value ? 'default' : 'secondary'} onclick={() => live.setSpeed(p.id, value)}>{label}</Button>
-			{/each}
+	<div class="mt-3">
+		<div class="mb-2 flex items-baseline justify-between gap-2">
+			<span class="text-muted-foreground text-xs">Speed</span>
+			<span class="text-xs font-medium tabular-nums">{SPEED_MODES[speedIndex][1]} · {pct}%</span>
+		</div>
+		<Slider
+			type="single"
+			min={0}
+			max={SPEED_MODES.length - 1}
+			step={1}
+			value={speedIndex}
+			disabled={!p.connected}
+			aria-label="Print speed"
+			onValueCommit={(v: number) => live.setSpeed(p.id, SPEED_MODES[v]?.[0] ?? pct)}
+		/>
+		<div class="text-muted-foreground mt-1.5 flex justify-between text-3xs">
+			{#each SPEED_MODES as [, label]}<span>{label}</span>{/each}
 		</div>
 	</div>
 {/if}
