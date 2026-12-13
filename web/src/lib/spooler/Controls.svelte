@@ -114,7 +114,10 @@
 	<div class="mt-3">
 		<div class="mb-2 flex items-baseline justify-between gap-2">
 			<span class="text-muted-foreground text-xs">Speed</span>
-			<span class="text-xs font-medium tabular-nums">{SPEED_MODES[speedIndex][1]} · {pct}%{#if realSpeed != null} · {realSpeed} mm/s{/if}</span>
+			<span class="flex items-baseline gap-1.5 text-xs font-medium tabular-nums">
+				<span>{SPEED_MODES[speedIndex][1]}</span><span class="text-muted-foreground">·</span><span>{pct}%</span>
+				{#if realSpeed != null}<span class="text-muted-foreground">·</span><span>{realSpeed} mm/s</span>{/if}
+			</span>
 		</div>
 		<Slider
 			type="single"

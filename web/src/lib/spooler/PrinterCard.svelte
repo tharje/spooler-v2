@@ -255,7 +255,7 @@
 				</Card.Content>
 			{/if}
 
-			<div class="temps-row grid grid-cols-3 divide-x">
+			<div class="temps-row grid grid-cols-3">
 				{#each temps as t}
 					<div class="px-4 py-2 text-right">
 						<div class="text-muted-foreground text-3xs font-medium uppercase tracking-wider">{t.label}</div>
@@ -267,7 +267,7 @@
 				{/each}
 			</div>
 
-			<div class="controls-row px-4 pt-3.5 pb-3"><Controls {p} /></div>
+			<div class="controls-row px-4 py-2.5"><Controls {p} /></div>
 		</div>
 	</div>
 </Card.Root>
@@ -284,7 +284,8 @@
 		min-width: 0;
 	}
 
-	.detail-col > .temps-row {
+	.detail-col > .temps-row,
+	.detail-col > .controls-row {
 		border-top: 1px solid var(--border);
 	}
 
