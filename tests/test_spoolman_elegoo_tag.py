@@ -452,7 +452,8 @@ def test_clipboard_without_a_tool_returns_none(monkeypatch):
     assert copy_to_clipboard("A2:04:00000000") is None
 
 
-def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=False):
+def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=False,
+                     **arg_overrides):
     said, copied, marked, untagged = [], [], [], []
 
     monkeypatch.setattr(tag_script, "fetch_spools", lambda base, auth: spools)
@@ -475,7 +476,7 @@ def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=Fals
         return "test-clipboard"
 
     result = tag_script.interactive(
-        interactive_args(url_only=url_only), None,
+        interactive_args(url_only=url_only, **arg_overrides), None,
         ask=scripted_answers(answers), say=said.append, copy=copy,
     )
     return result, said, copied, marked, untagged
@@ -550,7 +551,30 @@ def test_interactive_move_rewrites_only_the_url_and_moves_the_marker(monkeypatch
 
 def test_interactive_requires_a_reachable_url_base(monkeypatch):
     with pytest.raises(TagError, match="url-base"):
-        tag_script.interactive(interactive_args(url_base=None), None)
+        tag_script.interactive(
+            interactive_args(url_base=None, spoolman="http://localhost:7912"), None
+        )
+
+
+def test_interactive_defaults_url_base_to_spoolman(monkeypatch):
+    spools = [spool_entry(12)]
+    _, _, copied, marked, _ = _run_interactive(
+        monkeypatch, spools, ["12", "b", "y", "y", "q"],
+        url_base=None, spoolman="http://192.0.2.10:7912",
+    )
+    expected = build_image(spool_entry(12), url="http://192.0.2.10:7912/spool/show/12")
+    assert copied[0] == ", ".join(a2_commands(expected))
+    assert marked == [(12, "written")]
+
+
+def test_loopback_detection():
+    for url in (
+        "http://localhost:7912", "http://127.0.0.1:7912", "http://127.1.2.3:7912",
+        "http://[::1]:7912", "http://spooler.localhost:7912", "http://0.0.0.0:7912",
+    ):
+        assert tag_script.is_loopback_url(url), url
+    for url in ("http://192.0.2.10:7912", "https://spool.example.com", "http://spoolman:7912"):
+        assert not tag_script.is_loopback_url(url), url
 
 
 def test_interactive_requires_the_has_nfc_tag_extra_field(monkeypatch):
@@ -585,6 +609,27 @@ def test_url_only_plain_prints_twelve_commands(tmp_path):
     assert result.stdout.strip().count("A2:") == 12
     assert result.stdout.strip().startswith("A2:04:")
     assert "A2:0F:" in result.stdout
+
+
+def test_url_only_defaults_the_url_to_spoolman(tmp_path):
+    source = tmp_path / "spool.json"
+    source.write_text(json.dumps(spool()), encoding="utf-8")
+    out = tmp_path / "out"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--from-json", str(source), "--url-only",
+         "--spoolman", "http://192.0.2.10:7912", "--out-dir", str(out)],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    image = (out / "elegoo-tag-spool-12-url.bin").read_bytes()
+    assert b"192.0.2.10:7912/spool/show/12" in image
+
+
+def test_an_explicit_url_base_wins_over_a_loopback_spoolman():
+    args = interactive_args(
+        url_base="http://192.0.2.10:7912", spoolman="http://localhost:7912"
+    )
+    assert tag_script.phone_url_base(args) == "http://192.0.2.10:7912"
 
 
 def test_all_url_only_names_the_files_and_writes_only_the_ndef_pages(tmp_path):

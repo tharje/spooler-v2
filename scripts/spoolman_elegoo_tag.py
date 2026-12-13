@@ -31,17 +31,18 @@ Examples
     python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
         --spool-id 12 --write --link
 
-    # put a short Spoolman URL in the free NDEF area as well
-    python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
-        --spool-id 12 --url-base http://spoolman.local:7912 --write --link
+    # put a Spoolman URL in the free NDEF area as well; --url-base defaults to
+    # --spoolman, but the phone may need a different address
+    python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman:7912 \
+        --spool-id 12 --url-base https://spool.example.com --write --link
 
     # stock Elegoo tag: write only the NDEF URL and keep the factory block
     python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
-        --spool-id 12 --url-base http://spoolman.local:7912 --url-only
+        --spool-id 12 --url-only
 
     # interactive: newest spools first, A2 commands go to the clipboard
     python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
-        --url-base http://spoolman.local:7912 --interactive
+        --interactive
 
 Requires Python 3.10+ and only the standard library for the dry run.  --write
 needs nfcpy and a supported reader (ACR122U, PN532, RC-S380, ...):
@@ -52,6 +53,11 @@ Pages 0-3 (UID, BCC, lock bytes, capability container) and pages 40-44 (NTAG
 configuration) are never written.  Use an NTAG213 (native), NTAG215 or NTAG216.
 --url-only writes only pages 4-15, so a stock Elegoo tag keeps its factory
 filament block on pages 16-39.
+
+--url-base defaults to --spoolman.  Set it when the phone reaches Spoolman at
+another address (an external hostname, or a LAN address while --spoolman is
+localhost).  A loopback --spoolman is refused when --url-base is omitted,
+because the tag would only work on this machine.
 
 --interactive needs two Spoolman spool extra fields: has_nfc_tag (Boolean) and,
 optionally, nfc_tag_source (Choice factory/written) and nfc_tag_written_at
@@ -76,6 +82,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 # 180 bytes: a known-good Elegoo/NDEF tag image.  Only 0x10-0x9F are written.
 # Pages 0-3 in this template are placeholders; the real tag keeps its own UID.
@@ -225,6 +232,40 @@ def _has_word(text: str, word: str) -> bool:
 
 class TagError(Exception):
     """A clear, user-facing reason the tag cannot be built or written."""
+
+
+def is_loopback_url(url: str) -> bool:
+    """True when a phone could not reach this URL on the LAN."""
+    host = (urlparse(url).hostname or "").lower()
+    return (
+        host in {"localhost", "0.0.0.0", "::", "::1"}
+        or host.endswith(".localhost")
+        or host.startswith("127.")
+    )
+
+
+def phone_url_base(args) -> str:
+    """The address a phone tap should use: --url-base, else --spoolman.
+
+    --spoolman can be an internal address (localhost, a Docker service name);
+    --url-base is the address the phone actually reaches.  When only one is
+    given, the other modes use it, but a loopback address is refused because a
+    tag pointing at localhost is useless on a phone.
+    """
+    if args.url_base:
+        return args.url_base.rstrip("/")
+    base = (args.spoolman or "").rstrip("/")
+    if not base:
+        raise TagError(
+            "Pass --spoolman (or --url-base) so the tag can link to the spool"
+        )
+    if is_loopback_url(base):
+        raise TagError(
+            f"{base!r} is only reachable on this machine, so a phone tap would "
+            "fail. Pass --url-base with the address the phone uses, for example "
+            "--url-base http://192.0.2.10:7912"
+        )
+    return base
 
 
 def normalize_text(*parts: object) -> str:
@@ -984,11 +1025,7 @@ def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set
 def interactive(args, auth: tuple[str, str] | None, *, ask=input, say=print,
                 copy=copy_to_clipboard) -> int:
     """Tag spools one at a time, newest first, with A2 commands on the clipboard."""
-    if not args.url_base:
-        raise TagError(
-            "--interactive needs --url-base, so a phone tap opens the roll: "
-            "--url-base http://spoolman.local:7912"
-        )
+    args.url_base = phone_url_base(args)
     fields = fetch_spool_fields(args.spoolman, auth)
     require_tag_field(fields)
 
@@ -1125,7 +1162,9 @@ def main() -> int:
     parser.add_argument("--password", help="Spoolman basic-auth password")
     parser.add_argument("--material", help="override Elegoo base material (PLA, PETG, ...)")
     parser.add_argument("--subtype", help="override Elegoo subtype (PLA-CF, RAPID PETG, ...)")
-    parser.add_argument("--url-base", help="write this base + /spool/show/<id> as an NDEF URI")
+    parser.add_argument("--url-base",
+                        help="NDEF URL base + /spool/show/<id> (default: --spoolman; "
+                             "set it when the phone uses another address)")
     parser.add_argument("--url-only", action="store_true",
                         help="write only the NDEF URL (pages 4-15); keep a stock "
                              "Elegoo tag's factory filament block")
@@ -1168,17 +1207,12 @@ def main() -> int:
             parser.error(
                 "--interactive cannot be combined with " + ", ".join(conflicts)
             )
-        if not args.url_base:
-            parser.error(
-                "--interactive needs --url-base, so a phone tap opens the roll "
-                "(for example --url-base http://spoolman.local:7912)"
-            )
         return interactive(args, auth)
 
-    if args.url_only and not args.url_base:
-        parser.error("--url-only needs --url-base, so the tag links to the spool")
     if args.url_only and args.read:
         parser.error("--url-only cannot be combined with --read")
+    if args.url_only:
+        args.url_base = phone_url_base(args)
 
     if args.all:
         if args.read:
