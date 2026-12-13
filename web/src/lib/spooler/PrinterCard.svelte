@@ -81,7 +81,7 @@
 				class="inline-flex items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5 text-2xs font-semibold whitespace-nowrap text-warning hover:underline sm:px-2"
 				aria-label="Firmware {p.firmware_version} has not been tested with this version of Spooler. Report it on GitHub."
 				title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">
-				<TriangleAlert class="size-3" /><span class="hidden sm:inline">fw {p.firmware_version} untested</span>
+				<TriangleAlert class="size-3" /><span class="hidden sm:inline">fw {p.firmware_version} </span>untested
 			</a>
 		{/if}
 		<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
