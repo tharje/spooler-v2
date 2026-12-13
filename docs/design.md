@@ -73,8 +73,8 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 - **One radius family:** cards are 12 px; blocks and controls inside them are 8 px; pills are only
   for a state or a badge (status, warning, progress). Circles are for round objects (a reel, the
   status dot).
-- **An outline means a control or something to look at.** Information surfaces are a soft fill
-  without a border; a surface earns its border only for state (the active spool slot, a warning).
+- **An outline or a fill means a control or something to look at.** A pressable surface stays quiet
+  (no border, no fill) until hover; state adds the highlight (the active spool slot, a warning).
 
 ## Components
 
