@@ -35,6 +35,14 @@ Examples
     python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
         --spool-id 12 --url-base http://spoolman.local:7912 --write --link
 
+    # stock Elegoo tag: write only the NDEF URL and keep the factory block
+    python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
+        --spool-id 12 --url-base http://spoolman.local:7912 --url-only
+
+    # interactive: newest spools first, A2 commands go to the clipboard
+    python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
+        --url-base http://spoolman.local:7912 --interactive
+
 Requires Python 3.10+ and only the standard library for the dry run.  --write
 needs nfcpy and a supported reader (ACR122U, PN532, RC-S380, ...):
 
@@ -42,6 +50,15 @@ needs nfcpy and a supported reader (ACR122U, PN532, RC-S380, ...):
 
 Pages 0-3 (UID, BCC, lock bytes, capability container) and pages 40-44 (NTAG
 configuration) are never written.  Use an NTAG213 (native), NTAG215 or NTAG216.
+--url-only writes only pages 4-15, so a stock Elegoo tag keeps its factory
+filament block on pages 16-39.
+
+--interactive needs two Spoolman spool extra fields: has_nfc_tag (Boolean) and,
+optionally, nfc_tag_source (Choice factory/written) and nfc_tag_written_at
+(Text).  Add them under Settings -> Extra Fields -> Spools.  Writing a tag
+copies the A2 commands to the clipboard, ready for NFC Tools on a phone; it
+asks before marking the spool in Spoolman.  A spool whose filament already has
+a tagged spool is skipped: use m to move that tag to the replacement.
 """
 
 from __future__ import annotations
@@ -49,12 +66,15 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import unicodedata
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 # 180 bytes: a known-good Elegoo/NDEF tag image.  Only 0x10-0x9F are written.
@@ -73,6 +93,19 @@ TEMPLATE = bytes.fromhex(
     "00000000000000000000000000000000"
     "BD040000"
 )
+
+# Pages 4-15 hold the lock-control TLV and the free NDEF area.  16-39 are the
+# Elegoo filament block, which a stock Elegoo tag already carries.
+NDEF_PAGES = range(4, 16)
+FULL_PAGES = range(4, 40)
+
+# Spoolman spool extra fields.  has_nfc_tag is required; the other two are used
+# when they are defined (Spoolman refuses unknown extra fields).
+TAG_FIELD = "has_nfc_tag"
+TAG_SOURCE_FIELD = "nfc_tag_source"
+TAG_WRITTEN_AT_FIELD = "nfc_tag_written_at"
+TAG_SOURCE_FACTORY = "factory"
+TAG_SOURCE_WRITTEN = "written"
 
 # Elegoo material codes (32-bit, big-endian).
 MATERIAL_CODES = {
@@ -419,11 +452,12 @@ def build_image(
     return bytes(image)
 
 
-def a2_commands(image: bytes) -> list[str]:
-    """One A2 page-write command per page 4..39 (the full user area)."""
+def a2_commands(image: bytes, *, url_only: bool = False) -> list[str]:
+    """One A2 page-write command per page 4..15 (URL only) or 4..39 (full tag)."""
+    pages = NDEF_PAGES if url_only else FULL_PAGES
     return [
         f"A2:{page:02X}:{image[page * 4 : page * 4 + 4].hex().upper()}"
-        for page in range(4, 40)
+        for page in pages
     ]
 
 
@@ -459,7 +493,7 @@ def tag_slug(spool: dict, image: bytes) -> str:
 
 
 def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
-                  subtype: str | None = None) -> str:
+                  subtype: str | None = None, url_only: bool = False) -> str:
     filament = spool.get("filament") or {}
     base, picked_subtype, mat_code, sub_code = pick_material(spool)
     if material:
@@ -477,14 +511,115 @@ def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
         x for x in ((filament.get("vendor") or {}).get("name"), filament.get("material"),
                     filament.get("name")) if x
     )
+    block = (
+        "pages 4-15 (NDEF URL only; factory block 16-39 untouched)"
+        if url_only
+        else "pages 16-39 (0x40-0x9F)"
+    )
     return (
         f"Spool {spool.get('id')}: {name or '(unnamed)'}\n"
         f"  material: {base} (0x{mat_code:08X}), subtype: {picked_subtype} (0x{sub_code:04X})\n"
         f"  colour:   #{r:02X}{g:02X}{b:02X}\n"
         f"  nozzle:   {low}-{high} C\n"
         f"  weight:   {weight} g, diameter {diameter / 100:.2f} mm\n"
-        f"  block:    pages 16-39 (0x40-0x9F)"
+        f"  block:    {block}"
     )
+
+
+def spool_extra(spool: dict) -> dict:
+    extra = spool.get("extra")
+    return extra if isinstance(extra, dict) else {}
+
+
+def extra_value(spool: dict, key: str, default=None):
+    """Decode one Spoolman extra value.
+
+    Spoolman puts every extra value on the wire as a JSON-encoded string, e.g.
+    ``{"has_nfc_tag": "true"}`` for a Boolean and ``"\\"factory\\""`` for a
+    Choice.  Raw values are accepted too, so hand-written fixtures still work.
+    """
+    raw = spool_extra(spool).get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+
+def spool_has_tag(spool: dict) -> bool:
+    return bool(extra_value(spool, TAG_FIELD, False))
+
+
+def spool_tag_source(spool: dict) -> str | None:
+    value = extra_value(spool, TAG_SOURCE_FIELD)
+    return str(value) if value else None
+
+
+def filament_key(spool: dict) -> tuple | None:
+    """What makes two spools the same filament; None when Spoolman gives nothing."""
+    filament = spool.get("filament") or {}
+    if filament.get("id") is not None:
+        return ("id", filament.get("id"))
+    profile = normalize_text(filament.get("material"), filament.get("name"))
+    if not profile:
+        return None
+    colour = str(filament.get("color_hex") or filament.get("multi_color_hexes") or "")
+    return ("profile", profile, colour.lstrip("#")[:6].upper())
+
+
+def tagged_spool_for(spools: list[dict], spool: dict) -> dict | None:
+    """The spool whose tag already covers this filament, if any."""
+    key = filament_key(spool)
+    if key is None:
+        return None
+    spool_id = int(spool.get("id") or 0)
+    for other in spools:
+        if int(other.get("id") or 0) == spool_id:
+            continue
+        if spool_has_tag(other) and filament_key(other) == key:
+            return other
+    return None
+
+
+def newest_first(spools: list[dict]) -> list[dict]:
+    """Newest Spoolman 'registered' timestamp first; ties by newest id."""
+    return sorted(
+        spools,
+        key=lambda item: (str(item.get("registered") or ""), int(item.get("id") or 0)),
+        reverse=True,
+    )
+
+
+def spool_line(spool: dict) -> str:
+    filament = spool.get("filament") or {}
+    vendor = (filament.get("vendor") or {}).get("name")
+    descriptor = " ".join(
+        str(part) for part in (vendor, filament.get("material"), filament.get("name")) if part
+    ) or "(unnamed filament)"
+    colour = str(filament.get("color_hex") or "").lstrip("#")[:6].upper()
+    suffix = f"  #{colour}" if len(colour) == 6 else ""
+    return f"{int(spool.get('id') or 0):>4}  {descriptor}{suffix}"
+
+
+def spool_status(spool: dict, spools: list[dict]) -> str:
+    if spool_has_tag(spool):
+        source = spool_tag_source(spool)
+        return f"tag ({source})" if source else "tag"
+    other = tagged_spool_for(spools, spool)
+    if other is not None:
+        return f"tag on #{int(other.get('id') or 0)}"
+    return ""
+
+
+def print_menu(spools: list[dict], say=print) -> None:
+    say("\nSpoolman spools, newest registered first:")
+    for spool in spools:
+        status = spool_status(spool, spools)
+        suffix = f"  [{status}]" if status else ""
+        say(f"  {spool_line(spool)}{suffix}")
 
 
 def _request(url: str, *, auth: tuple[str, str] | None, method: str = "GET",
@@ -537,23 +672,24 @@ def fetch_spools(base_url: str, auth: tuple[str, str] | None) -> list[dict]:
     return data
 
 
-def write_tag(image: bytes, reader: str) -> str:
+def write_tag(image: bytes, reader: str, *, url_only: bool = False) -> str:
     try:
         import nfc
         import nfc.tag.tt2
     except ImportError as exc:
         raise TagError("--write needs nfcpy: venv/bin/pip install nfcpy") from exc
 
+    pages = NDEF_PAGES if url_only else FULL_PAGES
     print(f"Waiting for a tag on {reader} ...", file=sys.stderr)
     with nfc.ContactlessFrontend(reader) as clf:
         tag = clf.connect(rdwr={"on-connect": lambda tag: False, "targets": ["106A"]})
         if not isinstance(tag, nfc.tag.tt2.Type2Tag):
             raise TagError(f"Not a Type 2 tag (got {type(tag).__name__}); use NTAG213/215/216")
         uid = tag.identifier.hex().upper()
-        for page in range(4, 40):
+        for page in pages:
             tag.write(page, image[page * 4 : page * 4 + 4])
         # Read back the whole written area in 4-page chunks.
-        for page in range(4, 40, 4):
+        for page in range(pages.start, pages.stop, 4):
             got = bytes(tag.read(page))
             want = image[page * 4 : (page + 4) * 4]
             if got[: len(want)] != want:
@@ -598,6 +734,310 @@ def link_tag(base_url: str, spool_id: int, uid: str,
         raise TagError(f"Spoolman refused to link the tag (HTTP {status}): {reply[:300]!r}")
 
 
+def fetch_spool_fields(base_url: str, auth: tuple[str, str] | None) -> set[str]:
+    """The extra-field keys Spoolman accepts for spools."""
+    status, body = _request(
+        f"{base_url.rstrip('/')}/api/v1/field/spool", auth=auth
+    )
+    if status != 200:
+        raise TagError(
+            f"Spoolman answered HTTP {status} for its spool extra fields. "
+            "In Spoolman open Settings -> Extra Fields -> Spools and add "
+            f"{TAG_FIELD} as Boolean (Spoolman 0.22 or newer), then try again."
+        )
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise TagError(f"Spoolman returned invalid JSON for its extra fields: {exc}") from exc
+    if not isinstance(data, list):
+        raise TagError("Spoolman's spool extra-field list is not a JSON array")
+    return {
+        str(field["key"])
+        for field in data
+        if isinstance(field, dict) and field.get("key")
+    }
+
+
+def require_tag_field(fields: set[str]) -> None:
+    if TAG_FIELD not in fields:
+        raise TagError(
+            f"Spoolman has no spool extra field {TAG_FIELD!r}. In Spoolman open "
+            "Settings -> Extra Fields -> Spools and add it as Boolean. Optionally "
+            f"add {TAG_SOURCE_FIELD} (Choice: {TAG_SOURCE_FACTORY}, {TAG_SOURCE_WRITTEN}) "
+            f"and {TAG_WRITTEN_AT_FIELD} (Text). Then try again."
+        )
+
+
+def _now_iso() -> str:
+    return (
+        datetime.now(UTC).replace(microsecond=0).isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def patch_spool_extra(base_url: str, spool_id: int, extra: dict,
+                      auth: tuple[str, str] | None) -> None:
+    """PATCH only these extra keys; Spoolman 0.22+ merges them per key."""
+    body = json.dumps({"extra": extra}).encode()
+    status, reply = _request(
+        f"{base_url.rstrip('/')}/api/v1/spool/{spool_id}",
+        auth=auth, method="PATCH", body=body,
+    )
+    if not 200 <= status < 300:
+        raise TagError(
+            f"Spoolman refused to update spool {spool_id} (HTTP {status}): "
+            f"{reply[:300]!r}"
+        )
+
+
+def mark_spool_tagged(base_url: str, spool_id: int, source: str, fields: set[str],
+                      auth: tuple[str, str] | None, *, when: str | None = None) -> None:
+    # Spoolman's extra values are JSON-encoded strings on the wire.
+    extra: dict = {TAG_FIELD: json.dumps(True)}
+    if TAG_SOURCE_FIELD in fields:
+        extra[TAG_SOURCE_FIELD] = json.dumps(source)
+    if TAG_WRITTEN_AT_FIELD in fields:
+        extra[TAG_WRITTEN_AT_FIELD] = json.dumps(when or _now_iso())
+    patch_spool_extra(base_url, spool_id, extra, auth)
+
+
+def mark_spool_untagged(base_url: str, spool_id: int,
+                        auth: tuple[str, str] | None) -> None:
+    # A JSON-encoded false works on every Spoolman version that has extra fields;
+    # null (clear) only exists in newer releases.
+    patch_spool_extra(base_url, spool_id, {TAG_FIELD: json.dumps(False)}, auth)
+
+
+def clipboard_command() -> list[str] | None:
+    """The first available clipboard tool for this platform, if any."""
+    if sys.platform == "darwin":
+        candidates = (("pbcopy",),)
+    elif os.name == "nt":
+        candidates = (("clip",), ("clip.exe",))
+    else:
+        candidates = (
+            ("wl-copy",),
+            ("xclip", "-selection", "clipboard"),
+            ("xsel", "--clipboard", "--input"),
+            ("clip.exe",),
+        )
+    for command in candidates:
+        if shutil.which(command[0]):
+            return list(command)
+    return None
+
+
+def copy_to_clipboard(text: str) -> str | None:
+    """Copy text; return the command used, or None when no tool worked."""
+    command = clipboard_command()
+    if command is None:
+        return None
+    try:
+        subprocess.run(command, input=text, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return " ".join(command)
+
+
+def _prompt(ask, text: str) -> str:
+    try:
+        return ask(text)
+    except EOFError:
+        return ""
+
+
+def _yes(answer: str) -> bool:
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _pick_spool(candidates: list[dict], ask, say, prompt: str) -> dict | None:
+    answer = _prompt(ask, prompt).strip()
+    if not answer:
+        return None
+    try:
+        wanted = int(answer)
+    except ValueError:
+        say("Enter a spool id, or leave it empty to cancel.")
+        return None
+    for spool in candidates:
+        if int(spool.get("id") or 0) == wanted:
+            return spool
+    say(f"Spool {wanted} is not in this list.")
+    return None
+
+
+def _tag_kind(args, ask) -> tuple[bool, str]:
+    """Return (url_only, nfc_tag_source)."""
+    if args.url_only:
+        return True, TAG_SOURCE_FACTORY
+    answer = _prompt(
+        ask,
+        "Tag type: [b]lank NTAG (full Elegoo block) or [s]tock Elegoo "
+        "(keep factory block)? [b] ",
+    ).strip().lower()
+    if answer.startswith("s"):
+        return True, TAG_SOURCE_FACTORY
+    return False, TAG_SOURCE_WRITTEN
+
+
+def write_spool(spool: dict, args, auth: tuple[str, str] | None, fields: set[str],
+                *, ask=input, say=print, copy=copy_to_clipboard) -> None:
+    spool_id = int(spool.get("id") or 0)
+    url = f"{args.url_base.rstrip('/')}/spool/show/{spool_id}"
+    url_only, source = _tag_kind(args, ask)
+    image = build_image(spool, url=url)
+    say("\n" + spool_summary(spool, image, url_only=url_only))
+    say(f"  NDEF URL: {url}")
+    if not _yes(_prompt(ask, f"Write spool #{spool_id} to this tag? [y/N] ")):
+        say("Skipped.")
+        return
+
+    commands = a2_commands(image, url_only=url_only)
+    via = copy(", ".join(commands))
+    if via:
+        say(f"Copied {len(commands)} A2 commands to the clipboard ({via}).")
+        say("Paste them into NFC Tools -> Advanced (A2), then write the tag.")
+    else:
+        say("Could not copy to the clipboard; paste these commands into NFC Tools:")
+        say(", ".join(commands))
+    if not _yes(_prompt(ask, "Did the tag write correctly? [y/N] ")):
+        say("No marker written; the spool is unchanged.")
+        return
+
+    mark_spool_tagged(args.spoolman, spool_id, source, fields, auth)
+    extra = spool.setdefault("extra", {})
+    if isinstance(extra, dict):
+        extra[TAG_FIELD] = json.dumps(True)
+        extra[TAG_SOURCE_FIELD] = json.dumps(source)
+    say(f"Spool #{spool_id} is now marked as tagged.")
+
+
+def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set[str],
+             *, ask=input, say=print, copy=copy_to_clipboard) -> None:
+    tagged = [spool for spool in spools if spool_has_tag(spool)]
+    if not tagged:
+        say("No spool is marked as tagged; nothing to move.")
+        return
+    say("\nTagged spools:")
+    for spool in tagged:
+        say(f"  {spool_line(spool)}")
+
+    source_spool = _pick_spool(tagged, ask, say, "Move the tag from which spool id? ")
+    if source_spool is None:
+        return
+    source_id = int(source_spool.get("id") or 0)
+    key = filament_key(source_spool)
+    targets = [
+        spool for spool in spools
+        if not spool_has_tag(spool)
+        and int(spool.get("id") or 0) != source_id
+        and key is not None
+        and filament_key(spool) == key
+    ]
+    if not targets:
+        say(
+            f"No untagged spool has the same filament as #{source_id}. "
+            "Add the replacement spool first."
+        )
+        return
+    say(f"\nIdentical replacement spools for #{source_id}, newest first:")
+    for spool in targets:
+        say(f"  {spool_line(spool)}")
+    target = _pick_spool(targets, ask, say, "Move the tag to which spool id? ")
+    if target is None:
+        return
+    target_id = int(target.get("id") or 0)
+    if not _yes(_prompt(
+        ask,
+        f"Move the tag from #{source_id} to #{target_id}? "
+        "Only the NDEF URL is rewritten. [y/N] ",
+    )):
+        say("Skipped.")
+        return
+
+    url = f"{args.url_base.rstrip('/')}/spool/show/{target_id}"
+    commands = a2_commands(build_image(target, url=url), url_only=True)
+    via = copy(", ".join(commands))
+    if via:
+        say(f"Copied {len(commands)} A2 commands to the clipboard ({via}).")
+        say("Paste them into NFC Tools -> Advanced (A2), then write the tag.")
+    else:
+        say("Could not copy to the clipboard; paste these commands into NFC Tools:")
+        say(", ".join(commands))
+    if not _yes(_prompt(ask, "Did the URL write correctly? [y/N] ")):
+        say("No marker moved; the spools are unchanged.")
+        return
+
+    source = spool_tag_source(source_spool) or TAG_SOURCE_WRITTEN
+    mark_spool_tagged(args.spoolman, target_id, source, fields, auth)
+    mark_spool_untagged(args.spoolman, source_id, auth)
+    source_extra = source_spool.setdefault("extra", {})
+    target_extra = target.setdefault("extra", {})
+    if isinstance(source_extra, dict):
+        source_extra[TAG_FIELD] = json.dumps(False)
+    if isinstance(target_extra, dict):
+        target_extra[TAG_FIELD] = json.dumps(True)
+        target_extra[TAG_SOURCE_FIELD] = json.dumps(source)
+    say(f"Moved the tag marker from #{source_id} to #{target_id}.")
+
+
+def interactive(args, auth: tuple[str, str] | None, *, ask=input, say=print,
+                copy=copy_to_clipboard) -> int:
+    """Tag spools one at a time, newest first, with A2 commands on the clipboard."""
+    if not args.url_base:
+        raise TagError(
+            "--interactive needs --url-base, so a phone tap opens the roll: "
+            "--url-base http://spoolman.local:7912"
+        )
+    fields = fetch_spool_fields(args.spoolman, auth)
+    require_tag_field(fields)
+
+    spools = [
+        spool for spool in fetch_spools(args.spoolman, auth)
+        if args.include_archived or not spool.get("archived")
+    ]
+    spools = newest_first(spools)
+    if not spools:
+        raise TagError("Spoolman has no active spools to tag")
+
+    while True:
+        print_menu(spools, say)
+        choice = _prompt(ask, "\nSpool id, m to move a tag, q to quit: ").strip().lower()
+        if choice in ("", "q", "quit"):
+            return 0
+        if choice == "m":
+            try:
+                move_tag(spools, args, auth, fields, ask=ask, say=say, copy=copy)
+            except TagError as exc:
+                say(f"error: {exc}")
+            continue
+        try:
+            wanted = int(choice)
+        except ValueError:
+            say("Enter a spool id from the list, m, or q.")
+            continue
+        spool = next(
+            (item for item in spools if int(item.get("id") or 0) == wanted), None
+        )
+        if spool is None:
+            say(f"No spool {wanted} in the list.")
+            continue
+        if spool_has_tag(spool):
+            say(f"Spool {wanted} already has a tag. Use m to move it.")
+            continue
+        other = tagged_spool_for(spools, spool)
+        if other is not None:
+            say(
+                f"Spool {wanted} is not offered: its filament already has a tag on "
+                f"#{int(other.get('id') or 0)}. Use m to move that tag."
+            )
+            continue
+        try:
+            write_spool(spool, args, auth, fields, ask=ask, say=say, copy=copy)
+        except TagError as exc:
+            say(f"error: {exc}")
+
+
 def run_all(args, auth: tuple[str, str] | None) -> int:
     """Write one ready-to-paste A2 file and one .bin per Spoolman spool."""
     if args.spool_id:
@@ -631,10 +1071,10 @@ def run_all(args, auth: tuple[str, str] | None) -> int:
             if args.url_base:
                 url = f"{args.url_base.rstrip('/')}/spool/show/{sid}"
             image = build_image(spool, url=url)
-            stem = tag_slug(spool, image)
+            stem = tag_slug(spool, image) + ("-url" if args.url_only else "")
             a2_path = out_dir / f"{stem}.a2.txt"
             bin_path = out_dir / f"{stem}.bin"
-            commands = a2_commands(image)
+            commands = a2_commands(image, url_only=args.url_only)
             a2_path.write_text(", ".join(commands) + "\n", encoding="ascii")
             bin_path.write_bytes(image)
 
@@ -674,8 +1114,11 @@ def main() -> int:
     parser.add_argument("--spool-id", type=int, help="Spoolman spool id")
     parser.add_argument("--all", action="store_true",
                         help="write one ready-to-paste A2 file and one .bin per spool")
+    parser.add_argument("--interactive", action="store_true",
+                        help="tag spools one at a time; A2 commands go to the clipboard")
     parser.add_argument("--include-archived", action="store_true",
-                        help="with --all, include archived spools (skipped by default)")
+                        help="with --all or --interactive, include archived spools "
+                             "(skipped by default)")
     parser.add_argument("--from-json", type=Path,
                         help="read the spool object from a JSON file instead of Spoolman")
     parser.add_argument("--user", help="Spoolman basic-auth user (reverse proxy)")
@@ -683,6 +1126,9 @@ def main() -> int:
     parser.add_argument("--material", help="override Elegoo base material (PLA, PETG, ...)")
     parser.add_argument("--subtype", help="override Elegoo subtype (PLA-CF, RAPID PETG, ...)")
     parser.add_argument("--url-base", help="write this base + /spool/show/<id> as an NDEF URI")
+    parser.add_argument("--url-only", action="store_true",
+                        help="write only the NDEF URL (pages 4-15); keep a stock "
+                             "Elegoo tag's factory filament block")
     parser.add_argument("--write", action="store_true", help="write the tag with nfcpy")
     parser.add_argument("--read", action="store_true", help="read a tag and dump its pages")
     parser.add_argument("--link", action="store_true", help="link the written UID to the spool")
@@ -701,6 +1147,38 @@ def main() -> int:
         args.no_files = True
 
     auth = (args.user, args.password) if args.user else None
+
+    if args.interactive:
+        conflicts = [
+            name for name, given in (
+                ("--spool-id", args.spool_id is not None),
+                ("--all", args.all),
+                ("--from-json", args.from_json is not None),
+                ("--read", args.read),
+                ("--plain", args.plain),
+                ("--no-files", args.no_files),
+                ("--a2-oneline", args.a2_oneline),
+                ("--write", args.write),
+                ("--link", args.link),
+                ("--material", args.material is not None),
+                ("--subtype", args.subtype is not None),
+            ) if given
+        ]
+        if conflicts:
+            parser.error(
+                "--interactive cannot be combined with " + ", ".join(conflicts)
+            )
+        if not args.url_base:
+            parser.error(
+                "--interactive needs --url-base, so a phone tap opens the roll "
+                "(for example --url-base http://spoolman.local:7912)"
+            )
+        return interactive(args, auth)
+
+    if args.url_only and not args.url_base:
+        parser.error("--url-only needs --url-base, so the tag links to the spool")
+    if args.url_only and args.read:
+        parser.error("--url-only cannot be combined with --read")
 
     if args.all:
         if args.read:
@@ -736,13 +1214,18 @@ def main() -> int:
         url = f"{args.url_base.rstrip('/')}/spool/show/{spool_id}"
     image = build_image(spool, url=url, material=args.material, subtype=args.subtype)
 
-    commands = a2_commands(image)
+    commands = a2_commands(image, url_only=args.url_only)
 
     if not args.plain:
-        print(spool_summary(spool, image, material=args.material, subtype=args.subtype))
+        print(spool_summary(spool, image, material=args.material, subtype=args.subtype,
+                            url_only=args.url_only))
         if url:
             print(f"  NDEF URL: {url}")
-        print("\nA2 page-write commands (pages 4-39 decimal = 04-27 hex, 36 commands):")
+        pages = "4-15 (URL only)" if args.url_only else "4-39"
+        print(
+            f"\nA2 page-write commands (pages {pages} decimal, "
+            f"{len(commands)} commands):"
+        )
 
     if args.a2_oneline:
         print(", ".join(commands))
@@ -752,7 +1235,7 @@ def main() -> int:
     if not args.no_files:
         out_dir = args.out_dir or Path(".")
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = f"elegoo-tag-spool-{spool_id}"
+        stem = f"elegoo-tag-spool-{spool_id}" + ("-url" if args.url_only else "")
         bin_path = out_dir / f"{stem}.bin"
         a2_path = out_dir / f"{stem}.a2.txt"
         bin_path.write_bytes(image)
@@ -760,7 +1243,7 @@ def main() -> int:
         print(f"Wrote {bin_path} and {a2_path}", file=sys.stderr)
 
     if args.write:
-        uid = write_tag(image, args.reader)
+        uid = write_tag(image, args.reader, url_only=args.url_only)
         print(f"Wrote and verified tag UID {uid}.", file=sys.stderr)
         if args.link:
             link_tag(args.spoolman, spool_id, uid, auth)

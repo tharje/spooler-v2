@@ -5,18 +5,28 @@ import subprocess
 import sys
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import scripts.spoolman_elegoo_tag as tag_script
 from scripts.spoolman_elegoo_tag import (
     DEFAULT_TEMPS,
     SUBTYPE_CODES,
     TagError,
     a2_commands,
     build_image,
+    copy_to_clipboard,
+    fetch_spool_fields,
+    mark_spool_tagged,
+    mark_spool_untagged,
+    newest_first,
     pick_material,
+    require_tag_field,
+    spool_has_tag,
     spool_summary,
     tag_slug,
+    tagged_spool_for,
 )
 
 
@@ -267,3 +277,334 @@ def test_all_keeps_going_after_a_bad_spool_and_exits_nonzero(tmp_path):
     assert len(list(out.glob("*.a2.txt"))) == 1
     assert "14" in result.stderr
     assert "no colour" in result.stderr
+
+
+# --- interactive spool tagging -------------------------------------------------
+
+
+def spool_entry(spool_id, *, filament_id=7, registered="2026-12-01T10:00:00Z",
+                tagged=False, source=None, archived=False, **filament):
+    item = spool(**filament)
+    item["id"] = spool_id
+    item["registered"] = registered
+    item["archived"] = archived
+    item["filament"]["id"] = filament_id
+    extra = {"has_nfc_tag": json.dumps(True)}
+    if source:
+        extra["nfc_tag_source"] = json.dumps(source)
+    item["extra"] = extra if tagged else {}
+    return item
+
+
+def interactive_args(**overrides):
+    values = {
+        "spoolman": "http://spoolman.local:7912",
+        "url_base": "http://spoolman.local:7912",
+        "include_archived": False,
+        "url_only": False,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def scripted_answers(answers):
+    remaining = iter(answers)
+
+    def ask(prompt):
+        return next(remaining)
+
+    return ask
+
+
+def test_url_only_covers_the_ndef_pages_and_leaves_the_filament_block_alone():
+    image = build_image(spool(), url="http://spoolman.local:7912/spool/show/12")
+    commands = a2_commands(image, url_only=True)
+    assert len(commands) == 12
+    assert commands[0].startswith("A2:04:")
+    assert commands[-1].startswith("A2:0F:")  # page 15 decimal
+    assert image[0x40] == 0x36  # page 16 and up stay out of the write list
+
+
+def test_spool_tag_marker_reads_the_extra_boolean():
+    assert spool_has_tag(spool_entry(12, tagged=True, source="factory"))
+    assert not spool_has_tag(spool_entry(12))
+    assert not spool_has_tag({**spool_entry(12), "extra": None})
+    # Spoolman's wire shape is a JSON-encoded string; "false" is not truthy.
+    assert spool_has_tag({**spool_entry(12), "extra": {"has_nfc_tag": "true"}})
+    assert not spool_has_tag({**spool_entry(12), "extra": {"has_nfc_tag": "false"}})
+    assert spool_has_tag({**spool_entry(12), "extra": {"has_nfc_tag": True}})
+
+
+def test_a_spool_is_skipped_when_the_same_filament_already_has_a_tag():
+    tagged = spool_entry(12, tagged=True)
+    replacement = spool_entry(13)
+    other_filament = spool_entry(14, filament_id=8)
+    spools = [tagged, replacement, other_filament]
+
+    assert tagged_spool_for(spools, replacement)["id"] == 12
+    assert tagged_spool_for(spools, other_filament) is None
+    assert tagged_spool_for(spools, tagged) is None
+
+
+def test_newest_registered_spool_comes_first():
+    older = spool_entry(12, registered="2026-11-01T10:00:00Z")
+    newer = spool_entry(13, registered="2026-12-01T10:00:00Z")
+    no_date = spool_entry(14, registered=None)
+
+    assert [item["id"] for item in newest_first([older, no_date, newer])] == [13, 12, 14]
+
+
+def test_spoolman_extra_fields_are_fetched_and_has_nfc_tag_is_required(monkeypatch):
+    def fake_request(url, *, auth, method="GET", body=None, timeout=10):
+        assert url == "http://spoolman.local:7912/api/v1/field/spool"
+        assert method == "GET"
+        return 200, json.dumps([
+            {"key": "has_nfc_tag", "field_type": "boolean"},
+            {"key": "nfc_tag_source", "field_type": "choice"},
+        ]).encode()
+
+    monkeypatch.setattr(tag_script, "_request", fake_request)
+    fields = fetch_spool_fields("http://spoolman.local:7912", None)
+    assert fields == {"has_nfc_tag", "nfc_tag_source"}
+    require_tag_field(fields)
+    with pytest.raises(TagError, match="has_nfc_tag"):
+        require_tag_field({"something_else"})
+
+
+def test_marking_a_tag_patches_only_the_defined_extra_fields(monkeypatch):
+    seen = {}
+
+    def fake_request(url, *, auth, method="GET", body=None, timeout=10):
+        seen.update(url=url, method=method, body=body)
+        return 200, b"{}"
+
+    monkeypatch.setattr(tag_script, "_request", fake_request)
+    mark_spool_tagged(
+        "http://spoolman.local:7912", 12, "written",
+        {"has_nfc_tag", "nfc_tag_source"}, None, when="2026-12-13T12:00:00Z",
+    )
+    assert seen["url"] == "http://spoolman.local:7912/api/v1/spool/12"
+    assert seen["method"] == "PATCH"
+    assert json.loads(seen["body"]) == {
+        "extra": {
+            "has_nfc_tag": "true",
+            "nfc_tag_source": json.dumps("written"),
+        }
+    }
+
+    mark_spool_untagged("http://spoolman.local:7912", 12, None)
+    assert json.loads(seen["body"]) == {"extra": {"has_nfc_tag": "false"}}
+
+
+def test_marking_a_tag_includes_the_timestamp_when_the_field_exists(monkeypatch):
+    seen = {}
+
+    def fake_request(url, *, auth, method="GET", body=None, timeout=10):
+        seen["body"] = body
+        return 200, b"{}"
+
+    monkeypatch.setattr(tag_script, "_request", fake_request)
+    mark_spool_tagged(
+        "http://spoolman.local:7912", 12, "factory",
+        {"has_nfc_tag", "nfc_tag_written_at"}, None, when="2026-12-13T12:00:00Z",
+    )
+    assert json.loads(seen["body"])["extra"] == {
+        "has_nfc_tag": "true",
+        "nfc_tag_written_at": json.dumps("2026-12-13T12:00:00Z"),
+    }
+
+
+def test_clipboard_uses_pbcopy_on_macos(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tag_script.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        tag_script.shutil, "which",
+        lambda name: "/usr/bin/pbcopy" if name == "pbcopy" else None,
+    )
+    monkeypatch.setattr(
+        tag_script.subprocess, "run",
+        lambda command, **kwargs: calls.append((command, kwargs)),
+    )
+    assert copy_to_clipboard("A2:04:00000000") == "pbcopy"
+    assert calls[0][0] == ["pbcopy"]
+    assert calls[0][1]["input"] == "A2:04:00000000"
+
+
+def test_clipboard_falls_back_to_xsel_on_linux(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tag_script.sys, "platform", "linux")
+    monkeypatch.setattr(tag_script.os, "name", "posix")
+    monkeypatch.setattr(
+        tag_script.shutil, "which",
+        lambda name: "/usr/bin/xsel" if name == "xsel" else None,
+    )
+    monkeypatch.setattr(
+        tag_script.subprocess, "run",
+        lambda command, **kwargs: calls.append((command, kwargs)),
+    )
+    assert copy_to_clipboard("A2:04:00000000") == "xsel --clipboard --input"
+    assert calls[0][0] == ["xsel", "--clipboard", "--input"]
+
+
+def test_clipboard_without_a_tool_returns_none(monkeypatch):
+    monkeypatch.setattr(tag_script.sys, "platform", "linux")
+    monkeypatch.setattr(tag_script.shutil, "which", lambda name: None)
+    assert copy_to_clipboard("A2:04:00000000") is None
+
+
+def _run_interactive(monkeypatch, spools, answers, *, fields=None, url_only=False):
+    said, copied, marked, untagged = [], [], [], []
+
+    monkeypatch.setattr(tag_script, "fetch_spools", lambda base, auth: spools)
+    monkeypatch.setattr(
+        tag_script, "fetch_spool_fields",
+        lambda base, auth: fields or {"has_nfc_tag", "nfc_tag_source", "nfc_tag_written_at"},
+    )
+    monkeypatch.setattr(
+        tag_script, "mark_spool_tagged",
+        lambda base, spool_id, source, keys, auth, **kw:
+            marked.append((spool_id, source)),
+    )
+    monkeypatch.setattr(
+        tag_script, "mark_spool_untagged",
+        lambda base, spool_id, auth: untagged.append(spool_id),
+    )
+
+    def copy(text):
+        copied.append(text)
+        return "test-clipboard"
+
+    result = tag_script.interactive(
+        interactive_args(url_only=url_only), None,
+        ask=scripted_answers(answers), say=said.append, copy=copy,
+    )
+    return result, said, copied, marked, untagged
+
+
+def test_interactive_copies_the_full_commands_and_marks_the_spool(monkeypatch):
+    spools = [spool_entry(12)]
+    result, said, copied, marked, _ = _run_interactive(
+        monkeypatch, spools, ["12", "b", "y", "y", "q"]
+    )
+    assert result == 0
+    assert len(copied) == 1
+    assert copied[0].count("A2:") == 36
+    assert marked == [(12, "written")]
+    assert any("now marked as tagged" in line for line in said)
+
+
+def test_interactive_url_only_skips_the_tag_kind_question(monkeypatch):
+    spools = [spool_entry(12)]
+    _, said, copied, marked, _ = _run_interactive(
+        monkeypatch, spools, ["12", "y", "y", "q"], url_only=True
+    )
+    assert copied[0].count("A2:") == 12
+    assert marked == [(12, "factory")]
+    assert any("factory block 16-39 untouched" in line for line in said)
+
+
+def test_interactive_shows_tag_on_the_spools_filament_and_does_not_offer_it(monkeypatch):
+    spools = [spool_entry(12, tagged=True, source="factory"), spool_entry(13)]
+    _, said, copied, marked, _ = _run_interactive(monkeypatch, spools, ["13", "q"])
+    assert copied == [] and marked == []
+    assert any("tag on #12" in line for line in said)
+    assert any("already has a tag on #12" in line for line in said)
+
+
+def test_interactive_no_at_the_confirm_returns_to_the_menu(monkeypatch):
+    spools = [spool_entry(12)]
+    _, said, copied, marked, _ = _run_interactive(
+        monkeypatch, spools, ["12", "b", "n", "q"]
+    )
+    assert copied == [] and marked == []
+    assert any("Skipped." in line for line in said)
+
+
+def test_interactive_write_failure_does_not_mark_the_spool(monkeypatch):
+    spools = [spool_entry(12)]
+    _, said, copied, marked, _ = _run_interactive(
+        monkeypatch, spools, ["12", "b", "y", "n", "q"]
+    )
+    assert len(copied) == 1
+    assert marked == []
+    assert any("No marker written" in line for line in said)
+
+
+def test_interactive_move_rewrites_only_the_url_and_moves_the_marker(monkeypatch):
+    spools = [
+        spool_entry(12, tagged=True, source="factory"),
+        spool_entry(13),
+    ]
+    _, said, copied, marked, untagged = _run_interactive(
+        monkeypatch, spools, ["m", "12", "13", "y", "y", "q"]
+    )
+    assert len(copied) == 1
+    assert copied[0].count("A2:") == 12
+    target = spool_entry(13)
+    expected = build_image(target, url="http://spoolman.local:7912/spool/show/13")
+    assert copied[0] == ", ".join(a2_commands(expected, url_only=True))
+    assert marked == [(13, "factory")]
+    assert untagged == [12]
+    assert any("Moved the tag marker from #12 to #13" in line for line in said)
+
+
+def test_interactive_requires_a_reachable_url_base(monkeypatch):
+    with pytest.raises(TagError, match="url-base"):
+        tag_script.interactive(interactive_args(url_base=None), None)
+
+
+def test_interactive_requires_the_has_nfc_tag_extra_field(monkeypatch):
+    monkeypatch.setattr(tag_script, "fetch_spools", lambda base, auth: [spool_entry(12)])
+    monkeypatch.setattr(
+        tag_script, "fetch_spool_fields", lambda base, auth: {"nfc_tag_source"}
+    )
+    with pytest.raises(TagError, match="has_nfc_tag"):
+        tag_script.interactive(interactive_args(), None)
+
+
+def test_url_only_needs_a_url(monkeypatch, tmp_path):
+    source = tmp_path / "spool.json"
+    source.write_text(json.dumps(spool()), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--from-json", str(source), "--plain",
+         "--url-only"],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+    assert result.returncode == 2
+    assert "--url-base" in result.stderr
+
+
+def test_url_only_plain_prints_twelve_commands(tmp_path):
+    source = tmp_path / "spool.json"
+    source.write_text(json.dumps(spool()), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--from-json", str(source), "--plain",
+         "--url-only", "--url-base", "http://192.0.2.10:7912", "--a2-oneline"],
+        capture_output=True, text=True, check=True, cwd=tmp_path,
+    )
+    assert result.stdout.strip().count("A2:") == 12
+    assert result.stdout.strip().startswith("A2:04:")
+    assert "A2:0F:" in result.stdout
+
+
+def test_all_url_only_names_the_files_and_writes_only_the_ndef_pages(tmp_path):
+    result, out = run_all(
+        tmp_path, [spool()], "--url-only", "--url-base", "http://192.0.2.10:7912"
+    )
+    assert result.returncode == 0
+    a2 = (out / "0012-prusament-petg-petg-pro-123457-url.a2.txt").read_text(
+        encoding="ascii"
+    )
+    assert a2.count("A2:") == 12
+
+
+def test_interactive_cannot_be_combined_with_the_batch_mode(tmp_path):
+    source = tmp_path / "spools.json"
+    source.write_text(json.dumps([spool()]), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--interactive", "--all",
+         "--url-base", "http://192.0.2.10:7912"],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+    assert result.returncode == 2
+    assert "--interactive cannot be combined" in result.stderr
