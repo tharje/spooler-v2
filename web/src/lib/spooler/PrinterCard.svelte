@@ -65,18 +65,21 @@
 			<span class="relative inline-flex size-2.5 rounded-full {p.connected ? 'bg-info' : 'bg-muted-foreground'}"></span>
 		</span>
 		<div class="min-w-0 flex-1">
-			<Card.Title class="text-sm break-words">{p.name}</Card.Title>
+			<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
 			<Card.Description class="flex flex-wrap items-center gap-x-1.5 text-xs">
 				<span class="break-words">{model(p)}</span>
-				{#if p.firmware_tested === false && p.firmware_version}
-					<a href={ISSUES_URL} target="_blank" rel="noopener" class="text-warning hover:underline"
-						title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">⚠ untested firmware</a>
-				{/if}
 				{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
 					<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="flex items-center gap-1 text-warning hover:underline" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
 				{/if}
 			</Card.Description>
 		</div>
+		{#if p.firmware_tested === false && p.firmware_version}
+			<a href={ISSUES_URL} target="_blank" rel="noopener"
+				class="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-2xs font-semibold whitespace-nowrap text-warning hover:underline"
+				title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">
+				<TriangleAlert class="size-3" />fw {p.firmware_version} untested
+			</a>
+		{/if}
 		<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
 		<Button variant="ghost" size="icon" class="size-8" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
 	</Card.Header>

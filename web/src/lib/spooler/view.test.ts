@@ -110,7 +110,7 @@ describe('doneAt', () => {
 
 describe('model and camera', () => {
 	it('names the machine and its firmware', () => {
-		expect(model(printer())).toBe('Centauri Carbon 2 · fw V1.1.25');
+		expect(model(printer())).toBe('Centauri Carbon 2');   // the firmware only shows untested
 		expect(model(printer({ attrs: {}, firmware_version: null }))).toBe('CC2');
 	});
 

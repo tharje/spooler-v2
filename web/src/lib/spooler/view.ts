@@ -174,8 +174,7 @@ export function faultText(f: Omit<Reason, 'kind' | 'initiated_by'>): string {
 }
 
 export function model(p: Printer): string {
-	const name = p.attrs?.MachineName || p.attrs?.Name || p.printer_type.toUpperCase();
-	return p.firmware_version ? `${name} · fw ${p.firmware_version}` : name;
+	return p.attrs?.MachineName || p.attrs?.Name || p.printer_type.toUpperCase();
 }
 
 export function cameraSrc(p: Printer): string | null {
