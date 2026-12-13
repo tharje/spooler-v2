@@ -4,7 +4,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
-	import { Clock, Layers, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb } from '@lucide/svelte';
+	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
@@ -28,6 +28,8 @@
 		live.picker = { printerId: p.id, trayId };
 	};
 	const done = $derived(doneAt(p));
+	// The same finish time without the "Done " prefix: a flag icon says it.
+	const eta = $derived(done ? done.replace(/^Done /, '') : null);
 	const pct = $derived(Math.round(p.progress ?? 0));
 	// The spools grow with the card, so a wide card's detail rail does not end in a large blank.
 	const reelSize = 'clamp(36px, 8cqi, 64px)';
@@ -145,11 +147,23 @@
 						<span class="flex items-center justify-center gap-1.5"><Layers class="size-3.5" />{p.layer} / {p.total_layer}</span>
 						<span class="flex items-center justify-end gap-1.5"><Clock class="size-3.5" />{active ? duration(p.time_remaining) : '—'}</span>
 					</div>
-					{#if done || used || pz.next || isPaused(p)}
+					{#if used || eta}
+						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+							{#if used}
+								<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{used}</span>
+							{:else}
+								<span></span>
+							{/if}
+							{#if eta}
+								<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><Flag class="size-3.5" />{eta}</span>
+							{:else}
+								<span></span>
+							{/if}
+						</div>
+					{/if}
+					{#if pz.next || isPaused(p)}
 						<div class="flex flex-wrap gap-1.5 text-xs">
-							{#if isPaused(p)}<Badge variant="outline">Paused — finish time updates when print resumes</Badge>
-							{:else if done}<Badge variant="outline">{done}</Badge>{/if}
-							{#if used}<Badge variant="outline">{used}</Badge>{/if}
+							{#if isPaused(p)}<Badge variant="outline">Paused — finish time updates when print resumes</Badge>{/if}
 							{#if pz.next}
 								<Badge variant="outline" class="border-warning/40 text-warning">
 									Pause at layer {pz.next.layer}{pz.next.eta != null ? ` · ~${duration(pz.next.eta)}` : ''}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
