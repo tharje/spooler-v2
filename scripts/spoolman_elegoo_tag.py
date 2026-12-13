@@ -1088,6 +1088,11 @@ def _yes(answer: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def _yes_default(answer: str) -> bool:
+    """An empty answer means yes; only an explicit no declines."""
+    return not answer.strip() or _yes(answer)
+
+
 def _pick_spool(candidates: list[dict], ask, say, prompt: str) -> dict | None:
     answer = _prompt(ask, prompt).strip()
     if not answer:
@@ -1222,7 +1227,7 @@ def write_spool(spool: dict, spools: list[dict], args,
     say("\n" + spool_summary(spool, image, url_only=url_only, profile=profile,
                              colors=colors))
     say(f"  NDEF URL: {url}")
-    if not _yes(_prompt(ask, f"Write spool #{spool_id} to this tag? [y/N] ")):
+    if not _yes_default(_prompt(ask, f"Write spool #{spool_id} to this tag? [Y/n] ")):
         say("Skipped.")
         return
 
@@ -1234,7 +1239,7 @@ def write_spool(spool: dict, spools: list[dict], args,
     else:
         say("Could not copy to the clipboard; paste these commands into NFC Tools:")
         say(", ".join(commands))
-    if not _yes(_prompt(ask, "Did the tag write correctly? [y/N] ")):
+    if not _yes_default(_prompt(ask, "Did the tag write correctly? [Y/n] ")):
         say("No marker written; the spool is unchanged.")
         return
 
@@ -1307,7 +1312,7 @@ def move_tag(spools: list[dict], args, auth: tuple[str, str] | None, fields: set
     else:
         say("Could not copy to the clipboard; paste these commands into NFC Tools:")
         say(", ".join(commands))
-    if not _yes(_prompt(ask, "Did the URL write correctly? [y/N] ")):
+    if not _yes_default(_prompt(ask, "Did the URL write correctly? [Y/n] ")):
         say("No marker moved; the spools are unchanged.")
         return
 

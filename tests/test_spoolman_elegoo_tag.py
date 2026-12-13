@@ -667,6 +667,16 @@ def test_interactive_copies_the_full_commands_and_marks_the_spool(monkeypatch):
     assert any("now marked as tagged" in line for line in said)
 
 
+def test_interactive_enter_accepts_the_write_and_success_prompts(monkeypatch):
+    spools = [spool_entry(12)]
+    _, _, copied, marked, _, _ = _run_interactive(
+        monkeypatch, spools, ["12", "b", "", "", "q"]
+    )
+    assert len(copied) == 1
+    assert copied[0].count("A2:") == 36
+    assert marked == [(12, "written")]
+
+
 def test_interactive_url_only_skips_the_tag_kind_question(monkeypatch):
     spools = [spool_entry(12)]
     _, said, copied, marked, _, _ = _run_interactive(
@@ -779,6 +789,9 @@ def test_interactive_reports_a_missing_filament_field_without_saving(monkeypatch
     assert marked == [(9, "written")]
     assert saved == []
     assert any("Not saved" in line for line in said)
+
+
+def test_interactive_move_rewrites_only_the_url_and_moves_the_marker(monkeypatch):
     spools = [
         spool_entry(12, tagged=True, source="factory"),
         spool_entry(13),
@@ -794,6 +807,19 @@ def test_interactive_reports_a_missing_filament_field_without_saving(monkeypatch
     assert marked == [(13, "factory")]
     assert untagged == [12]
     assert any("Moved the tag marker from #12 to #13" in line for line in said)
+
+
+def test_interactive_enter_accepts_the_url_write_confirmation(monkeypatch):
+    spools = [
+        spool_entry(12, tagged=True, source="factory"),
+        spool_entry(13),
+    ]
+    _, _, copied, marked, untagged, _ = _run_interactive(
+        monkeypatch, spools, ["m", "12", "13", "y", "", "q"]
+    )
+    assert copied[0].count("A2:") == 12
+    assert marked == [(13, "factory")]
+    assert untagged == [12]
 
 
 def test_interactive_requires_a_reachable_url_base(monkeypatch):
