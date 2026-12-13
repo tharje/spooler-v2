@@ -70,6 +70,11 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 - **Corners:** `--radius` is 0.75 rem (12 px) for cards and dialogs; buttons and inputs are a step smaller. Swatches and status dots are round.
 - **Spacing:** the Tailwind 4 px scale. Cards have 16 px inside, 12–16 px between cards.
 - **Depth:** borders, not shadows. A dialog dims and blurs what is behind it.
+- **One radius family:** cards are 12 px; blocks and controls inside them are 8 px; pills are only
+  for a state or a badge (status, warning, progress). Circles are for round objects (a reel, the
+  status dot).
+- **An outline means a control or something to look at.** Information surfaces are a soft fill
+  without a border; a surface earns its border only for state (the active spool slot, a warning).
 
 ## Components
 

@@ -85,7 +85,7 @@
 			</a>
 		{/if}
 		<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
-		<Button variant="ghost" size="icon" class="size-8" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
+		<Button variant="ghost" size="icon" class="size-8 rounded-lg" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
 	</Card.Header>
 
 	{#if reason && p.state_reason}
@@ -224,7 +224,7 @@
 						<div class="slot-grid" class:two={canvas.length === 2}>
 							{#each canvas as s (s.n)}
 								<button
-									class="hover:bg-accent flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg border p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.ask || (s.unlinked && spoolman) ? 'border-warning/40 bg-warning/15' : ''} {s.empty ? 'opacity-50' : ''}"
+									class="hover:bg-accent flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-transparent bg-muted/40 p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.ask || (s.unlinked && spoolman) ? 'border-warning/40 bg-warning/15' : ''} {s.empty ? 'opacity-50' : ''}"
 									disabled={!spoolman}
 									title={s.ask ? `Which spool is in slot ${s.n}? Pick it` : s.unlinked && spoolman ? `Slot ${s.n} is loaded, but no spool is linked: its filament isn't tracked` : `Link a spool to slot ${s.n}`}
 									onclick={() => openPicker(s.n - 1)}

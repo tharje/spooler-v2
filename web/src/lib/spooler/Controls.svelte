@@ -42,7 +42,7 @@
 		<Button
 			variant="outline"
 			size="icon"
-			class="relative size-8 {powerState === 'on' ? 'border-success/60 bg-success/10' : ''} {autoOff ? 'animate-pulse border-warning/70' : ''}"
+			class="relative size-8 rounded-lg {powerState === 'on' ? 'border-success/60 bg-success/10' : ''} {autoOff ? 'animate-pulse border-warning/70' : ''}"
 			aria-label={power.label || 'Power'}
 			aria-pressed={powerState === 'on' ? true : powerState === 'off' ? false : 'mixed'}
 			title="{power.label || 'Power'}: {powerHint}"
@@ -54,14 +54,14 @@
 	{/if}
 
 	{#if printing}
-		<Button variant="secondary" size="sm" onclick={() => live.action(p.id, 'pause')}><Pause />Pause</Button>
+		<Button variant="secondary" size="sm" class="rounded-lg" onclick={() => live.action(p.id, 'pause')}><Pause />Pause</Button>
 	{:else if paused}
-		<Button size="sm" onclick={() => live.action(p.id, 'resume')}><Play />Resume</Button>
+		<Button size="sm" class="rounded-lg" onclick={() => live.action(p.id, 'resume')}><Play />Resume</Button>
 	{/if}
 
 	{#if printing || paused}
 		<AlertDialog.Root bind:open={confirmStop}>
-			<AlertDialog.Trigger class={buttonVariants({ variant: 'destructive', size: 'sm' })}><Square />Stop</AlertDialog.Trigger>
+			<AlertDialog.Trigger class={buttonVariants({ variant: 'destructive', size: 'sm', class: 'rounded-lg' })}><Square />Stop</AlertDialog.Trigger>
 			<AlertDialog.Content>
 				<AlertDialog.Header>
 					<AlertDialog.Title>Stop the print on {p.name}?</AlertDialog.Title>
@@ -82,9 +82,9 @@
 
 	{#if p.supports_light !== false}
 		<Button
-			variant="outline"
+			variant="ghost"
 			size="icon"
-			class="size-8 {lightOn ? 'border-warning/60 bg-warning/15' : ''}"
+			class="size-8 rounded-lg {lightOn ? 'bg-warning/15' : ''}"
 			disabled={!p.connected}
 			aria-pressed={lightOn}
 			aria-label={lightOn ? 'Light on' : 'Light off'}
@@ -96,7 +96,7 @@
 	{/if}
 
 	{#if live.controlAvailable(p)}
-		<Button variant="outline" size="icon" class="size-8" disabled={!p.connected} title="Advanced control" aria-label="Advanced control" onclick={() => (live.controlFor = p.id)}>
+		<Button variant="ghost" size="icon" class="size-8 rounded-lg" disabled={!p.connected} title="Advanced control" aria-label="Advanced control" onclick={() => (live.controlFor = p.id)}>
 			<SlidersHorizontal class="size-4" />
 		</Button>
 	{/if}
@@ -105,7 +105,7 @@
 {#if webhooks.length}
 	<div class="mt-2 flex flex-wrap gap-1.5">
 		{#each webhooks as b (b.id)}
-			<Button variant="secondary" size="sm" title={b.confirm ? 'Asks for confirmation' : undefined} onclick={() => live.runButton(b.id, p.id)}>{b.label}</Button>
+			<Button variant="secondary" size="sm" class="rounded-lg" title={b.confirm ? 'Asks for confirmation' : undefined} onclick={() => live.runButton(b.id, p.id)}>{b.label}</Button>
 		{/each}
 	</div>
 {/if}
