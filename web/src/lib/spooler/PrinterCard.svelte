@@ -225,11 +225,18 @@
 							{#if lastResult}<span class="text-muted-foreground text-xs">{lastResult}</span>{/if}
 						</div>
 						<div class="h-1.5" aria-hidden="true"></div>
+						<!-- Same slots as a running print: elapsed, layer, left; then the filament. -->
 						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-							<span class="flex items-center gap-1.5 whitespace-nowrap"><Clock class="size-3.5" />{lastWhen ?? '—'}</span>
-							<span class="flex items-center justify-center gap-1.5 whitespace-nowrap"><Timer class="size-3.5" />{last.print_time_s ? duration(last.print_time_s) : '—'}</span>
-							<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><SpoolIcon class="size-3.5" />{last.filament_g ? `${last.filament_g.toFixed(1)} g` : '—'}</span>
+							<span class="flex items-center gap-1.5 whitespace-nowrap"><Timer class="size-3.5" />{last.print_time_s ? duration(last.print_time_s) : '—'}</span>
+							<span class="flex items-center justify-center gap-1.5 whitespace-nowrap"><Layers class="size-3.5" />{last.current_layer != null && last.total_layers != null ? `${last.current_layer} / ${last.total_layers}` : '—'}</span>
+							<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><Clock class="size-3.5" />{lastWhen ?? '—'}</span>
 						</div>
+						{#if last.filament_g}
+							<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+								<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{last.filament_g.toFixed(1)} g</span>
+								<span></span>
+							</div>
+						{/if}
 					{:else}
 						<div class="flex items-baseline justify-between gap-3">
 							<span class="text-muted-foreground text-sm font-medium">No active print</span>
