@@ -1,0 +1,955 @@
+<!doctype html>
+<!--
+  PROTOTYPE — printer page layout. Throwaway; not production code.
+
+  Question: how should the printer page use desktop/tablet width, show the camera
+  as large as possible and put the CC2's four spools in a 2x2 layout?
+
+  Variants (bottom bar or ←/→):
+    A  Wide card: camera + progress left, 2x2 spools / temps / controls right.
+    B  Camera hero: full-width camera, details in a strip below.
+    C  Split dashboard: wide card plus queue / inbox / today beside it.
+       Exploratory only; not part of the minimal PR.
+    D  Hybrid: one printer = B, two or more = A (the likely default).
+
+  Controls: 1/2/3/6 printers, 360/768/1024/1440/1920 target width,
+  header Auto / Cards / Camera layout, light / dark.
+  Spool order matches the CC2: 1 top-left, 2 bottom-left, 3 bottom-right, 4 top-right.
+-->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spooler printer page — layout prototype</title>
+<style>
+  :root {
+    --bg: #0a0a0a;
+    --card: #141416;
+    --fg: #f5f5f5;
+    --muted: #9797a0;
+    --muted-bg: #242427;
+    --border: rgba(255, 255, 255, 0.1);
+    --primary: #f96119;
+    --info: #7bd0f9;
+    --success: #6ce5b5;
+    --warning: #fec84b;
+    --danger: #fda19e;
+    --sidebar: #0f0f11;
+    --radius: 12px;
+    --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  html[data-theme="light"] {
+    --bg: #fafafa;
+    --card: #ffffff;
+    --fg: #18181b;
+    --muted: #62626c;
+    --muted-bg: #f0f0f1;
+    --border: rgba(24, 24, 27, 0.12);
+    --primary: #ea5300;
+    --info: #0070ab;
+    --success: #007d50;
+    --warning: #ab5f00;
+    --danger: #cc2827;
+    --sidebar: #f4f4f5;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 12px 150px;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font);
+    overflow-x: auto;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    border: 0;
+    background: none;
+  }
+  .stage {
+    width: 1440px;
+    max-width: 100%;
+    margin: 0 auto;
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 0 0 1px var(--border), 0 18px 70px rgba(0, 0, 0, 0.35);
+  }
+  .app {
+    width: 100%;
+    min-height: 920px;
+    display: flex;
+    background: var(--bg);
+    container-type: inline-size;
+    position: relative;
+  }
+
+  /* navigation */
+  .sidebar {
+    display: none;
+    width: 240px;
+    flex: none;
+    flex-direction: column;
+    gap: 4px;
+    padding: 16px 12px;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 4px 8px 18px;
+    font-weight: 650;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 8px;
+    background: var(--primary);
+    position: relative;
+  }
+  .brand-mark::after {
+    content: "";
+    position: absolute;
+    inset: 7px;
+    border: 2px solid #fff;
+    border-radius: 50%;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 38px;
+    padding: 0 10px;
+    border-radius: 8px;
+    color: var(--muted);
+    white-space: nowrap;
+    font-size: 14px;
+  }
+  .nav-item.active { background: var(--muted-bg); color: var(--fg); }
+  .nav-item .glyph { width: 18px; text-align: center; flex: none; font-size: 15px; }
+  .nav-item .count { margin-left: auto; border-radius: 999px; background: var(--primary); color: #fff; font-size: 10px; padding: 1px 6px; }
+  .nav-spacer { flex: 1; }
+  .nav-foot { color: var(--muted); font-size: 11px; padding: 8px 10px; }
+
+  .main { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(8px);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+  .topbar .brand { padding: 0; font-size: 15px; flex: 1; }
+  .iconbtn {
+    width: 36px; height: 36px;
+    display: grid; place-items: center;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 17px;
+  }
+  .iconbtn:hover { background: var(--muted-bg); color: var(--fg); }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    position: sticky;
+    bottom: 0;
+    z-index: 6;
+  }
+  .tabs a {
+    text-decoration: none;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 7px 2px;
+    font-size: 10px;
+  }
+  .tabs a.active { color: var(--primary); }
+  .tabs .glyph { font-size: 17px; }
+
+  @container (min-width: 768px) {
+    .sidebar { display: flex; width: 72px; align-items: center; padding: 16px 8px; }
+    .sidebar .label, .sidebar .brand-name, .sidebar .count, .sidebar .nav-foot { display: none; }
+    .sidebar .brand { padding: 0 0 18px; justify-content: center; }
+    .sidebar .nav-item { justify-content: center; padding: 0; width: 44px; }
+    .sidebar .nav-spacer { flex: 1; }
+    .topbar, .tabs { display: none; }
+  }
+  @container (min-width: 1024px) {
+    .sidebar { width: 240px; align-items: stretch; padding: 16px 12px; }
+    .sidebar .label, .sidebar .brand-name, .sidebar .nav-foot { display: block; }
+    .sidebar .count { display: inline-block; }
+    .sidebar .brand { padding: 4px 8px 18px; justify-content: flex-start; }
+    .sidebar .nav-item { justify-content: flex-start; padding: 0 10px; width: auto; }
+  }
+
+  /* page */
+  .pagehead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 18px 20px 12px;
+  }
+  .pagehead h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+  .pagehead .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .pagehead .spacer { flex: 1; }
+  .pagehead .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+  .add-actions { display: flex; align-items: center; gap: 7px; }
+  .segmented {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--muted-bg);
+  }
+  .segmented button {
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.2;
+  }
+  .segmented button.active { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18); }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 0 11px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    font-size: 12px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .btn.primary { background: var(--primary); border-color: transparent; color: #fff; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 0 20px 14px;
+  }
+  .stat {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 9px 11px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .stat .glyph {
+    width: 30px; height: 30px;
+    display: grid; place-items: center;
+    border-radius: 8px;
+    background: var(--muted-bg);
+    color: var(--muted);
+    font-size: 15px;
+    flex: none;
+  }
+  .stat b { display: block; font-size: 14px; }
+  .stat span { display: block; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
+
+  @container (min-width: 1024px) {
+    .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  .content { padding: 0 20px 20px; }
+  .printers {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+  .app[data-density="many"] .printers {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  }
+  .empty-state {
+    grid-column: 1 / -1;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
+    padding: 34px 20px;
+    text-align: center;
+    color: var(--muted);
+    background: color-mix(in srgb, var(--muted-bg) 18%, transparent);
+  }
+  .empty-state .glyph { font-size: 30px; }
+  .empty-state b { display: block; color: var(--fg); margin: 8px 0 4px; font-size: 15px; }
+  .empty-state p { margin: 0; font-size: 12px; }
+
+  /* printer card */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    container-type: inline-size;
+    min-width: 0;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; position: relative; }
+  .dot.live { background: var(--info); }
+  .dot.live::after {
+    content: "";
+    position: absolute; inset: -3px;
+    border-radius: 50%;
+    border: 1px solid color-mix(in srgb, var(--info) 50%, transparent);
+  }
+  .card-title { min-width: 0; flex: 1; }
+  .card-title h3 { margin: 0; font-size: 13px; font-weight: 650; }
+  .card-title p { margin: 1px 0 0; color: var(--muted); font-size: 10px; line-height: 1.25; overflow-wrap: anywhere; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge.info { background: color-mix(in srgb, var(--info) 16%, transparent); color: var(--info); }
+  .badge.success { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+  .badge.warning { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
+  .badge.muted { background: var(--muted-bg); color: var(--muted); }
+  .badge.danger { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+  .card-head .iconbtn { width: 30px; height: 30px; font-size: 14px; }
+
+  .card-body { display: block; }
+  .camera-col { min-width: 0; }
+  .camera {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: radial-gradient(ellipse at 50% 48%, #2d343d 0%, #0b0e11 72%);
+  }
+  .camera::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.045) 1px, transparent 1px);
+    background-size: 7% 7%;
+    opacity: 0.5;
+  }
+  .cam-bed {
+    position: absolute;
+    left: 16%;
+    right: 16%;
+    top: 38%;
+    bottom: 16%;
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 7px;
+    background: linear-gradient(160deg, rgba(255,255,255,0.1), rgba(255,255,255,0.015));
+    transform: perspective(420px) rotateX(16deg);
+  }
+  .cam-bed::after {
+    content: "";
+    position: absolute;
+    inset: 19% 22%;
+    border: 1px dashed rgba(249, 97, 25, 0.7);
+    border-radius: 4px;
+    box-shadow: 0 0 24px rgba(249, 97, 25, 0.12);
+  }
+  .cam-live, .cam-res {
+    position: absolute;
+    top: 10px;
+    z-index: 2;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.55);
+    color: #fff;
+    padding: 2px 7px;
+    font-size: 9px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    backdrop-filter: blur(4px);
+  }
+  .cam-live { left: 10px; }
+  .cam-res { right: 10px; color: rgba(255,255,255,0.65); font-weight: 500; }
+  .cam-file {
+    position: absolute;
+    left: 10px;
+    bottom: 9px;
+    z-index: 2;
+    color: rgba(255,255,255,0.72);
+    font-size: 9px;
+    text-shadow: 0 1px 4px #000;
+    max-width: calc(100% - 20px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .camera.off { display: grid; place-items: center; background: #0c0e11; }
+  .camera.off::before, .camera.off .cam-bed { display: none; }
+  .cam-off { color: rgba(255,255,255,0.45); font-size: 12px; }
+
+  .print { padding: 10px 14px 12px; }
+  .print-top { display: flex; align-items: baseline; gap: 10px; }
+  .print-top strong { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+  .print-top span { color: var(--primary); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .bar { height: 5px; margin: 7px 0 8px; background: var(--muted-bg); border-radius: 999px; overflow: hidden; }
+  .bar span { display: block; height: 100%; background: var(--primary); border-radius: inherit; }
+  .meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; color: var(--muted); font-size: 10px; }
+  .meta span:nth-child(2) { text-align: center; }
+  .meta span:last-child { text-align: right; }
+
+  .detail-col { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .label { color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: 0.09em; text-transform: uppercase; margin-bottom: 5px; }
+
+  .spools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+  .spools.single { grid-template-columns: 1fr; }
+  /* The CC2's physical order: 1 top-left, 2 bottom-left, 3 bottom-right, 4 top-right. */
+  .spools .slot:nth-child(1) { grid-area: 1 / 1; }
+  .spools .slot:nth-child(2) { grid-area: 2 / 1; }
+  .spools .slot:nth-child(3) { grid-area: 2 / 2; }
+  .spools .slot:nth-child(4) { grid-area: 1 / 2; }
+  .spools.two .slot:nth-child(2) { grid-area: 1 / 2; }
+  .slot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 7px 6px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--muted-bg) 32%, transparent);
+    text-align: center;
+  }
+  .spools.single .slot { flex-direction: row; align-items: center; text-align: left; gap: 8px; }
+  .slot.active { border-color: color-mix(in srgb, var(--primary) 60%, var(--border)); background: color-mix(in srgb, var(--primary) 9%, transparent); }
+  .reel {
+    --c: #888;
+    position: relative;
+    width: 34px;
+    height: 34px;
+    flex: none;
+    border-radius: 50%;
+    border: 1px solid rgba(0,0,0,0.5);
+    background: radial-gradient(circle at 50% 50%, var(--card) 0 26%, var(--c) 27% 100%);
+  }
+  .reel::after { content: ""; position: absolute; inset: 39%; border-radius: 50%; background: var(--card); }
+  .reel span { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; color: #fff; font-size: 9px; font-weight: 700; text-shadow: 0 0 3px #000, 0 0 2px #000; }
+  .slot-text { min-width: 0; width: 100%; line-height: 1.22; }
+  .spools.single .slot-text { width: auto; }
+  .slot-text strong { display: block; font-size: 10px; overflow-wrap: anywhere; }
+  .slot-text span { display: block; color: var(--muted); font-size: 9px; overflow-wrap: anywhere; }
+
+  .temps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .temps > div { min-width: 0; padding-left: 9px; border-left: 1px solid var(--border); }
+  .temps > div:first-child { padding-left: 0; border-left: 0; }
+  .temps span { display: block; color: var(--muted); font-size: 8px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; }
+  .temps strong { display: block; font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .temps strong small { font-size: 10px; font-weight: 500; }
+  .temps em { display: block; color: var(--muted); font-size: 9px; font-style: normal; overflow-wrap: anywhere; }
+  .controls { display: flex; flex-wrap: wrap; gap: 5px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .controls .btn { min-height: 28px; padding: 0 8px; font-size: 10px; }
+
+  /* wide card: camera left, controls/spools right */
+  @container (min-width: 560px) {
+    .card-body { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(250px, 1fr); }
+    .camera-col { border-right: 1px solid var(--border); }
+  }
+
+  /* camera-first: camera full width, details in 1/2/3 columns */
+  .app[data-variant="B"] .card-body { display: block; }
+  .app[data-variant="B"] .camera-col { border-right: 0; }
+  .app[data-variant="B"] .detail-col { display: block; border-top: 1px solid var(--border); }
+  .app[data-variant="B"] .detail-col > * + * { margin-top: 14px; }
+  @container (min-width: 700px) {
+    .app[data-variant="B"] .detail-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .app[data-variant="B"] .detail-col > * + * { margin-top: 0; }
+    .app[data-variant="B"] .detail-col > :last-child { grid-column: 1 / -1; }
+    .app[data-variant="B"] .detail-col .temps,
+    .app[data-variant="B"] .detail-col .controls { border-top: 1px solid var(--border); padding-top: 10px; }
+  }
+  @container (min-width: 1080px) {
+    .app[data-variant="B"] .detail-col { grid-template-columns: 1.15fr 1fr 1fr; }
+    .app[data-variant="B"] .detail-col > :last-child { grid-column: auto; }
+    .app[data-variant="B"] .detail-col .temps,
+    .app[data-variant="B"] .detail-col .controls { border-top: 0; padding-top: 0; }
+  }
+
+  /* split dashboard */
+  .sidepanel { display: none; }
+  .content.has-side { display: grid; gap: 16px; }
+  @container (min-width: 1280px) {
+    .content.has-side { grid-template-columns: minmax(0, 1fr) 316px; align-items: start; }
+    .content.has-side .printers { grid-template-columns: 1fr; }
+    .sidepanel { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 16px; }
+  }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 13px; border-bottom: 1px solid var(--border); }
+  .panel-head h3 { margin: 0; flex: 1; font-size: 12px; font-weight: 650; }
+  .panel-head .badge { font-size: 9px; }
+  .panel-body { padding: 9px 13px 12px; display: flex; flex-direction: column; gap: 9px; }
+  .row { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+  .row .glyph { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border-radius: 6px; background: var(--muted-bg); color: var(--muted); font-size: 11px; }
+  .row div { min-width: 0; }
+  .row b { display: block; font-size: 11px; overflow-wrap: anywhere; }
+  .row small { display: block; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+  .mini-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding: 9px 13px 12px; }
+  .mini-stats div { text-align: center; border-left: 1px solid var(--border); }
+  .mini-stats div:first-child { border-left: 0; }
+  .mini-stats b { display: block; font-size: 15px; }
+  .mini-stats span { color: var(--muted); font-size: 9px; }
+
+  /* prototype controls */
+  .proto-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 100;
+    width: min(1120px, calc(100vw - 24px));
+    background: #ffffff;
+    color: #111111;
+    border: 2px dashed #111111;
+    border-radius: 12px;
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    font-size: 11px;
+  }
+  .proto-bar strong { font-size: 12px; }
+  .proto-bar .proto-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .proto-bar .proto-title .tag { background: #111; color: #fff; border-radius: 4px; padding: 1px 5px; font-size: 9px; letter-spacing: 0.08em; }
+  .proto-bar .group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .proto-bar .group > span:first-child { color: #666; min-width: 42px; }
+  .proto-bar button {
+    border: 1px solid #d4d4d4;
+    background: #f5f5f5;
+    color: #222;
+    border-radius: 5px;
+    padding: 3px 7px;
+    font-size: 10px;
+    line-height: 1.4;
+  }
+  .proto-bar button.active { background: #111; border-color: #111; color: #fff; }
+  .proto-bar .arrow { font-size: 16px; padding: 1px 9px; }
+  .proto-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .proto-row + .proto-row { border-top: 1px solid #e5e5e5; padding-top: 7px; }
+  .variant-name { min-width: 154px; }
+  .variant-name small { display: block; color: #777; font-size: 9px; }
+  .width-note { color: #777; font-size: 10px; margin-left: auto; }
+  @media (max-width: 720px) {
+    body { padding-bottom: 190px; }
+    .proto-bar { font-size: 10px; padding: 7px 8px; }
+    .proto-bar .group > span:first-child { min-width: 34px; }
+    .variant-name { min-width: 110px; }
+  }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="app" id="app" data-variant="A">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark"></span><span class="brand-name">Spooler</span></div>
+      <a class="nav-item active" href="#" onclick="return false"><span class="glyph">▣</span><span class="label">Printers</span></a>
+      <a class="nav-item" href="#" onclick="return false"><span class="glyph">≡</span><span class="label">Queue</span><span class="count">2</span></a>
+      <a class="nav-item" href="#" onclick="return false"><span class="glyph">◉</span><span class="label">Spools</span></a>
+      <a class="nav-item" href="#" onclick="return false"><span class="glyph">▥</span><span class="label">Stats</span></a>
+      <a class="nav-item" href="#" onclick="return false"><span class="glyph">⚙</span><span class="label">Service</span></a>
+      <span class="nav-spacer"></span>
+      <a class="nav-item" href="#" onclick="return false"><span class="glyph">⚙</span><span class="label">Settings</span></a>
+      <div class="nav-foot">2.5.0-beta.1</div>
+    </aside>
+
+    <div class="main">
+      <div class="topbar">
+        <button class="iconbtn" aria-label="Menu">☰</button>
+        <div class="brand"><span class="brand-mark"></span><span class="brand-name">Spooler</span></div>
+        <span style="color:var(--muted);font-size:12px">●</span>
+      </div>
+
+      <header class="pagehead">
+        <div>
+          <h1>Printers</h1>
+          <div class="sub">Sunday, 13 December · 13:42</div>
+        </div>
+        <span class="spacer"></span>
+        <div class="actions">
+          <div class="segmented" aria-label="Layout">
+            <button data-layout="auto" title="Automatic: wide cards where they fit, camera-first otherwise">Auto</button>
+            <button data-layout="cards" title="Cards: wide camera/details cards where they fit">Cards</button>
+            <button data-layout="camera" title="Camera: camera-first cards">Camera</button>
+          </div>
+          <span id="add-actions" class="add-actions">
+            <button class="btn">Discover</button>
+            <button class="btn primary">+ Add printer</button>
+          </span>
+        </div>
+      </header>
+
+      <section class="stats" id="stats"></section>
+      <div class="content" id="content">
+        <div class="printers" id="printers"></div>
+        <aside class="sidepanel" id="sidepanel"></aside>
+      </div>
+      <nav class="tabs" aria-label="Main">
+        <a class="active" href="#" onclick="return false"><span class="glyph">▣</span>Printers</a>
+        <a href="#" onclick="return false"><span class="glyph">≡</span>Queue</a>
+        <a href="#" onclick="return false"><span class="glyph">◉</span>Spools</a>
+        <a href="#" onclick="return false"><span class="glyph">▥</span>Stats</a>
+      </nav>
+    </div>
+  </div>
+</div>
+
+<div class="proto-bar" role="group" aria-label="Prototype controls">
+  <div class="proto-row">
+    <div class="proto-title"><span class="tag">PROTOTYPE</span><strong>Printer page layout</strong></div>
+    <span class="width-note" id="width-note"></span>
+  </div>
+  <div class="proto-row">
+    <button class="arrow" data-variant-prev aria-label="Previous variant">‹</button>
+    <div class="variant-name"><strong id="variant-label">A</strong><small id="variant-desc">Wide card</small></div>
+    <button class="arrow" data-variant-next aria-label="Next variant">›</button>
+    <span class="group"><span>Printers</span>
+      <button data-count="0">0</button><button data-count="1">1</button><button data-count="2">2</button><button data-count="3">3</button><button data-count="6">6</button>
+    </span>
+    <span class="group"><span>Width</span>
+      <button data-width="360">360</button><button data-width="768">768</button><button data-width="1024">1024</button><button data-width="1440">1440</button><button data-width="1920">1920</button>
+    </span>
+  </div>
+  <div class="proto-row">
+    <span class="group"><span>Theme</span>
+      <button data-theme="dark">Dark</button><button data-theme="light">Light</button>
+    </span>
+    <span style="color:#777">The header Auto / Cards / Camera is the proposed final toggle. ← → switches variants A–D for comparison; C is exploratory.</span>
+  </div>
+</div>
+
+<script>
+  const VARIANTS = {
+    A: "Wide card",
+    B: "Camera hero",
+    C: "Split dashboard",
+    D: "Hybrid: 1 camera hero, 2+ wide cards"
+  };
+  const COUNTS = [0, 1, 2, 3, 6];
+  const WIDTHS = [360, 768, 1024, 1440, 1920];
+
+  const params = new URLSearchParams(location.search);
+  const state = {
+    variant: VARIANTS[params.get("variant")] ? params.get("variant") : "D",
+    printers: COUNTS.includes(Number(params.get("printers"))) ? Number(params.get("printers")) : 1,
+    width: WIDTHS.includes(Number(params.get("width"))) ? Number(params.get("width")) : 1440,
+    theme: params.get("theme") === "light" ? "light" : "dark"
+  };
+
+  const stage = document.getElementById("stage");
+  const app = document.getElementById("app");
+  const printersEl = document.getElementById("printers");
+  const statsEl = document.getElementById("stats");
+  const contentEl = document.getElementById("content");
+  const sidepanelEl = document.getElementById("sidepanel");
+
+  const PALETTE = ["#202020", "#F2F2F2", "#C62828", "#8A8D91"];
+  const SLOT_NAMES = [
+    ["PETG", "Rapid PETG Black", 580, 1000, 58],
+    ["PLA", "PLA White", 820, 1000, 82],
+    ["PLA", "PLA Red", 390, 1000, 39],
+    ["PLA", "PLA+ Grey", 910, 1000, 91]
+  ];
+
+  function slotsFor(n, active = 0) {
+    return Array.from({ length: n }, (_, i) => ({
+      n: i + 1,
+      color: PALETTE[i % PALETTE.length],
+      material: SLOT_NAMES[i % SLOT_NAMES.length][0],
+      name: SLOT_NAMES[i % SLOT_NAMES.length][1],
+      grams: SLOT_NAMES[i % SLOT_NAMES.length][2],
+      total: SLOT_NAMES[i % SLOT_NAMES.length][3],
+      pct: SLOT_NAMES[i % SLOT_NAMES.length][4],
+      active: i === active
+    }));
+  }
+
+  function basePrinters() {
+    return [
+      {
+        name: "CC2", model: "Centauri Carbon 2", fw: "02.02.00.03",
+        state: "Printing", tone: "info", connected: true, camera: true,
+        file: "spice-drawer-1-1.gcode", progress: 62, layer: 111, layers: 180,
+        elapsed: "42m 37s", remaining: "26m 07s",
+        nozzle: 245.3, nozzleTarget: 245, bed: 69.9, bedTarget: 70,
+        chamber: 34, chamberTarget: 0, slots: slotsFor(4, 0)
+      },
+      {
+        name: "CC1", model: "Centauri Carbon", fw: "V1.4.49",
+        state: "Printing", tone: "info", connected: true, camera: true,
+        file: "drill-guide-hinge-v2.gcode", progress: 41, layer: 97, layers: 238,
+        elapsed: "22m 24s", remaining: "32m 15s",
+        nozzle: 240.3, nozzleTarget: 240, bed: 69.9, bedTarget: 70,
+        chamber: 34, chamberTarget: 0, slots: slotsFor(1, 0)
+      },
+      {
+        name: "CC2 · Bay 2", model: "Centauri Carbon 2", fw: "02.02.00.03",
+        state: "Idle", tone: "muted", connected: true, camera: true,
+        file: "No active print", progress: 0, layer: 0, layers: 0,
+        elapsed: "—", remaining: "—",
+        nozzle: 24.8, nozzleTarget: 0, bed: 23.1, bedTarget: 0,
+        chamber: 24, chamberTarget: 0, slots: slotsFor(4, -1)
+      },
+      {
+        name: "CC1 · spare", model: "Centauri Carbon", fw: "V1.4.49",
+        state: "Offline", tone: "muted", connected: false, camera: false,
+        file: "No connection", progress: 0, layer: 0, layers: 0,
+        elapsed: "—", remaining: "—",
+        nozzle: 0, nozzleTarget: 0, bed: 0, bedTarget: 0,
+        chamber: 0, chamberTarget: 0, slots: slotsFor(1, -1)
+      },
+      {
+        name: "CC2 · Bay 3", model: "Centauri Carbon 2", fw: "02.02.00.03",
+        state: "Complete", tone: "success", connected: true, camera: true,
+        file: "gridfinity-bins-3x.gcode", progress: 100, layer: 180, layers: 180,
+        elapsed: "1h 42m", remaining: "—",
+        nozzle: 28.1, nozzleTarget: 0, bed: 24.4, bedTarget: 0,
+        chamber: 25, chamberTarget: 0, slots: slotsFor(4, 2)
+      },
+      {
+        name: "CC1 · Bay 2", model: "Centauri Carbon", fw: "V1.4.49",
+        state: "Idle", tone: "muted", connected: true, camera: true,
+        file: "No active print", progress: 0, layer: 0, layers: 0,
+        elapsed: "—", remaining: "—",
+        nozzle: 25.2, nozzleTarget: 0, bed: 23.5, bedTarget: 0,
+        chamber: 24, chamberTarget: 0, slots: slotsFor(1, -1)
+      }
+    ];
+  }
+
+  function makePrinters(n) {
+    return basePrinters().slice(0, n).map((p) => ({
+      ...p,
+      slots: p.slots.map((s) => ({ ...s }))
+    }));
+  }
+
+  function slotHtml(s) {
+    return `
+      <div class="slot ${s.active ? "active" : ""}" title="${s.name}">
+        <span class="reel" style="--c:${s.color}"><span>${s.n}</span></span>
+        <span class="slot-text">
+          <strong>${s.material} · ${s.grams} g</strong>
+          <span>${s.name}</span>
+        </span>
+      </div>`;
+  }
+
+  function cardHtml(p) {
+    const active = p.progress > 0 && p.progress < 100;
+    return `
+      <article class="card">
+        <header class="card-head">
+          <span class="dot ${p.connected ? "live" : ""}"></span>
+          <div class="card-title">
+            <h3>${p.name}</h3>
+            <p>${p.model} · fw ${p.fw}</p>
+          </div>
+          <span class="badge ${p.tone}">${p.state}</span>
+          <button class="iconbtn" title="Files" aria-label="Files">▤</button>
+        </header>
+        <div class="card-body">
+          <div class="camera-col">
+            <div class="camera ${p.camera ? "" : "off"}">
+              ${p.camera ? `
+                <div class="cam-bed"></div>
+                <span class="cam-live">● LIVE</span>
+                <span class="cam-res">1920 × 1080</span>
+                <span class="cam-file">${p.file}</span>
+              ` : `<div class="cam-off">Camera not connected</div>`}
+            </div>
+            <div class="print">
+              <div class="print-top">
+                <strong>${p.file}</strong>
+                <span>${active ? p.progress + "%" : p.state === "Complete" ? "100%" : "—"}</span>
+              </div>
+              <div class="bar"><span style="width:${active ? p.progress : p.state === "Complete" ? 100 : 0}%"></span></div>
+              <div class="meta">
+                <span>Elapsed ${p.elapsed}</span>
+                <span>${p.layers ? `Layer ${p.layer} / ${p.layers}` : "—"}</span>
+                <span>${active ? `Left ${p.remaining}` : "—"}</span>
+              </div>
+            </div>
+          </div>
+          <div class="detail-col">
+            <div>
+              <div class="label">${p.slots.length > 1 ? `Canvas · ${p.slots.length} slots` : "Spool"}</div>
+              <div class="spools ${p.slots.length === 1 ? "single" : ""} ${p.slots.length === 2 ? "two" : ""}">
+                ${p.slots.map(slotHtml).join("")}
+              </div>
+            </div>
+            <div>
+              <div class="label">Temperatures</div>
+              <div class="temps">
+                <div><span>Nozzle</span><strong>${p.connected ? Math.round(p.nozzle) : "—"}<small>°C</small></strong><em>Target ${p.nozzleTarget ? Math.round(p.nozzleTarget) + "°C" : "—"}</em></div>
+                <div><span>Bed</span><strong>${p.connected ? Math.round(p.bed) : "—"}<small>°C</small></strong><em>Target ${p.bedTarget ? Math.round(p.bedTarget) + "°C" : "—"}</em></div>
+                <div><span>Chamber</span><strong>${p.connected ? Math.round(p.chamber) : "—"}<small>°C</small></strong><em>Target ${p.chamberTarget ? Math.round(p.chamberTarget) + "°C" : "—"}</em></div>
+              </div>
+            </div>
+            <div>
+              <div class="label">Controls</div>
+              <div class="controls">
+                ${active ? `<button class="btn">Pause</button><button class="btn danger">Stop</button>` : `<button class="btn primary" ${p.connected ? "" : "disabled"}>Start</button>`}
+                <button class="btn ghost">Light</button>
+                <button class="btn ghost">Files</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function sidePanelHtml() {
+    return `
+      <section class="panel">
+        <header class="panel-head"><h3>Up next</h3><span class="badge muted">2 jobs</span></header>
+        <div class="panel-body">
+          <div class="row"><span class="glyph">▤</span><div><b>bag-clips-x6.gcode</b><small>CC2 · 12 min · priority 1</small></div></div>
+          <div class="row"><span class="glyph">▤</span><div><b>watch-charging-stand.gcode</b><small>CC1 · 1 h 28 min · normal</small></div></div>
+        </div>
+      </section>
+      <section class="panel">
+        <header class="panel-head"><h3>Inbox</h3><span class="badge warning">2 waiting</span></header>
+        <div class="panel-body">
+          <div class="row"><span class="glyph">◌</span><div><b>Something for the kitchen</b><small>Emma · asked 18 min ago</small></div></div>
+          <div class="row"><span class="glyph">◌</span><div><b>Spare clip for the vacuum</b><small>Alex · asked 1 h ago</small></div></div>
+        </div>
+      </section>
+      <section class="panel">
+        <header class="panel-head"><h3>Today</h3></header>
+        <div class="mini-stats">
+          <div><b>3</b><span>prints</span></div>
+          <div><b>48 g</b><span>filament</span></div>
+          <div><b>4.2 h</b><span>printing</span></div>
+        </div>
+      </section>`;
+  }
+
+  function statsHtml(printers) {
+    const printing = printers.filter((p) => p.state === "Printing").length;
+    const online = printers.filter((p) => p.connected).length;
+    return [
+      { glyph: "▣", label: "Printing", value: `${printing} of ${printers.length}` },
+      { glyph: "⌁", label: "Online", value: `${online} of ${printers.length}` },
+      { glyph: "≡", label: "In the queue", value: "2 jobs" },
+      { glyph: "◌", label: "Inbox", value: "2 waiting" }
+    ].map((s) => `<div class="stat"><span class="glyph">${s.glyph}</span><div><b>${s.value}</b><span>${s.label}</span></div></div>`).join("");
+  }
+
+  function render() {
+    const printers = makePrinters(state.printers);
+    const effectiveVariant = state.variant === "D"
+      ? (state.printers === 1 ? "B" : "A")
+      : state.variant;
+    document.documentElement.dataset.theme = state.theme;
+    app.dataset.variant = effectiveVariant;
+    app.dataset.density = state.printers >= 4 ? "many" : "few";
+    stage.style.width = state.width + "px";
+    statsEl.innerHTML = statsHtml(printers);
+    printersEl.innerHTML = printers.length
+      ? printers.map(cardHtml).join("")
+      : `<div class="empty-state"><div class="glyph">▣</div><b>No printers yet</b><p>Use Discover or Add printer above, or add one in Settings → Printers.</p></div>`;
+    document.getElementById("add-actions").style.display = state.printers === 0 ? "" : "none";
+    sidepanelEl.innerHTML = sidePanelHtml();
+    contentEl.classList.toggle("has-side", effectiveVariant === "C");
+    sidepanelEl.style.display = effectiveVariant === "C" ? "" : "none";
+
+    document.getElementById("variant-label").textContent = state.variant;
+    document.getElementById("variant-desc").textContent = VARIANTS[state.variant];
+
+    document.querySelectorAll("[data-layout]").forEach((b) => {
+      const active =
+        (b.dataset.layout === "auto" && state.variant === "D") ||
+        (b.dataset.layout === "cards" && state.variant === "A") ||
+        (b.dataset.layout === "camera" && state.variant === "B");
+      b.classList.toggle("active", active);
+    });
+    document.querySelectorAll("[data-count]").forEach((b) => b.classList.toggle("active", Number(b.dataset.count) === state.printers));
+    document.querySelectorAll("[data-width]").forEach((b) => b.classList.toggle("active", Number(b.dataset.width) === state.width));
+    document.querySelectorAll("button[data-theme]").forEach((b) => b.classList.toggle("active", b.dataset.theme === state.theme));
+
+    const qs = new URLSearchParams({
+      variant: state.variant,
+      printers: state.printers,
+      width: state.width,
+      theme: state.theme
+    });
+    try {
+      history.replaceState(null, "", "?" + qs.toString());
+    } catch (_) {
+      /* file:// in some browsers refuses replaceState */
+    }
+    requestAnimationFrame(updateWidthNote);
+  }
+
+  function updateWidthNote() {
+    const actual = Math.round(app.getBoundingClientRect().width);
+    document.getElementById("width-note").textContent = `target ${state.width}px · actual ${actual}px`;
+  }
+
+  function setVariant(next) {
+    const keys = Object.keys(VARIANTS);
+    const i = keys.indexOf(state.variant);
+    state.variant = keys[(i + next + keys.length) % keys.length];
+    render();
+  }
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.dataset.variantPrev !== undefined) setVariant(-1);
+    else if (button.dataset.variantNext !== undefined) setVariant(1);
+    else if (button.dataset.layout) {
+      state.variant = { auto: "D", cards: "A", camera: "B" }[button.dataset.layout];
+      render();
+    }
+    else if (button.dataset.count) { state.printers = Number(button.dataset.count); render(); }
+    else if (button.dataset.width) { state.width = Number(button.dataset.width); render(); }
+    else if (button.dataset.theme) { state.theme = button.dataset.theme; render(); }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.target.closest("input, textarea, [contenteditable]")) return;
+    if (event.key === "ArrowLeft") { event.preventDefault(); setVariant(-1); }
+    if (event.key === "ArrowRight") { event.preventDefault(); setVariant(1); }
+  });
+
+  window.addEventListener("resize", updateWidthNote);
+  render();
+</script>
+</body>
+</html>
