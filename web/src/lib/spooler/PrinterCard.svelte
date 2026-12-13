@@ -142,7 +142,7 @@
 							<span class="absolute -top-0.5 left-(--at) h-2.5 w-0.5 rounded bg-warning" style:--at="{t.at}%" title="Pause at layer {t.layer}"></span>
 						{/each}
 					</div>
-					<div class="space-y-1">
+					<div class="space-y-1.5">
 						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
 							<span class="flex items-center gap-1.5"><Timer class="size-3.5" />{duration(p.time_elapsed)}</span>
 							<span class="flex items-center justify-center gap-1.5"><Layers class="size-3.5" />{p.layer} / {p.total_layer}</span>
