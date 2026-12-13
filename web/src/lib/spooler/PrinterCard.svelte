@@ -117,7 +117,7 @@
 		<div class="camera-col">
 			<div class="relative aspect-video overflow-hidden bg-black">
 				{#if cam && live.enabled('camera') && !camFailed}
-					<img src={cam} alt="Camera of {p.name}" class="size-full object-cover" onerror={() => (camFailed = true)} />
+					<img src={cam} alt="Camera of {p.name}" class="absolute inset-0 size-full scale-[1.01] object-cover" onerror={() => (camFailed = true)} />
 					<Badge class="absolute left-3 top-3 bg-black/60 text-white backdrop-blur">● Live</Badge>
 					{#if lightKnown && !live.lightOn(p)}
 						<button class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 text-sm text-white/90 hover:bg-black/45" onclick={() => live.action(p.id, 'light_on')}>
