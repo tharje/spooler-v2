@@ -1106,6 +1106,9 @@ class CC2Connection(PrinterConnection):
             "TempOfBox":        ztemp.get("temperature", 0),
             "LightStatus":      {"SecondLight": led_on},
             "SpeedFactor":      round(speed_factor * 100),
+            # gcode_move.speed is the move speed in mm/s (seen in captured frames: 150).
+            # It changes with the path, like the figure on the printer's own display.
+            "PrintSpeed":       round(gm["speed"]) if isinstance(gm.get("speed"), (int, float)) else None,
             "FanSpeed":         _fan_percents(s.get("fans", {})),
         }
 

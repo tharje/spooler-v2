@@ -14,6 +14,7 @@
 	const lightOn = $derived(live.lightOn(p));
 	const pct = $derived(speed(p));
 	// The slider has one stop per mode; a speed set elsewhere lands on the nearest one.
+	const realSpeed = $derived(typeof p.status?.PrintSpeed === 'number' ? Math.round(p.status.PrintSpeed) : null);
 	const speedIndex = $derived(
 		SPEED_MODES.reduce((best, [value], i) => (Math.abs(value - pct) < Math.abs(SPEED_MODES[best][0] - pct) ? i : best), 0)
 	);
@@ -113,7 +114,7 @@
 	<div class="mt-3">
 		<div class="mb-2 flex items-baseline justify-between gap-2">
 			<span class="text-muted-foreground text-xs">Speed</span>
-			<span class="text-xs font-medium tabular-nums">{SPEED_MODES[speedIndex][1]} · {pct}%</span>
+			<span class="text-xs font-medium tabular-nums">{SPEED_MODES[speedIndex][1]} · {pct}%{#if realSpeed != null} · {realSpeed} mm/s{/if}</span>
 		</div>
 		<Slider
 			type="single"
