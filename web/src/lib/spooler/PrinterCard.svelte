@@ -224,7 +224,7 @@
 						<div class="slot-grid" class:two={canvas.length === 2}>
 							{#each canvas as s (s.n)}
 								<button
-									class="hover:bg-accent flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-transparent bg-muted/40 p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.ask || (s.unlinked && spoolman) ? 'border-warning/40 bg-warning/15' : ''} {s.empty ? 'opacity-50' : ''}"
+									class="hover:bg-muted/70 flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-transparent bg-muted/40 p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary/60 bg-primary/10' : ''} {s.ask || (s.unlinked && spoolman) ? 'border-warning/40 bg-warning/15' : ''} {s.empty ? 'opacity-50' : ''}"
 									disabled={!spoolman}
 									title={s.ask ? `Which spool is in slot ${s.n}? Pick it` : s.unlinked && spoolman ? `Slot ${s.n} is loaded, but no spool is linked: its filament isn't tracked` : `Link a spool to slot ${s.n}`}
 									onclick={() => openPicker(s.n - 1)}
@@ -267,7 +267,7 @@
 				{/each}
 			</div>
 
-			<div class="controls-row px-4 py-2.5"><Controls {p} /></div>
+			<div class="controls-row px-4 pt-3.5 pb-3"><Controls {p} /></div>
 		</div>
 	</div>
 </Card.Root>
@@ -284,8 +284,7 @@
 		min-width: 0;
 	}
 
-	.detail-col > .temps-row,
-	.detail-col > .controls-row {
+	.detail-col > .temps-row {
 		border-top: 1px solid var(--border);
 	}
 
