@@ -12,6 +12,7 @@
 	import AddPrinterDialog from '#lib/spooler/AddPrinterDialog.svelte';
 	import { gridMin } from '#lib/spooler/printer-layout.js';
 	import { live } from '#lib/spooler/live.svelte.js';
+	import { history } from '#lib/spooler/history.svelte.js';
 	import { queueCounts } from '#lib/spooler/nav.svelte.js';
 	import { requests } from '#lib/spooler/requests.svelte.js';
 	import { inboxCount } from '#lib/spooler/requests.js';
@@ -37,6 +38,11 @@
 	onMount(() => {
 		const t = setInterval(() => (now = new Date()), 10_000);
 		return () => clearInterval(t);
+	});
+	// The printer cards show the last finished print while idle; one fetch, kept
+	// current by the live history messages (see history.svelte.ts).
+	onMount(() => {
+		if (!history.loaded) history.load();
 	});
 	const today = $derived(now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
 	const clock = $derived(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));

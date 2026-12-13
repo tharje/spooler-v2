@@ -8,6 +8,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
+	import { history } from './history.svelte';
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
 	import { ISSUES_URL } from './project';
@@ -28,6 +29,24 @@
 		live.picker = { printerId: p.id, trayId };
 	};
 	const done = $derived(doneAt(p));
+	// While idle, the newest finished print for this printer (history is newest first).
+	const last = $derived(history.list.find((e) => e.printer_id === p.id) ?? null);
+	const lastWhen = $derived.by(() => {
+		if (!last?.timestamp) return null;
+		const at = new Date(last.timestamp);
+		if (Number.isNaN(at.getTime())) return null;
+		// Today: the time; older: the day, which is what a glance needs and keeps the row short.
+		const today = at.toDateString() === new Date().toDateString();
+		return today
+			? at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+			: at.toLocaleDateString([], { month: 'short', day: 'numeric' });
+	});
+	const lastResult = $derived(
+		last?.end_state === 'cancelled' ? 'Cancelled'
+			: last?.end_state === 'error' ? 'Error'
+				: last?.end_state === 'complete' || last?.completed ? 'Completed'
+					: ''
+	);
 	// The same finish time without the "Done " prefix: a flag icon says it.
 	const eta = $derived(done ? done.replace(/^Done /, '') : null);
 	const pct = $derived(Math.round(p.progress ?? 0));
@@ -196,20 +215,33 @@
 						</div>
 					{/if}
 				</Card.Content>
-			{:else if !p.filename}
-				<!-- An idle printer still says so here: the row keeps the card's shape and tells a
-				     person at a glance that there is nothing running. -->
+			{:else}
+				<!-- Idle: the last finished print, in the same three rows as a running one,
+				     so nothing shifts when a print starts or ends. -->
 				<Card.Content class="space-y-2 py-3">
-					<div class="flex items-baseline justify-between gap-3">
-						<span class="text-muted-foreground text-sm font-medium">No active print</span>
-						<span class="text-muted-foreground font-semibold tabular-nums">—</span>
-					</div>
-					<Progress value={0} class="h-1.5" aria-label="No print running" />
-					<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-						<span>Elapsed —</span>
-						<span class="text-center">Layer —</span>
-						<span class="text-right">Left —</span>
-					</div>
+					{#if last}
+						<div class="flex items-baseline justify-between gap-3">
+							<span class="text-muted-foreground min-w-0 flex-1 text-sm break-words">Last: {last.filename || 'print'}</span>
+							{#if lastResult}<span class="text-muted-foreground text-xs">{lastResult}</span>{/if}
+						</div>
+						<div class="h-1.5" aria-hidden="true"></div>
+						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+							<span class="flex items-center gap-1.5 whitespace-nowrap"><Clock class="size-3.5" />{lastWhen ?? '—'}</span>
+							<span class="flex items-center justify-center gap-1.5 whitespace-nowrap"><Timer class="size-3.5" />{last.print_time_s ? duration(last.print_time_s) : '—'}</span>
+							<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><SpoolIcon class="size-3.5" />{last.filament_g ? `${last.filament_g.toFixed(1)} g` : '—'}</span>
+						</div>
+					{:else}
+						<div class="flex items-baseline justify-between gap-3">
+							<span class="text-muted-foreground text-sm font-medium">No active print</span>
+							<span class="text-muted-foreground font-semibold tabular-nums">—</span>
+						</div>
+						<div class="h-1.5" aria-hidden="true"></div>
+						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+							<span>Elapsed —</span>
+							<span class="text-center">Layer —</span>
+							<span class="text-right">Left —</span>
+						</div>
+					{/if}
 				</Card.Content>
 			{/if}
 		</div>
