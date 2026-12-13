@@ -142,25 +142,27 @@
 							<span class="absolute -top-0.5 left-(--at) h-2.5 w-0.5 rounded bg-warning" style:--at="{t.at}%" title="Pause at layer {t.layer}"></span>
 						{/each}
 					</div>
-					<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-						<span class="flex items-center gap-1.5"><Timer class="size-3.5" />{duration(p.time_elapsed)}</span>
-						<span class="flex items-center justify-center gap-1.5"><Layers class="size-3.5" />{p.layer} / {p.total_layer}</span>
-						<span class="flex items-center justify-end gap-1.5"><Clock class="size-3.5" />{active ? duration(p.time_remaining) : '—'}</span>
-					</div>
-					{#if used || eta}
+					<div class="space-y-1">
 						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-							{#if used}
-								<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{used}</span>
-							{:else}
-								<span></span>
-							{/if}
-							{#if eta}
-								<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><Flag class="size-3.5" />{eta}</span>
-							{:else}
-								<span></span>
-							{/if}
+							<span class="flex items-center gap-1.5"><Timer class="size-3.5" />{duration(p.time_elapsed)}</span>
+							<span class="flex items-center justify-center gap-1.5"><Layers class="size-3.5" />{p.layer} / {p.total_layer}</span>
+							<span class="flex items-center justify-end gap-1.5"><Clock class="size-3.5" />{active ? duration(p.time_remaining) : '—'}</span>
 						</div>
-					{/if}
+						{#if used || eta}
+							<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+								{#if used}
+									<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{used}</span>
+								{:else}
+									<span></span>
+								{/if}
+								{#if eta}
+									<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><Flag class="size-3.5" />{eta}</span>
+								{:else}
+									<span></span>
+								{/if}
+							</div>
+						{/if}
+					</div>
 					{#if pz.next || isPaused(p)}
 						<div class="flex flex-wrap gap-1.5 text-xs">
 							{#if isPaused(p)}<Badge variant="outline">Paused — finish time updates when print resumes</Badge>{/if}
