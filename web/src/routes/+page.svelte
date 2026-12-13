@@ -93,7 +93,7 @@
 			     or in Camera), so cards are roomy instead of squeezed. -->
 			{#if printers.length}
 				<div class="grid items-start gap-4 {gridCols}">
-					{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} cameraFirst={printers.length === 1} />{/each}
+					{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
 				</div>
 			{:else if live.connected}
 				<Card.Root class="border border-dashed bg-transparent ring-0">

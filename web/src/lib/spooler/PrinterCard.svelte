@@ -13,9 +13,9 @@
 	import { ISSUES_URL } from './project';
 	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, isActive, isPaused, isPrinting, isStale, model, offlineText, pauses, reasonText, singleSpool, slots, stateOf } from './view';
 
-	// The card lays itself out from its own width; a lone printer is a camera hero, so its card
-	// keeps the camera first however wide the screen is.
-	let { p, spools, cameraFirst = false }: { p: Printer; spools: Spool[]; cameraFirst?: boolean } = $props();
+	// The card lays itself out from its own width: a wide card puts the camera beside the details,
+	// a narrow one puts the camera first with the print and details below it.
+	let { p, spools }: { p: Printer; spools: Spool[] } = $props();
 
 	const st = $derived(stateOf(p));
 	const active = $derived(isActive(p));
@@ -29,9 +29,8 @@
 	};
 	const done = $derived(doneAt(p));
 	const pct = $derived(Math.round(p.progress ?? 0));
-	// A wide card's detail rail grows its spools with the card, so the rail does not end in a
-	// large blank; a camera hero keeps a compact strip and grows the camera instead.
-	const reelSize = $derived(cameraFirst ? 44 : 'clamp(36px, 8cqi, 64px)');
+	// The spools grow with the card, so a wide card's detail rail does not end in a large blank.
+	const reelSize = 'clamp(36px, 8cqi, 64px)';
 	const pz = $derived(pauses(p));
 	const reason = $derived(p.state_reason ? reasonText(p.state_reason) : null);
 	const stale = $derived(isStale(p, live.serverNow()));
@@ -105,7 +104,7 @@
 		<div class="mx-3 mb-3 flex items-center gap-1.5 text-xs text-warning"><TriangleAlert class="size-3.5" />Last updated {ago(live.serverNow() - p.last_seen)}</div>
 	{/if}
 
-	<div class="card-body" class:camera-first={cameraFirst}>
+	<div class="card-body">
 		<div class="camera-col">
 			<div class="relative aspect-video overflow-hidden bg-black">
 				{#if cam && live.enabled('camera') && !camFailed}
@@ -192,7 +191,7 @@
 			{/if}
 		</div>
 
-		<div class="detail-col" class:camera-first={cameraFirst}>
+		<div class="detail-col">
 			{#if canvas.length || single || spoolman}
 				<Card.Content class="py-3">
 					<div class="text-muted-foreground mb-1.5 text-3xs font-medium uppercase tracking-wider">
@@ -235,7 +234,7 @@
 
 			<div class="temps-row grid grid-cols-3 divide-x">
 				{#each temps as t}
-					<div class="px-4 py-2">
+					<div class="px-4 py-2 text-right">
 						<div class="text-muted-foreground text-3xs font-medium uppercase tracking-wider">{t.label}</div>
 						<div class="text-lg font-semibold tabular-nums {p.connected ? t.tone : 'text-muted-foreground'}">
 							{p.connected ? Math.round(t.now) : '—'}<span class="text-sm">°C</span>
@@ -280,55 +279,13 @@
 
 		/* The rail is a column of its own: a printer without a spool section leaves the
 		   controls at the card's foot instead of a blank tail under them. */
-		.detail-col:not(.camera-first) {
+		.detail-col {
 			display: flex;
 			flex-direction: column;
 		}
 
-		.detail-col:not(.camera-first) > .controls-row {
+		.detail-col > .controls-row {
 			margin-top: auto;
-		}
-	}
-
-	/* Camera: camera-first even where the card would be wide enough for both. */
-	.card-body.camera-first {
-		display: block;
-	}
-
-	.detail-col.camera-first {
-		border-top: 1px solid var(--border);
-		border-left: 0;
-	}
-
-	/* Camera-first details: one column, two from 700 px and three from 1080 px of card width. */
-	@container (min-width: 700px) {
-		.detail-col.camera-first {
-			display: grid;
-			grid-template-columns: 1fr 1fr;
-			column-gap: 1rem;
-		}
-
-		.detail-col.camera-first > * {
-			align-self: start;
-		}
-
-		.detail-col.camera-first > :last-child {
-			grid-column: 1 / -1;
-		}
-	}
-
-	@container (min-width: 1080px) {
-		.detail-col.camera-first {
-			grid-template-columns: 1.15fr 1fr 1fr;
-		}
-
-		.detail-col.camera-first > :last-child {
-			grid-column: auto;
-		}
-
-		.detail-col.camera-first > .temps-row,
-		.detail-col.camera-first > .controls-row {
-			border-top: 0;
 		}
 	}
 
