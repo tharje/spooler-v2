@@ -23,6 +23,10 @@ Examples
     python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
         --spool-id 12 --plain --a2-oneline | pbcopy
 
+    # every spool: one ready-to-paste A2 file and one .bin per spool
+    python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
+        --all --out-dir ~/Desktop/elegoo-tags
+
     # write with an ACR122U/PN532, verify, and link the UID in Spoolman
     python3 scripts/spoolman_elegoo_tag.py --spoolman http://spoolman.local:7912 \
         --spool-id 12 --write --link
@@ -47,6 +51,7 @@ import base64
 import json
 import re
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import date
@@ -422,6 +427,37 @@ def a2_commands(image: bytes) -> list[str]:
     ]
 
 
+def slug(value: object, limit: int = 48) -> str:
+    """A safe, lowercase, ASCII filename part."""
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = text.encode("ascii", "ignore").decode()
+    text = re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()
+    return text[:limit].strip("-")
+
+
+def tag_slug(spool: dict, image: bytes) -> str:
+    """A unique, sortable, human-readable filename stem.
+
+    Spool id first (unique and sorts naturally), then vendor, material, the
+    vendor's product name and the exact RGB, e.g.
+    ``0015-elegoo-petg-rapid-black-000000``.
+    """
+    filament = spool.get("filament") or {}
+    vendor = (filament.get("vendor") or {}).get("name")
+    name = filament.get("name")
+    base, _, _, _ = pick_material(spool)
+    color = bytes(image[0x50:0x53]).hex().upper()
+    parts = [
+        f"{int(spool.get('id') or 0):04d}",
+        slug(vendor, 24),
+        slug(base, 12),
+        slug(name, 40),
+        color,
+    ]
+    stem = "-".join(part for part in parts if part)
+    return stem[:120].rstrip("-")
+
+
 def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
                   subtype: str | None = None) -> str:
     filament = spool.get("filament") or {}
@@ -475,6 +511,30 @@ def fetch_spool(base_url: str, spool_id: int, auth: tuple[str, str] | None) -> d
         return json.loads(body)
     except json.JSONDecodeError as exc:
         raise TagError(f"Spoolman returned invalid JSON: {exc}") from exc
+
+
+def load_json(path: Path) -> dict | list:
+    try:
+        return json.loads(path.read_text())
+    except OSError as exc:
+        raise TagError(f"Cannot read {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise TagError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def fetch_spools(base_url: str, auth: tuple[str, str] | None) -> list[dict]:
+    status, body = _request(
+        f"{base_url.rstrip('/')}/api/v1/spool?allow_archived=true", auth=auth
+    )
+    if status != 200:
+        raise TagError(f"Spoolman answered HTTP {status} for the spool list: {body[:200]!r}")
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise TagError(f"Spoolman returned invalid JSON: {exc}") from exc
+    if not isinstance(data, list):
+        raise TagError("Spoolman's spool list is not a JSON array")
+    return data
 
 
 def write_tag(image: bytes, reader: str) -> str:
@@ -538,11 +598,84 @@ def link_tag(base_url: str, spool_id: int, uid: str,
         raise TagError(f"Spoolman refused to link the tag (HTTP {status}): {reply[:300]!r}")
 
 
+def run_all(args, auth: tuple[str, str] | None) -> int:
+    """Write one ready-to-paste A2 file and one .bin per Spoolman spool."""
+    if args.spool_id:
+        raise TagError("--all uses every spool; drop --spool-id")
+    if args.write or args.link:
+        raise TagError("--all only writes files; batch writing tags one at a time is not scripted")
+    if args.plain or args.no_files:
+        raise TagError("--all writes one file per spool; --plain/--no-files are for one spool")
+    if args.material or args.subtype:
+        raise TagError("--all maps each spool; use the single-spool mode for overrides")
+
+    if args.from_json:
+        data = load_json(args.from_json)
+        spools = data if isinstance(data, list) else [data]
+    else:
+        spools = fetch_spools(args.spoolman, auth)
+
+    archived = [s for s in spools if s.get("archived")]
+    if not args.include_archived:
+        spools = [s for s in spools if not s.get("archived")]
+
+    out_dir = args.out_dir or Path("elegoo-tags")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    rows: list[tuple] = []
+    errors: list[tuple] = []
+    for spool in sorted(spools, key=lambda s: int(s.get("id") or 0)):
+        sid = int(spool.get("id") or 0)
+        try:
+            url = None
+            if args.url_base:
+                url = f"{args.url_base.rstrip('/')}/spool/show/{sid}"
+            image = build_image(spool, url=url)
+            stem = tag_slug(spool, image)
+            a2_path = out_dir / f"{stem}.a2.txt"
+            bin_path = out_dir / f"{stem}.bin"
+            commands = a2_commands(image)
+            a2_path.write_text(", ".join(commands) + "\n", encoding="ascii")
+            bin_path.write_bytes(image)
+
+            filament = spool.get("filament") or {}
+            base, subtype, _, _ = pick_material(spool)
+            color = f"#{image[0x50]:02X}{image[0x51]:02X}{image[0x52]:02X}"
+            vendor = (filament.get("vendor") or {}).get("name") or ""
+            name = filament.get("name") or ""
+            rows.append((sid, a2_path.name, vendor, base, subtype, color, name, url or ""))
+            print(f"  {sid:>4}  {a2_path.name}  {base}/{subtype} {color}")
+        except (TagError, OSError) as exc:
+            errors.append((sid, str(exc)))
+            print(f"  {sid:>4}  ERROR: {exc}", file=sys.stderr)
+
+    manifest = out_dir / "index.tsv"
+    lines = ["spool_id\tfile\tvendor\tmaterial\tsubtype\tcolor\tname\turl"]
+    for row in rows:
+        lines.append("\t".join(str(value).replace("\t", " ").replace("\n", " ") for value in row))
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    print(f"\nWrote {len(rows)} tag file(s) to {out_dir}")
+    print(f"Manifest: {manifest}")
+    if archived and not args.include_archived:
+        print(f"Skipped {len(archived)} archived spool(s); use --include-archived to include them.")
+    if errors:
+        print(f"{len(errors)} spool(s) could not be built:", file=sys.stderr)
+        for sid, reason in errors:
+            print(f"  {sid}: {reason}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--spoolman", default="http://localhost:7912",
                         help="Spoolman base URL (default: http://localhost:7912)")
     parser.add_argument("--spool-id", type=int, help="Spoolman spool id")
+    parser.add_argument("--all", action="store_true",
+                        help="write one ready-to-paste A2 file and one .bin per spool")
+    parser.add_argument("--include-archived", action="store_true",
+                        help="with --all, include archived spools (skipped by default)")
     parser.add_argument("--from-json", type=Path,
                         help="read the spool object from a JSON file instead of Spoolman")
     parser.add_argument("--user", help="Spoolman basic-auth user (reverse proxy)")
@@ -554,8 +687,9 @@ def main() -> int:
     parser.add_argument("--read", action="store_true", help="read a tag and dump its pages")
     parser.add_argument("--link", action="store_true", help="link the written UID to the spool")
     parser.add_argument("--reader", default="usb", help="nfcpy reader path (default: usb)")
-    parser.add_argument("--out-dir", type=Path, default=Path("."),
-                        help="where to write the .bin and .a2.txt files (default: .)")
+    parser.add_argument("--out-dir", type=Path,
+                        help="where to write the files (default: . for one spool, "
+                             "elegoo-tags for --all)")
     parser.add_argument("--no-files", action="store_true", help="print only, write no files")
     parser.add_argument("--plain", action="store_true",
                         help="print only the A2 commands (no summary, no files); "
@@ -568,6 +702,11 @@ def main() -> int:
 
     auth = (args.user, args.password) if args.user else None
 
+    if args.all:
+        if args.read:
+            parser.error("--all cannot be combined with --read")
+        return run_all(args, auth)
+
     if args.read:
         uid, image = read_tag(args.reader)
         print(f"UID: {uid}")
@@ -579,12 +718,10 @@ def main() -> int:
         return 0
 
     if args.from_json:
-        try:
-            spool = json.loads(args.from_json.read_text())
-        except OSError as exc:
-            raise TagError(f"Cannot read {args.from_json}: {exc}") from exc
-        except json.JSONDecodeError as exc:
-            raise TagError(f"{args.from_json} is not valid JSON: {exc}") from exc
+        data = load_json(args.from_json)
+        if isinstance(data, list):
+            raise TagError("--from-json contains a list; use --all for a batch")
+        spool = data
         spool_id = args.spool_id or spool.get("id")
         if not isinstance(spool_id, int):
             parser.error("--spool-id is required when the JSON file has no id")
@@ -613,10 +750,11 @@ def main() -> int:
         print("\n".join(commands))
 
     if not args.no_files:
-        args.out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir = args.out_dir or Path(".")
+        out_dir.mkdir(parents=True, exist_ok=True)
         stem = f"elegoo-tag-spool-{spool_id}"
-        bin_path = args.out_dir / f"{stem}.bin"
-        a2_path = args.out_dir / f"{stem}.a2.txt"
+        bin_path = out_dir / f"{stem}.bin"
+        a2_path = out_dir / f"{stem}.a2.txt"
         bin_path.write_bytes(image)
         a2_path.write_text("\n".join(commands) + "\n", encoding="ascii")
         print(f"Wrote {bin_path} and {a2_path}", file=sys.stderr)

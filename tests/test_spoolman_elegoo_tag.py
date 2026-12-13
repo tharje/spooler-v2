@@ -16,6 +16,7 @@ from scripts.spoolman_elegoo_tag import (
     build_image,
     pick_material,
     spool_summary,
+    tag_slug,
 )
 
 
@@ -202,3 +203,67 @@ def test_plain_line_mode_is_one_command_per_line(tmp_path):
     assert lines[0].startswith("A2:04:")
     assert lines[-1].startswith("A2:27:")
     assert all(" " not in line for line in lines)
+
+
+def test_tag_slug_starts_with_the_id_and_names_the_spool():
+    first = tag_slug(spool(), build_image(spool(), when=date(2026, 1, 1)))
+    second = tag_slug({**spool(), "id": 13}, build_image({**spool(), "id": 13}))
+    assert first == "0012-prusament-petg-petg-pro-123457"
+    assert second.startswith("0013-")
+    assert first != second
+
+
+def run_all(tmp_path, spools, *extra, check=True):
+    source = tmp_path / "spools.json"
+    source.write_text(json.dumps(spools), encoding="utf-8")
+    out = tmp_path / "tags"
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--from-json", str(source), "--all",
+         "--out-dir", str(out), *extra],
+        capture_output=True, text=True, check=check, cwd=tmp_path,
+    ), out
+
+
+def test_all_writes_one_a2_file_and_bin_per_spool(tmp_path):
+    result, out = run_all(tmp_path, [spool(), {**spool(), "id": 13}])
+    assert result.returncode == 0
+    a2 = sorted(path.name for path in out.glob("*.a2.txt"))
+    bins = sorted(path.name for path in out.glob("*.bin"))
+    assert a2 == [
+        "0012-prusament-petg-petg-pro-123457.a2.txt",
+        "0013-prusament-petg-petg-pro-123457.a2.txt",
+    ]
+    assert bins == [
+        "0012-prusament-petg-petg-pro-123457.bin",
+        "0013-prusament-petg-petg-pro-123457.bin",
+    ]
+    content = (out / a2[0]).read_text(encoding="ascii").strip()
+    assert content.startswith("A2:04:")
+    assert content.count("A2:") == 36
+    assert len((out / bins[0]).read_bytes()) == 180
+    manifest = (out / "index.tsv").read_text(encoding="utf-8").splitlines()
+    assert manifest[0].startswith("spool_id\tfile\t")
+    assert len(manifest) == 3
+
+
+def test_all_skips_archived_unless_asked(tmp_path):
+    archived = {**spool(), "id": 13, "archived": True}
+    result, out = run_all(tmp_path, [spool(), archived])
+    assert result.returncode == 0
+    assert len(list(out.glob("*.a2.txt"))) == 1
+    assert "Skipped 1 archived spool" in result.stdout
+
+    result, out = run_all(tmp_path, [spool(), archived], "--include-archived")
+    assert result.returncode == 0
+    assert len(list(out.glob("*.a2.txt"))) == 2
+
+
+def test_all_keeps_going_after_a_bad_spool_and_exits_nonzero(tmp_path):
+    bad = spool()
+    bad["id"] = 14
+    bad["filament"]["color_hex"] = None
+    result, out = run_all(tmp_path, [spool(), bad], check=False)
+    assert result.returncode == 1
+    assert len(list(out.glob("*.a2.txt"))) == 1
+    assert "14" in result.stderr
+    assert "no colour" in result.stderr
