@@ -23,6 +23,7 @@ from scripts.spoolman_elegoo_tag import (
     newest_first,
     pick_material,
     require_tag_field,
+    resolve_material,
     spool_has_tag,
     spool_summary,
     tag_slug,
@@ -98,6 +99,81 @@ def test_material_and_name_words_find_the_subtype_in_any_order(
 ):
     base, subtype, _, _ = pick_material(spool(material=material, name=name))
     assert (base, subtype) == (expected_base, expected_subtype)
+
+
+def test_elegoo_plain_pla_falls_back_to_pla_basic():
+    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"},
+                 color_hex="0FA860")
+    base, subtype, _, code = pick_material(item)
+    assert (base, subtype) == ("PLA", "PLA BASIC")
+    assert code == SUBTYPE_CODES["PLA BASIC"]
+    image = build_image(item, when=date(2026, 12, 13))
+    assert image[0x4C:0x4E] == SUBTYPE_CODES["PLA BASIC"].to_bytes(2, "big")
+    assert image[0x50:0x53] == bytes.fromhex("0FA860")
+
+
+def test_non_elegoo_plain_pla_stays_plain_pla():
+    base, subtype, _, _ = pick_material(spool(material="PLA", name="Green"))
+    assert (base, subtype) == ("PLA", "PLA")
+
+
+def test_elegoo_pla_matte_still_beats_the_plain_pla_fallback():
+    item = spool(material="PLA", name="Matte White", vendor={"name": "Elegoo"})
+    assert pick_material(item)[:2] == ("PLA", "PLA MATTE")
+
+
+def test_explicit_elegoo_subtype_wins_over_the_name():
+    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
+    item["filament"]["extra"] = {"elegoo_subtype": json.dumps("PLA MATTE")}
+    assert resolve_material(item)[:2] == ("PLA", "PLA MATTE")
+
+
+def test_explicit_elegoo_material_and_subtype_on_the_spool():
+    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
+    item["extra"] = {
+        "elegoo_material": json.dumps("PETG"),
+        "elegoo_subtype": json.dumps("RAPID PETG"),
+    }
+    base, subtype, mat_code, sub_code = resolve_material(item)
+    assert (base, subtype) == ("PETG", "RAPID PETG")
+    assert mat_code == 0x80698471
+    assert sub_code == SUBTYPE_CODES["RAPID PETG"]
+
+
+def test_explicit_elegoo_material_keeps_the_name_matched_subtype():
+    item = spool(material="PLA", name="Matte White", vendor={"name": "Elegoo"})
+    item["filament"]["extra"] = {"elegoo_material": json.dumps("PLA")}
+    assert resolve_material(item)[:2] == ("PLA", "PLA MATTE")
+
+
+def test_explicit_elegoo_material_from_another_family_resets_the_subtype():
+    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
+    item["filament"]["extra"] = {"elegoo_material": json.dumps("PETG")}
+    assert resolve_material(item)[:2] == ("PETG", "PETG")
+
+
+def test_cli_material_and_subtype_win_over_the_extras():
+    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
+    item["filament"]["extra"] = {
+        "elegoo_material": json.dumps("PETG"),
+        "elegoo_subtype": json.dumps("RAPID PETG"),
+    }
+    assert resolve_material(item, "PLA", "PLA MATTE")[:2] == ("PLA", "PLA MATTE")
+
+
+def test_unknown_elegoo_extra_material_is_an_error():
+    item = spool(material="PLA", name="Green", vendor={"name": "Elegoo"})
+    item["filament"]["extra"] = {"elegoo_material": json.dumps("Unobtainium")}
+    with pytest.raises(TagError, match="elegoo_material"):
+        resolve_material(item)
+
+
+def test_json_encoded_temperatures_are_decoded():
+    item = spool()
+    item["filament"]["extra"] = {"elegoo_min_temp": "235", "elegoo_max_temp": "255"}
+    image = build_image(item, when=date(2026, 1, 1))
+    assert image[0x54:0x56] == (235).to_bytes(2, "big")
+    assert image[0x56:0x58] == (255).to_bytes(2, "big")
 
 
 def test_the_filament_block_carries_every_field_and_the_exact_colour():

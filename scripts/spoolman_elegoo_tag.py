@@ -65,6 +65,15 @@ optionally, nfc_tag_source (Choice factory/written) and nfc_tag_written_at
 copies the A2 commands to the clipboard, ready for NFC Tools on a phone; it
 asks before marking the spool in Spoolman.  A spool whose filament already has
 a tagged spool is skipped: use m to move that tag to the replacement.
+
+The Elegoo profile is matched from Spoolman's material and name.  For an exact
+match, add per-filament (or per-spool) extra fields:
+    elegoo_material  Text/Choice   PLA, PETG, PA, ...
+    elegoo_subtype   Text/Choice   PLA BASIC, RAPID PETG, ...
+    elegoo_min_temp / elegoo_max_temp  Integer
+An Elegoo spool whose material is PLA and whose name has no subtype word maps
+to PLA BASIC (the vendor's standard PLA); other brands stay PLA.  --material
+and --subtype override the extras and the name matching.
 """
 
 from __future__ import annotations
@@ -307,6 +316,14 @@ def normalize_text(*parts: object) -> str:
     return re.sub(r"\s+", " ", text.upper()).strip()
 
 
+def elegoo_default_subtype(base: str, subtype: str, filament: dict) -> str:
+    """Elegoo's plain PLA is sold as PLA Basic; Spoolman often has only 'PLA Green'."""
+    if base != "PLA" or subtype != "PLA":
+        return subtype
+    vendor = normalize_text((filament.get("vendor") or {}).get("name"))
+    return "PLA BASIC" if _has_word(vendor, "ELEGOO") else subtype
+
+
 def pick_material(spool: dict) -> tuple[str, str, int, int]:
     """Return (base material, subtype name, material code, subtype code)."""
     filament = spool.get("filament") or {}
@@ -338,6 +355,7 @@ def pick_material(spool: dict) -> tuple[str, str, int, int]:
              if SUBTYPE_CODES[s] >> 8 == family and matches(s)),
             base,
         )
+        subtype = elegoo_default_subtype(base, subtype, filament)
         return base, subtype, MATERIAL_CODES[base], SUBTYPE_CODES[subtype]
 
     # Base may be implied only by a subtype ("PAHT-CF", "PCTG").
@@ -371,6 +389,60 @@ def pick_subtype(base: str, subtype: str | None) -> tuple[str, int]:
     return base, SUBTYPE_CODES[base]
 
 
+def resolve_material(spool: dict, material: str | None = None,
+                     subtype: str | None = None) -> tuple[str, str, int, int]:
+    """Pick the Elegoo profile: CLI overrides, then extra fields, then names.
+
+    Set per-filament (or per-spool) Spoolman extra fields ``elegoo_material`` and
+    ``elegoo_subtype`` when the name alone is ambiguous; they win over the
+    word-matching heuristic.  CLI --material/--subtype win over both.
+    """
+    if material or subtype:
+        base, picked, mat_code, sub_code = pick_material(spool)
+        if material:
+            base = normalize_text(material)
+            if base not in MATERIAL_CODES:
+                raise TagError(
+                    f"Unknown Elegoo material {material!r}. Known: "
+                    + ", ".join(sorted(MATERIAL_CODES))
+                )
+            mat_code = MATERIAL_CODES[base]
+            picked, sub_code = pick_subtype(base, subtype)
+        else:
+            picked, sub_code = pick_subtype(base, subtype)
+        return base, picked, mat_code, sub_code
+
+    explicit_material = extra_text(spool, "elegoo_material")
+    explicit_subtype = extra_text(spool, "elegoo_subtype")
+    if explicit_material:
+        base = normalize_text(explicit_material)
+        if base not in MATERIAL_CODES:
+            raise TagError(
+                f"Unknown Elegoo material {explicit_material!r} in the "
+                "elegoo_material extra field. Known: "
+                + ", ".join(sorted(MATERIAL_CODES))
+            )
+        mat_code = MATERIAL_CODES[base]
+        if explicit_subtype:
+            picked, sub_code = pick_subtype(base, explicit_subtype)
+        else:
+            picked = base
+            try:
+                heuristic_base, heuristic_subtype, _, _ = pick_material(spool)
+            except TagError:
+                heuristic_base = heuristic_subtype = None
+            if (heuristic_base == base and heuristic_subtype in SUBTYPE_CODES
+                    and SUBTYPE_CODES[heuristic_subtype] >> 8 == MATERIAL_FAMILIES[base]):
+                picked = heuristic_subtype
+            sub_code = SUBTYPE_CODES[picked]
+        return base, picked, mat_code, sub_code
+
+    base, picked, mat_code, sub_code = pick_material(spool)
+    if explicit_subtype:
+        picked, sub_code = pick_subtype(base, explicit_subtype)
+    return base, picked, mat_code, sub_code
+
+
 def parse_color(filament: dict) -> tuple[int, int, int]:
     raw = filament.get("color_hex")
     if not raw:
@@ -397,11 +469,13 @@ def extra_number(extra: object, *keys: str) -> float | None:
     if not isinstance(extra, dict):
         return None
     for key in keys:
-        if key in extra and extra[key] not in (None, ""):
-            try:
-                return float(extra[key])
-            except (TypeError, ValueError):
-                continue
+        raw = extra.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            return float(decode_extra(raw))
+        except (TypeError, ValueError):
+            continue
     return None
 
 
@@ -484,15 +558,7 @@ def build_image(
 ) -> bytes:
     """Return the 180-byte tag image for a Spoolman spool dict."""
     filament = spool.get("filament") or {}
-    base, _picked_subtype, mat_code, sub_code = pick_material(spool)
-    if material:
-        key = normalize_text(material)
-        if key not in MATERIAL_CODES:
-            raise TagError(f"Unknown Elegoo material {material!r}")
-        base, mat_code = key, MATERIAL_CODES[key]
-        _picked_subtype, sub_code = pick_subtype(base, subtype)
-    elif subtype:
-        _picked_subtype, sub_code = pick_subtype(base, subtype)
+    base, _picked_subtype, mat_code, sub_code = resolve_material(spool, material, subtype)
 
     r, g, b = parse_color(filament)
     low, high = pick_temps(spool, base)
@@ -554,7 +620,7 @@ def tag_slug(spool: dict, image: bytes) -> str:
     filament = spool.get("filament") or {}
     vendor = (filament.get("vendor") or {}).get("name")
     name = filament.get("name")
-    base, _, _, _ = pick_material(spool)
+    base, _, _, _ = resolve_material(spool)
     color = bytes(image[0x50:0x53]).hex().upper()
     parts = [
         f"{int(spool.get('id') or 0):04d}",
@@ -571,13 +637,7 @@ def spool_summary(spool: dict, image: bytes, *, material: str | None = None,
                   subtype: str | None = None, url_only: bool = False,
                   colors: bool = False) -> str:
     filament = spool.get("filament") or {}
-    base, picked_subtype, mat_code, sub_code = pick_material(spool)
-    if material:
-        base = normalize_text(material)
-        mat_code = MATERIAL_CODES[base]
-        picked_subtype, sub_code = pick_subtype(base, subtype)
-    elif subtype:
-        picked_subtype, sub_code = pick_subtype(base, subtype)
+    base, picked_subtype, mat_code, sub_code = resolve_material(spool, material, subtype)
     r, g, b = image[0x50], image[0x51], image[0x52]
     low = int.from_bytes(image[0x54:0x56], "big")
     high = int.from_bytes(image[0x56:0x58], "big")
@@ -608,22 +668,39 @@ def spool_extra(spool: dict) -> dict:
     return extra if isinstance(extra, dict) else {}
 
 
-def extra_value(spool: dict, key: str, default=None):
-    """Decode one Spoolman extra value.
+def decode_extra(raw):
+    """Spoolman sends every extra value as a JSON-encoded string; decode it.
 
-    Spoolman puts every extra value on the wire as a JSON-encoded string, e.g.
-    ``{"has_nfc_tag": "true"}`` for a Boolean and ``"\\"factory\\""`` for a
-    Choice.  Raw values are accepted too, so hand-written fixtures still work.
+    Raw values are accepted too, so hand-written fixtures still work.
     """
-    raw = spool_extra(spool).get(key)
     if raw is None:
-        return default
+        return None
     if not isinstance(raw, str):
         return raw
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
         return raw
+
+
+def extra_value(spool: dict, key: str, default=None):
+    extra = spool_extra(spool)
+    if key not in extra:
+        return default
+    value = decode_extra(extra[key])
+    return default if value is None else value
+
+
+def extra_text(spool: dict, key: str) -> str | None:
+    """A text/choice extra from the spool or its filament, decoded."""
+    filament = spool.get("filament") or {}
+    for container in (spool, filament):
+        extra = container.get("extra")
+        if isinstance(extra, dict) and key in extra:
+            value = decode_extra(extra[key])
+            if value not in (None, ""):
+                return str(value)
+    return None
 
 
 def spool_has_tag(spool: dict) -> bool:
@@ -1165,7 +1242,7 @@ def run_all(args, auth: tuple[str, str] | None) -> int:
             bin_path.write_bytes(image)
 
             filament = spool.get("filament") or {}
-            base, subtype, _, _ = pick_material(spool)
+            base, subtype, _, _ = resolve_material(spool)
             rgb = (image[0x50], image[0x51], image[0x52])
             colour_hex = f"#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
             colour_text = colour_marker(rgb, colors=use_colour)
