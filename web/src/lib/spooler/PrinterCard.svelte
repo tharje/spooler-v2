@@ -78,9 +78,10 @@
 		</div>
 		{#if p.firmware_tested === false && p.firmware_version}
 			<a href={ISSUES_URL} target="_blank" rel="noopener"
-				class="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-2xs font-semibold whitespace-nowrap text-warning hover:underline"
+				class="inline-flex items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5 text-2xs font-semibold whitespace-nowrap text-warning hover:underline sm:px-2"
+				aria-label="Firmware {p.firmware_version} has not been tested with this version of Spooler. Report it on GitHub."
 				title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">
-				<TriangleAlert class="size-3" />fw {p.firmware_version} untested
+				<TriangleAlert class="size-3" /><span class="hidden sm:inline">fw {p.firmware_version} untested</span>
 			</a>
 		{/if}
 		<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
@@ -140,7 +141,7 @@
 				<Card.Content class="space-y-2 py-3">
 					<div class="flex items-baseline justify-between gap-3">
 						<span class="min-w-0 flex-1 text-sm font-medium break-words">{p.filename || 'Print'}</span>
-						<span class="text-primary font-semibold tabular-nums">{pct}%</span>
+						<span class="text-primary text-lg font-semibold tabular-nums">{pct}<span class="text-sm">%</span></span>
 					</div>
 					<div class="relative">
 						<Progress value={pct} class="h-1.5" />
