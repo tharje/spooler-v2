@@ -72,7 +72,7 @@ export type Printer = {
 	controls_verified?: boolean;
 	supports_light?: boolean;
 	firmware_version: string | null;
-	attrs: { MachineName?: string; Name?: string };
+	attrs: { MachineName?: string; Model?: string; Name?: string; BrandName?: string };
 	camera_url: string | null;
 	camera_connected: boolean | null;
 	filename: string;

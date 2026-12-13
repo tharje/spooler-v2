@@ -11,7 +11,7 @@
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
 	import { ISSUES_URL } from './project';
-	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, isActive, isPaused, isPrinting, isStale, model, offlineText, pauses, reasonText, singleSpool, slots, stateOf } from './view';
+	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
 
 	// The card lays itself out from its own width: a wide card puts the camera beside the details,
 	// a narrow one puts the camera first with the print and details below it.
@@ -67,7 +67,8 @@
 		<div class="min-w-0 flex-1">
 			<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
 			<Card.Description class="flex flex-wrap items-center gap-x-1.5 text-xs">
-				<span class="break-words">{model(p)}</span>
+				<span class="hidden break-words md:inline">{fullName(p)}</span>
+				<span class="break-words md:hidden">{shortName(p)}</span>
 				{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
 					<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="flex items-center gap-1 text-warning hover:underline" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
 				{/if}

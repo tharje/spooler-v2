@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, isStale, model, needsMidPrintChoice, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
+import { ago, cameraSrc, doneAt, duration, filament, fullName, isActive, isPaused, isPrinting, isStale, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, stateOf } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -111,6 +111,12 @@ describe('doneAt', () => {
 describe('model and camera', () => {
 	it('names the machine and its firmware', () => {
 		expect(model(printer())).toBe('Centauri Carbon 2');   // the firmware only shows untested
+		expect(model(printer({ attrs: { Model: 'Centauri Carbon 2' } }))).toBe('Centauri Carbon 2');
+		expect(fullName(printer())).toBe('Elegoo Centauri Carbon 2');
+		expect(fullName(printer({ attrs: {} }))).toBe('CC2');   // no vendor on a bare type fallback
+		expect(fullName(printer({ attrs: { Model: 'Voron 2.4' }, printer_type: 'moonraker' }))).toBe('Voron 2.4');
+		expect(shortName(printer())).toBe('CC2');
+		expect(shortName(printer({ attrs: { Model: 'Voron 2.4' }, printer_type: 'moonraker' }))).toBe('Voron 2.4');
 		expect(model(printer({ attrs: {}, firmware_version: null }))).toBe('CC2');
 	});
 

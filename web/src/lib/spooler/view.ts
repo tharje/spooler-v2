@@ -174,7 +174,27 @@ export function faultText(f: Omit<Reason, 'kind' | 'initiated_by'>): string {
 }
 
 export function model(p: Printer): string {
-	return p.attrs?.MachineName || p.attrs?.Name || p.printer_type.toUpperCase();
+	// The CC2 names its model in attrs.Model; the CC1 in MachineName.
+	return p.attrs?.MachineName || p.attrs?.Model || p.attrs?.Name || p.printer_type.toUpperCase();
+}
+
+/** The vendor, when the printer reports one; the Elegoo protocols don't. */
+export function vendor(p: Printer): string {
+	return p.attrs?.BrandName || ({ cc1: 'Elegoo', cc2: 'Elegoo' } as Record<string, string>)[p.printer_type] || '';
+}
+
+/** "Elegoo Centauri Carbon 2": the full vendor and model, for a wide header. */
+export function fullName(p: Printer): string {
+	const m = model(p);
+	const v = vendor(p);
+	// A model that fell back to the type ("CC2") says nothing about the vendor.
+	if (!v || m === p.printer_type.toUpperCase() || m.toLowerCase().startsWith(v.toLowerCase())) return m;
+	return `${v} ${m}`;
+}
+
+/** "CC2": the short name a phone header has room for. */
+export function shortName(p: Printer): string {
+	return ({ cc1: 'CC1', cc2: 'CC2' } as Record<string, string>)[p.printer_type] ?? model(p);
 }
 
 export function cameraSrc(p: Printer): string | null {
