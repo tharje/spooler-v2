@@ -17,7 +17,7 @@
 	import type { QueueJob } from './types';
 	import {
 		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, dueFromInput, dueText, dueToInput, finishAt,
-		infoText, isWaiting, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
+		infoText, isWaiting, labelsFollowPrint, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
 	import { viewer } from './viewer.svelte';
@@ -42,7 +42,8 @@
 
 	const perms = $derived(live.perms);
 	const manage = $derived(perms.includes('queue.manage'));
-	const writable = $derived(canWriteNote(j, live.user, perms));
+	const onPrint = $derived(labelsFollowPrint(j));
+	const writable = $derived(onPrint ? live.enabled('statistics') : canWriteNote(j, live.user, perms));
 	const waiting = $derived(isWaiting(j));
 	const finished = $derived(FINISHED.includes(j.status));
 	const prio = $derived(priorityLabel(j));
@@ -110,7 +111,11 @@
 		if (canTie && tie !== (j.printer_id ?? '')) {
 			if (!(await patchJob(j.id, { printer_id: tie }))) return;
 		}
-		if (await patchJob(j.id, { note, project, reference, due: dueFromInput(dueIn) })) editing = false;
+		// The due date is the job's; the labels are the print's once it started,
+		// and the server sends those through the print's one write path.
+		const due = dueFromInput(dueIn);
+		if (due !== (j.due ?? null) && !(await patchJob(j.id, { due }))) return;
+		if (await patchJob(j.id, { note, project, reference })) editing = false;
 	}
 
 	async function cancel() {
@@ -215,6 +220,7 @@
 					</div>
 				{/if}
 				<div class="grid gap-1"><Label for="n-{j.id}" class="text-xs">Note</Label><Textarea id="n-{j.id}" maxlength={500} rows={3} placeholder="e.g. Support in the tunnel; start after the flow test" bind:value={note} bind:ref={noteEl} /></div>
+				{#if onPrint}<p class="text-muted-foreground text-xs">These labels are saved to the print.</p>{/if}
 				<div class="flex gap-2"><Button size="sm" type="submit">Save</Button><Button size="sm" variant="secondary" type="button" onclick={() => (editing = false)}>Close</Button></div>
 			</form>
 		{:else}

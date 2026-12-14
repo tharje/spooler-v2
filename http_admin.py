@@ -15,6 +15,7 @@ import json
 import re
 import notifiers
 import notify
+import prints
 import service
 import dataset
 import spaghetti
@@ -38,6 +39,9 @@ from backup import (
 from features import FeatureError
 from features import describe_all as describe_all_features, is_enabled, requires_feature, set_enabled
 from pathlib import Path
+
+#: The job fields that follow the print once it starts (their names on the job).
+PRINT_LABEL_CHANGES = frozenset({"note", "project", "reference", "result"})
 import me
 import push
 from push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_subscription, save_notif_settings, send_push_all
@@ -443,6 +447,18 @@ class AdminMixin(HandlerBase):
         job_id = urllib.parse.unquote(self.path[len("/api/queue/"):])
         try:
             changes = json.loads(self._read_body() or b"{}")
+            if not isinstance(changes, dict):
+                self._json({"error": "Bad request"}, 400)
+                return
+            job = job_queue.get_job(job_id)
+            if job is None:
+                self._json({"error": "Job not found"}, 404)
+                return
+            if self._labels_follow_the_print(job, changes):
+                if not self._may_edit_print(job):
+                    return
+                if self._edit_print_of(job, changes):
+                    return
             if not self._may_touch_job(job_id, cancelling=changes.get("status") == "cancelled",
                                        note=bool(changes) and set(changes) <= set(job_queue.LABEL_FIELDS)):
                 return
@@ -452,6 +468,55 @@ class AdminMixin(HandlerBase):
             self._json({"error": str(e)}, 404 if "not found" in str(e).lower() else 400)
         except Exception as e:
             self._json({"error": f"Could not update the job: {e}"}, 500)
+
+    def _labels_follow_the_print(self, job: dict, changes: dict) -> bool:
+        """From the print's start its record owns the labels; before it, the job.
+
+        A finished job is linked by `history_id`; a printing one may still be in
+        the short gap before the printer reports, so the running record is asked
+        for its id."""
+        return (bool(changes) and set(changes) <= PRINT_LABEL_CHANGES
+                and bool(job.get("history_id") or job.get("status") == "printing"))
+
+    def _may_edit_print(self, job: dict) -> bool:
+        """The card edits the print under the print page's rules: its feature is
+        on and the printer is visible. The `history.edit` permission replaces
+        the feature gate with #185."""
+        if not is_enabled("statistics"):
+            self._json({"error": "Editing a print is turned off", "need": "statistics"}, 403)
+            return False
+        printer_id = job.get("assigned_printer_id")
+        if printer_id and not self._can_see_printer(printer_id):
+            self._json({"error": "Job not found"}, 404)
+            return False
+        return True
+
+    def _edit_print_of(self, job: dict, changes: dict) -> bool:
+        """Send a linked job's label edit through `prints.edit`, the one write path.
+
+        True when the response is sent. False when the printer has not reported
+        the start yet: the pending handoff is still the queue's, so the caller
+        keeps the old `update_job` path."""
+        print_id = job.get("history_id")
+        if print_id is None:
+            record = prints.current(job.get("assigned_printer_id") or "")
+            if record is not None and record.get("job_id") == job["id"]:
+                print_id = record["print_id"]
+        if print_id is None:
+            return False
+        fields = {("verdict" if key == "result" else key): value
+                  for key, value in changes.items()}
+        try:
+            record = prints.edit(print_id, fields)
+        except prints.PrintEditError as e:
+            self._json({"error": str(e)}, 404 if e.not_found else 400)
+            return True
+        if job.get("history_id"):
+            http_common.broadcast_history_update(
+                print_id, job.get("assigned_printer_id"),
+                {key: record.get(key) for key in prints.EDITABLE_FIELDS if key in fields})
+        self._json({"ok": True, "job": job_queue.get_job(job["id"])})
+        return True
 
     @requires_feature("job_queue")
     def _handle_queue_again(self):

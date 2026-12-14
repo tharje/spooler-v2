@@ -204,6 +204,13 @@ export function canWriteNote(j: QueueJob, user: string | null | undefined, perms
 	return perms.includes('queue.manage') || perms.includes('job.cancel_any') || (perms.includes('job.cancel_own') && j.owner === user);
 }
 
+/** From the print's start its record owns the labels; before that the job does.
+ *  The card then follows the print page's rules (the `statistics` feature), not
+ *  its own owner/queue.manage rule. */
+export function labelsFollowPrint(j: QueueJob): boolean {
+	return !!j.history_id || j.status === 'printing';
+}
+
 // ── The list and the board ───────────────────────────────────────────────────
 
 /** The list: the Inbox, what is printing, what waits (in the server's order), and what is finished. */

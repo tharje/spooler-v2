@@ -5,6 +5,8 @@ import os
 from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 
+import state
+
 # The new frontend's build (see web/README.md), served at /. Absent in a
 # checkout that hasn't built it (scripts/install-web.sh); / is then the current
 # frontend, as before.
@@ -24,6 +26,21 @@ def ws_loop() -> asyncio.AbstractEventLoop | None:
 def set_ws_loop(loop) -> None:
     global _ws_loop
     _ws_loop = loop
+
+
+def broadcast_history_update(entry_id: str, printer_id: str | None, fields: dict) -> None:
+    """Tell browsers that one finished print changed (reference, labels, verdict).
+
+    Called from an HTTP request thread; a no-op before the WebSocket loop is set
+    (startup, tests without one)."""
+    loop = ws_loop()
+    if loop is None:
+        return
+    asyncio.run_coroutine_threadsafe(
+        state.broadcast_to_browsers({
+            "type": "history_update", "id": entry_id,
+            "printer_id": printer_id, "fields": fields,
+        }), loop)
 
 
 class HandlerBase(SimpleHTTPRequestHandler):

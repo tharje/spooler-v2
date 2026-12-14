@@ -34,6 +34,10 @@ class _FakePrinter:
         return {"id": self.id, "name": self.name, "printer_type": "cc2",
                 "connected": True, "state": "idle", "attrs": {}}
 
+    def print_context(self):
+        return {"print_id": None, "job_id": None, "started_at": None, "owner": None,
+                "current_layer": None, "total_layers": None, "pauses": []}
+
 
 @pytest.fixture(autouse=True)
 def login_on(monkeypatch):

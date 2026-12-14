@@ -11,6 +11,7 @@ import api_tokens
 import asyncio
 import export
 import job_queue
+import prints
 import slicer_upload
 import uploads
 import json
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from features import is_enabled, requires_feature
-from persistence import get_history_entry, load_history, query_history, snapshot_path, update_history_entry
+from persistence import get_history_entry, load_history, query_history, snapshot_path
 from spoolman import get_spool_index
 
 log = logging.getLogger(__name__)
@@ -97,20 +98,11 @@ class ExternalRoutesMixin(HandlerBase):
         if not isinstance(body, dict) or set(body) - {"reference"}:
             return 400, {"error": "Only 'reference' can be changed"}
         try:
-            fields = {"reference": stats.clean_reference(body.get("reference"))}
-        except ValueError as e:
-            return 400, {"error": str(e)}
-        if not update_history_entry(entry_id, fields):
-            return 404, {"error": "No such print"}
-        loop = http_common.ws_loop()
-        if loop is not None:
-            asyncio.run_coroutine_threadsafe(
-                state.broadcast_to_browsers({
-                    "type": "history_update", "id": entry_id,
-                    "printer_id": entry.get("printer_id"), "fields": fields,
-                }),
-                loop,
-            )
+            record = prints.edit(entry_id, {"reference": body.get("reference")})
+        except prints.PrintEditError as e:
+            return (404 if e.not_found else 400), {"error": str(e)}
+        fields = {"reference": record.get("reference") or ""}
+        http_common.broadcast_history_update(entry_id, entry.get("printer_id"), fields)
         return 200, {"ok": True, **fields}
 
     @requires_feature("statistics")

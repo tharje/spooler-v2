@@ -90,6 +90,10 @@ class QueuePrinter:
     def to_dict(self):
         return {"state": self._state}
 
+    def print_context(self):
+        return {"print_id": None, "job_id": None, "started_at": None, "owner": None,
+                "current_layer": None, "total_layers": None, "pauses": []}
+
     def _tray_spool(self):
         return None
 
@@ -172,10 +176,11 @@ async def test_a_finished_print_is_linked_to_the_job_that_started_it(tmp_path):
 
     assert job_queue.list_jobs()[0]["history_id"] == "h1"
 
-    # a later change on the job follows the print it started
-    job_queue.update_job(job_id, {"reference": "ORD-1043"})
+    # a later change goes through the print's one write path (#240 step 2)
+    prints.edit("h1", {"reference": "ORD-1043"})
     assert persistence.load_history()[0]["reference"] == "ORD-1043"
-    job_queue.update_job(job_id, {"result": "failed"})               # the person's own verdict goes along too
+    assert job_queue.get_job(job_id)["reference"] == "ORD-1043"      # the card's mirror
+    prints.edit("h1", {"verdict": "failed"})                         # the person's own verdict too
     assert persistence.load_history()[0]["verdict"] == "failed"
 
 

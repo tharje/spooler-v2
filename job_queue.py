@@ -33,7 +33,7 @@ from pathlib import Path
 import state
 import stats
 from features import is_enabled
-from persistence import DATA_DIR, _atomic_write, update_history_entry
+from persistence import DATA_DIR, _atomic_write
 from gcode import first_value, meta_for_file, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
 
@@ -432,13 +432,6 @@ def planned_labels(job: dict) -> dict:
     return {k: job[k] for k in PLANNED_LABEL_FIELDS if job.get(k)}
 
 
-def _entry_label_edit(job: dict) -> dict:
-    """A label edit as a finished entry takes it: every field, so clearing one
-    removes it, plus the person's verdict."""
-    return {"reference": job.get("reference") or "", "project": job.get("project"), "note": job.get("note"),
-            "verdict": job.get("result")}
-
-
 def clean_result(value) -> str | None:
     """The person's verdict on a finished print: "ok", "failed", or None to clear it."""
     if value in (None, ""):
@@ -553,9 +546,10 @@ def update_job(job_id: str, changes: dict) -> dict:
     """Priority and quantity can be edited any time; a job still in the queue
     can also be moved one place up or down ({"move": "up"|"down"}, see _move)
     or to a place ({"move_to": n}), tied to a printer ({"printer_id": id or ""})
-    or cancelled. The note, project and reference can be changed whatever state
-    the job is in, also after it has printed; a job already in the history
-    takes its print's history entry along. Nothing else is editable once a job exists (re-add instead)."""
+    or cancelled. The note, project and reference can be changed before the
+    print starts; from the start on, its print record owns them and
+    `prints.edit` is the write path. Nothing else is editable once a job
+    exists (re-add instead)."""
     if "move" in changes or "move_to" in changes:
         with _lock:
             jobs = _load()
@@ -566,10 +560,14 @@ def update_job(job_id: str, changes: dict) -> dict:
             _save(jobs)
         assign_ready_jobs()     # a printer whose job was moved away gets the new first one
         return get_job(job["id"]) or job
+    label_change = set(changes) & {"note", "project", "reference", "result"}
     with _lock:
         jobs = _load()
         for job in jobs:
             if job["id"] == job_id:
+                if label_change and job.get("history_id"):
+                    raise QueueError(
+                        "This job's print owns its labels now; edit the print.")
                 if "note" in changes:
                     job["note"] = clean_note(changes["note"])
                 if "project" in changes:
@@ -590,11 +588,10 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["result"] = clean_result(changes["result"])
                 if changes and set(changes) <= set(LABEL_FIELDS):
                     _save(jobs)
-                    if job.get("history_id"):
-                        update_history_entry(job["history_id"], _entry_label_edit(job))
-                    elif job["status"] == "printing" and set(changes) & set(PLANNED_LABEL_FIELDS):
-                        # Not a row yet: the print record carries the labels from
-                        # its start, so the edit goes to the print it will become.
+                    if (not job.get("history_id") and job["status"] == "printing"
+                            and set(changes) & set(PLANNED_LABEL_FIELDS)):
+                        # The printer has the start handoff but has not reported
+                        # the print yet: the pending labels are the only copy.
                         # Published, not called: the printer's own loop is the one
                         # writer of its running record.
                         printer = state.printers.get(job.get("assigned_printer_id"))
@@ -967,6 +964,34 @@ def print_ended(printer_id: str, end_state: str, message: str | None = None) -> 
         job["error"] = message if job["status"] == "error" else None
         job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         _save(jobs)
+
+
+def mirror_labels(job_id: str, fields: dict) -> dict | None:
+    """The print owns its labels once it started; the job keeps the card's copy.
+
+    `prints.edit` is the caller, after it wrote the print, so the two cannot
+    drift. Only what differs is written. A job that was removed returns None
+    and does not block the print edit."""
+    stored_names = {"reference": "reference", "project": "project", "note": "note",
+                    "verdict": "result"}
+    with _lock:
+        jobs = _load()
+        job = next((j for j in jobs if j["id"] == job_id), None)
+        if job is None:
+            return None
+        changed = False
+        for key, stored in stored_names.items():
+            if key not in fields:
+                continue
+            value = fields[key]
+            if key == "reference":
+                value = value or None           # the job's empty reference is None
+            if job.get(stored) != value:
+                job[stored] = value
+                changed = True
+        if changed:
+            _save(jobs)
+    return job
 
 
 def link_print(print_id: str, job_id: str) -> None:

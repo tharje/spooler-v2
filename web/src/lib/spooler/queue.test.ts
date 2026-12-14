@@ -8,6 +8,7 @@ import {
 	dueToInput,
 	infoText,
 	jobMaterials,
+	labelsFollowPrint,
 	listSections,
 	finishAt,
 	priorityLevel,
@@ -138,6 +139,17 @@ describe('who may write a job note', () => {
 	it('lets the owner with job.cancel_own', () => expect(canWriteNote(mine, 'anna', ['job.cancel_own'])).toBe(true));
 	it('not someone else with job.cancel_own', () => expect(canWriteNote(mine, 'bob', ['job.cancel_own'])).toBe(false));
 	it('lets queue.manage', () => expect(canWriteNote(mine, 'bob', ['queue.manage'])).toBe(true));
+});
+
+describe('when the labels follow the print', () => {
+	it('is true once the job is linked to its print', () =>
+		expect(labelsFollowPrint(job({ id: 'a', status: 'done', history_id: 'h1' }))).toBe(true));
+	it('is true while it prints, before the row exists', () =>
+		expect(labelsFollowPrint(job({ id: 'a', status: 'printing' }))).toBe(true));
+	it('stays with the job before it prints', () => {
+		expect(labelsFollowPrint(job({ id: 'q', status: 'queued' }))).toBe(false);
+		expect(labelsFollowPrint(job({ id: 'c', status: 'cancelled' }))).toBe(false);
+	});
 });
 
 describe('the list and the board', () => {
