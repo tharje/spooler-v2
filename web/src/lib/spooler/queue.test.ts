@@ -144,10 +144,11 @@ describe('who may write a job note', () => {
 describe('when the labels follow the print', () => {
 	it('is true once the job is linked to its print', () =>
 		expect(labelsFollowPrint(job({ id: 'a', status: 'done', history_id: 'h1' }))).toBe(true));
-	it('is true while it prints, before the row exists', () =>
-		expect(labelsFollowPrint(job({ id: 'a', status: 'printing' }))).toBe(true));
-	it('stays with the job before it prints', () => {
+	it('is true from the start event, before the row exists', () =>
+		expect(labelsFollowPrint(job({ id: 'a', status: 'printing', print_id: 'p9' }))).toBe(true));
+	it('stays with the job until the printer reports the start', () => {
 		expect(labelsFollowPrint(job({ id: 'q', status: 'queued' }))).toBe(false);
+		expect(labelsFollowPrint(job({ id: 'p', status: 'printing' }))).toBe(false);
 		expect(labelsFollowPrint(job({ id: 'c', status: 'cancelled' }))).toBe(false);
 	});
 });

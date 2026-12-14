@@ -146,6 +146,18 @@ async def test_print_started_marks_the_queued_job_as_printing(tmp_path):
     assert job_queue.list_jobs()[0]["status"] == "printing"
 
 
+async def test_print_started_gives_the_job_its_print_id(tmp_path):
+    import job_queue
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    await _queued_printing_job(tmp_path)
+    state.publish("print_started", printer_id="p1",
+                  data={"filename": "a.gcode", "print_id": "print-9"})
+    await _wait_for(lambda: job_queue.list_jobs()[0].get("print_id"))
+
+    assert job_queue.list_jobs()[0]["print_id"] == "print-9"
+
+
 @pytest.mark.parametrize("end_state,status", [("complete", "done"), ("error", "error"), ("cancelled", "stopped")])
 async def test_print_ended_closes_the_queued_job_with_its_end_state(tmp_path, end_state, status):
     import job_queue

@@ -223,8 +223,9 @@ def recent(limit: int = 20) -> list[dict]:
 
 
 def _clean(fields: dict) -> dict:
-    """Normalise an edit with the queue's own rules, so the card and the print
-    page cannot disagree. Raises `PrintEditError`."""
+    """Normalise an edit with the same rules the queue and the print page use,
+    so the card, the print page and the history cannot disagree. A reference
+    clears to "" (the history's own form); the others clear to None."""
     if not isinstance(fields, dict) or set(fields) - set(EDITABLE_FIELDS):
         raise PrintEditError(
             "Only the reference, project, note and verdict can be changed")

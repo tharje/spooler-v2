@@ -206,9 +206,10 @@ export function canWriteNote(j: QueueJob, user: string | null | undefined, perms
 
 /** From the print's start its record owns the labels; before that the job does.
  *  The card then follows the print page's rules (the `statistics` feature), not
- *  its own owner/queue.manage rule. */
+ *  its own owner/queue.manage rule. The print id arrives with `print_started`,
+ *  the history id when the finished row exists. */
 export function labelsFollowPrint(j: QueueJob): boolean {
-	return !!j.history_id || j.status === 'printing';
+	return !!j.history_id || !!j.print_id;
 }
 
 // ── The list and the board ───────────────────────────────────────────────────

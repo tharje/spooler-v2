@@ -39,9 +39,6 @@ from backup import (
 from features import FeatureError
 from features import describe_all as describe_all_features, is_enabled, requires_feature, set_enabled
 from pathlib import Path
-
-#: The job fields that follow the print once it starts (their names on the job).
-PRINT_LABEL_CHANGES = frozenset({"note", "project", "reference", "result"})
 import me
 import push
 from push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_subscription, save_notif_settings, send_push_all
@@ -455,9 +452,11 @@ class AdminMixin(HandlerBase):
                 self._json({"error": "Job not found"}, 404)
                 return
             if self._labels_follow_the_print(job, changes):
-                if not self._may_edit_print(job):
-                    return
-                if self._edit_print_of(job, changes):
+                print_id = self._print_id_of(job)
+                if print_id is not None:
+                    if not self._may_edit_print(job):
+                        return
+                    self._edit_print_of(print_id, job, changes)
                     return
             if not self._may_touch_job(job_id, cancelling=changes.get("status") == "cancelled",
                                        note=bool(changes) and set(changes) <= set(job_queue.LABEL_FIELDS)):
@@ -470,13 +469,25 @@ class AdminMixin(HandlerBase):
             self._json({"error": f"Could not update the job: {e}"}, 500)
 
     def _labels_follow_the_print(self, job: dict, changes: dict) -> bool:
-        """From the print's start its record owns the labels; before it, the job.
+        """These are the fields a print owns once it started. Whether it has
+        started is decided by `_print_id_of`: before that the job owns them and
+        the queue's own permission applies."""
+        return bool(changes) and set(changes) <= job_queue.PRINT_LABEL_FIELDS
 
-        A finished job is linked by `history_id`; a printing one may still be in
-        the short gap before the printer reports, so the running record is asked
-        for its id."""
-        return (bool(changes) and set(changes) <= PRINT_LABEL_CHANGES
-                and bool(job.get("history_id") or job.get("status") == "printing"))
+    def _print_id_of(self, job: dict) -> str | None:
+        """The print this job started, or None before it started.
+
+        `history_id` marks the finished row; `print_id` is set from
+        `print_started`, so it covers the gap before the row exists. The live
+        record is the last fallback for the moment between the two events."""
+        if job.get("history_id"):
+            return job["history_id"]
+        if job.get("print_id"):
+            return job["print_id"]
+        record = prints.current(job.get("assigned_printer_id") or "")
+        if record is not None and record.get("job_id") == job["id"]:
+            return record["print_id"]
+        return None
 
     def _may_edit_print(self, job: dict) -> bool:
         """The card edits the print under the print page's rules: its feature is
@@ -491,32 +502,20 @@ class AdminMixin(HandlerBase):
             return False
         return True
 
-    def _edit_print_of(self, job: dict, changes: dict) -> bool:
-        """Send a linked job's label edit through `prints.edit`, the one write path.
-
-        True when the response is sent. False when the printer has not reported
-        the start yet: the pending handoff is still the queue's, so the caller
-        keeps the old `update_job` path."""
-        print_id = job.get("history_id")
-        if print_id is None:
-            record = prints.current(job.get("assigned_printer_id") or "")
-            if record is not None and record.get("job_id") == job["id"]:
-                print_id = record["print_id"]
-        if print_id is None:
-            return False
+    def _edit_print_of(self, print_id: str, job: dict, changes: dict) -> None:
+        """Send a linked job's label edit through `prints.edit`, the one write path."""
         fields = {("verdict" if key == "result" else key): value
                   for key, value in changes.items()}
         try:
             record = prints.edit(print_id, fields)
         except prints.PrintEditError as e:
             self._json({"error": str(e)}, 404 if e.not_found else 400)
-            return True
+            return
         if job.get("history_id"):
             http_common.broadcast_history_update(
                 print_id, job.get("assigned_printer_id"),
                 {key: record.get(key) for key in prints.EDITABLE_FIELDS if key in fields})
         self._json({"ok": True, "job": job_queue.get_job(job["id"])})
-        return True
 
     @requires_feature("job_queue")
     def _handle_queue_again(self):

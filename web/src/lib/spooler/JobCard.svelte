@@ -43,7 +43,10 @@
 	const perms = $derived(live.perms);
 	const manage = $derived(perms.includes('queue.manage'));
 	const onPrint = $derived(labelsFollowPrint(j));
-	const writable = $derived(onPrint ? live.enabled('statistics') : canWriteNote(j, live.user, perms));
+	// The print side's rules: its feature, and the printer still visible to this
+	// user (the server refuses a hidden printer's print with 404).
+	const printSide = $derived(live.enabled('statistics') && (!j.assigned_printer_id || !!live.printers[j.assigned_printer_id]));
+	const writable = $derived(onPrint ? printSide : canWriteNote(j, live.user, perms));
 	const waiting = $derived(isWaiting(j));
 	const finished = $derived(FINISHED.includes(j.status));
 	const prio = $derived(priorityLabel(j));
@@ -111,11 +114,12 @@
 		if (canTie && tie !== (j.printer_id ?? '')) {
 			if (!(await patchJob(j.id, { printer_id: tie }))) return;
 		}
-		// The due date is the job's; the labels are the print's once it started,
-		// and the server sends those through the print's one write path.
-		const due = dueFromInput(dueIn);
-		if (due !== (j.due ?? null) && !(await patchJob(j.id, { due }))) return;
-		if (await patchJob(j.id, { note, project, reference })) editing = false;
+		// The due date is the job's; once the print owns the labels, its hidden
+		// due field is left alone and the server writes only the print's fields.
+		const saved = onPrint
+			? await patchJob(j.id, { note, project, reference })
+			: await patchJob(j.id, { note, project, reference, due: dueFromInput(dueIn) });
+		if (saved) editing = false;
 	}
 
 	async function cancel() {

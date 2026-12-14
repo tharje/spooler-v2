@@ -424,6 +424,8 @@ def apply_due_priorities(now: float | None = None) -> bool:
 
 
 PLANNED_LABEL_FIELDS = ("reference", "project", "note")
+#: The job fields a print owns once it started (their names on the job).
+PRINT_LABEL_FIELDS = frozenset({"reference", "project", "note", "result"})
 
 
 def planned_labels(job: dict) -> dict:
@@ -942,13 +944,25 @@ def _printing_job(jobs: list, printer_id: str) -> dict | None:
     return next((j for j in jobs if j["status"] == "printing" and j["assigned_printer_id"] == printer_id), None)
 
 
-def print_started(printer_id: str) -> None:
-    """The printer reports a new print running: the job sent to it is really printing."""
+def print_started(printer_id: str, print_id: str | None = None) -> None:
+    """The printer reports a new print running: the job sent to it is really printing.
+
+    The print id is kept on the job from this moment, so a label edit in the
+    gap between the printer starting and the history row being written already
+    names the print it belongs to (#240 step 2)."""
     with _lock:
         jobs = _load()
         job = _printing_job(jobs, printer_id)
-        if job is not None and not job.get("print_seen"):
+        if job is None:
+            return
+        changed = False
+        if not job.get("print_seen"):
             job["print_seen"] = True
+            changed = True
+        if print_id and job.get("print_id") != print_id:
+            job["print_id"] = print_id
+            changed = True
+        if changed:
             _save(jobs)
 
 
