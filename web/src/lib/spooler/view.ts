@@ -248,6 +248,22 @@ export type SlotView = {
 /** A spool colour as CSS, or null when it has none: the theme's muted colour stands in then. */
 export const hex = (c: string | null | undefined) => (c ? (c.startsWith('#') ? c : `#${c}`) : null);
 
+/** Ink for text laid over a filament swatch (a Canvas slot number): black on
+ *  light colours, white on dark ones, by relative luminance — so it stays
+ *  readable on a black spool (#299). Null when the colour is not a 6-digit
+ *  hex, and the theme's foreground stands in. */
+export function swatchInk(colour: string | null | undefined): '#000' | '#fff' | null {
+	const m = /^#?([0-9a-f]{6})$/i.exec(colour ?? '');
+	if (!m) return null;
+	const n = parseInt(m[1], 16);
+	const lin = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+		const s = c / 255;
+		return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+	});
+	const luminance = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+	return luminance > 0.179 ? '#000' : '#fff';
+}
+
 /** Canvas slots (CC2, or a CC1 with a Canvas), joined with their Spoolman spools.
  *  Shown when the Canvas reports its trays, or when trays are linked (the links
  *  survive while the printer is offline). Otherwise the printer has one spool. */
