@@ -5,7 +5,7 @@
 Please report security problems **privately**, not in a public issue.
 
 Use **Security → Report a vulnerability** on the
-[repository page](https://github.com/tharje/spooler-v2/security). If that button is not there,
+[repository page](https://github.com/spooler-v2/spooler-v2/security). If that button is not there,
 open a public issue that says only that you have a security report and how to reach you, with
 no details, and it will be taken from there.
 

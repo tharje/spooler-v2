@@ -6,7 +6,7 @@ web/src/lib/spooler/project.ts; tests/test_one_repo_address.py keeps it that way
 
 import os
 
-REPO = "tharje/spooler-v2"
+REPO = "spooler-v2/spooler-v2"
 REPO_URL = f"https://github.com/{REPO}"
 ISSUES_URL = f"{REPO_URL}/issues"
 RELEASES_URL = f"{REPO_URL}/releases"
@@ -17,7 +17,7 @@ LATEST_RELEASE_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 # SPOOLER_IMAGE); the notice is switched on in the release that is published to both images.
 OLD_IMAGE = "ghcr.io/tharje/spooler-v2"
 NEW_IMAGE = "ghcr.io/spooler-v2/spooler-v2"
-HAS_MOVED = False
+HAS_MOVED = True
 
 
 def moved_notice(running: str | None = None, has_moved: bool | None = None) -> dict | None:

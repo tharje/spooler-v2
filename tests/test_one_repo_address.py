@@ -7,7 +7,7 @@ from pathlib import Path
 import project
 
 ROOT = Path(__file__).parent.parent
-ADDRESS = re.compile(r"tharje/spooler-v2|tharje\.github\.io")
+ADDRESS = re.compile(r"(tharje|spooler-v2)/spooler-v2|\.github\.io/spooler-v2")
 
 # Where the address may be spelled out. The shell scripts cannot import it; the static site
 # in docs/ and the files for people (README, changelog) are moved by hand.
@@ -37,10 +37,15 @@ def test_the_address_is_spelled_out_in_one_place_in_the_code():
 
 
 def test_the_address_comes_from_one_repository_name():
-    assert project.REPO == "tharje/spooler-v2"
-    assert project.REPO_URL == "https://github.com/tharje/spooler-v2"
-    assert project.RELEASES_URL == "https://github.com/tharje/spooler-v2/releases"
-    assert project.LATEST_RELEASE_API == "https://api.github.com/repos/tharje/spooler-v2/releases/latest"
+    assert project.REPO == "spooler-v2/spooler-v2"
+    assert project.REPO_URL == "https://github.com/spooler-v2/spooler-v2"
+    assert project.RELEASES_URL == "https://github.com/spooler-v2/spooler-v2/releases"
+    assert project.LATEST_RELEASE_API == "https://api.github.com/repos/spooler-v2/spooler-v2/releases/latest"
+
+
+def test_spooler_has_moved_so_the_old_image_is_told():
+    """#214: the repository lives in the spooler-v2 organization now."""
+    assert project.HAS_MOVED is True
 
 
 def test_the_web_address_is_the_same_one():

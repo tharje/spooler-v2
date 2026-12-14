@@ -5,8 +5,8 @@
     "notes": {"V0.4.0-o": "OpenCentauri patched firmware", "V1.4.49": "OpenCentauri firmware; status, files, camera and advanced control (temperatures) tested 2026-11"}
   },
   "cc2": {
-    "tested": ["02.01.00.00", "02.01.01.07", "02.01.01.13"],
-    "notes": {}
+    "tested": ["02.01.00.00", "02.01.01.07", "02.01.01.13", "02.02.00.03"],
+    "notes": {"02.02.00.03": "Status, a full print and NFC tag reads/Canvas auto-linking tested 2026-12"}
   },
   "moonraker": {
     "tested": [],

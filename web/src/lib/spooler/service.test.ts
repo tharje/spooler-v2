@@ -112,7 +112,7 @@ describe('filterCodes', () => {
 describe('codeIssueUrl', () => {
 	it('opens a new GitHub issue with the code, the type and the current text', () => {
 		const u = new URL(codeIssueUrl({ code: 'E0105', message: 'Nozzle too cold', action: 'Check the heater' }, 'cc2'));
-		expect(u.origin + u.pathname).toBe('https://github.com/tharje/spooler-v2/issues/new');
+		expect(u.origin + u.pathname).toBe('https://github.com/spooler-v2/spooler-v2/issues/new');
 		expect(u.searchParams.get('title')).toBe('Error code E0105 (cc2): more detail wanted');
 		expect(u.searchParams.get('body')).toContain('Current short text: Nozzle too cold\nCurrent tip: Check the heater');
 	});

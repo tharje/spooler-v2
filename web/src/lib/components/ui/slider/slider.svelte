@@ -7,8 +7,12 @@
 		value = $bindable(),
 		orientation = "horizontal",
 		class: className,
+		// Bits UI gives the thumb role="slider" but no place for a label or a readable value;
+		// a slider whose stops are words needs both.
+		label,
+		valueText,
 		...restProps
-	}: WithoutChildrenOrChild<SliderPrimitive.RootProps> = $props();
+	}: WithoutChildrenOrChild<SliderPrimitive.RootProps> & { label?: string; valueText?: string } = $props();
 </script>
 
 <!--
@@ -45,6 +49,8 @@ get along, so we shut typescript up by casting `value` to `never`.
 			<SliderPrimitive.Thumb
 				data-slot="slider-thumb"
 				index={thumb.index}
+				aria-label={label}
+				aria-valuetext={valueText}
 				class="border-primary ring-ring/50 size-4 rounded-full border bg-white shadow-sm transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden block shrink-0 select-none disabled:pointer-events-none disabled:opacity-50"
 			/>
 		{/each}

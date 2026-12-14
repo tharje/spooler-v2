@@ -3,7 +3,7 @@ import { movedText, ISSUES_URL, NEW_ISSUE_URL, RELEASES_URL, REPO_URL } from './
 
 describe('the project address', () => {
 	it('builds the issue and release links from the one repository', () => {
-		expect(REPO_URL).toBe('https://github.com/tharje/spooler-v2');
+		expect(REPO_URL).toBe('https://github.com/spooler-v2/spooler-v2');
 		expect(ISSUES_URL).toBe(`${REPO_URL}/issues`);
 		expect(NEW_ISSUE_URL).toBe(`${REPO_URL}/issues/new`);
 		expect(RELEASES_URL).toBe(`${REPO_URL}/releases`);

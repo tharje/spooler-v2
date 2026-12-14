@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ref="${1:?ref}"; name="${2:?ref name}"; sha="${3:?sha}"; changelog="${4:?changelog version}"
-image="${5:-ghcr.io/tharje/spooler-v2}"
+image="${5:-ghcr.io/spooler-v2/spooler-v2}"
 
 case "$ref" in
   refs/heads/main)
