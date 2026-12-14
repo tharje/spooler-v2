@@ -26,7 +26,7 @@ else
     REPO=""
 fi
 [ "$TAG" = "v" ] && TAG=""
-case "$REPO" in */*) ;; *) REPO="tharje/spooler-v2" ;; esac
+case "$REPO" in */*) ;; *) REPO="spooler-v2/spooler-v2" ;; esac
 RELEASES="${SPOOLER_WEB_RELEASES:-https://github.com/$REPO/releases/download}"
 
 if [ -n "$TAG" ] && [ -f "$BUILD/index.html" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$TAG" ]; then

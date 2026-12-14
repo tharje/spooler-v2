@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 DEMO = ROOT / "docs" / "demo"
-# Where GitHub Pages serves docs/demo/: https://tharje.github.io/spooler-v2/demo/
+# Where GitHub Pages serves docs/demo/: https://spooler-v2.github.io/spooler-v2/demo/
 BASE = "/spooler-v2/demo"
 # The demo's own files; everything else in docs/demo/ is the build of web/.
 OWN = {"demo-shim.js", "demo.css", "demo-data.js", "data", "README.md"}
