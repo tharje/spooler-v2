@@ -326,8 +326,7 @@ class AdminMixin(HandlerBase):
                 self._json({"error": "Server not ready"}, 503)
                 return
             if start_after:
-                printer._pending_owner = current_user(self)   # attribute the print in history
-                printer._pending_job_id = None                 # a direct upload, not a queue job
+                printer.set_pending_print(owner=current_user(self))   # a direct upload, not a queue job
             fut = asyncio.run_coroutine_threadsafe(
                 printer.upload_file(local_path, name, start_after), loop)
             ok = fut.result(timeout=uploads.forward_timeout(local_path.stat().st_size) + 30)

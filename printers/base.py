@@ -415,6 +415,7 @@ class PrinterConnection:
         # captured when the "print started" event fires.
         self._pending_owner: str | None = None
         self._pending_job_id: str | None = None   # the queue job starting this print, if any
+        self._pending_labels: dict | None = None  # that job's reference/project/note, carried at start
         self._current_print_owner: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
@@ -882,6 +883,33 @@ class PrinterConnection:
         except OSError as e:
             log.warning(f"[Printer {self.name}] Could not save print accounting: {e}")
 
+    def set_pending_print(self, owner: str | None = None, job_id: str | None = None,
+                          labels: dict | None = None) -> None:
+        """The start handoff: who starts the next print here and, for a queue
+        job, its id and planned labels. The printer captures them when it
+        reports the start; setting them as one unit keeps them in step."""
+        self._pending_owner = owner
+        self._pending_job_id = job_id
+        self._pending_labels = dict(labels) if labels else None
+
+    def clear_pending_print(self) -> None:
+        """The handoff did not become a print: nothing of it may reach the next one."""
+        self._pending_owner = None
+        self._pending_job_id = None
+        self._pending_labels = None
+
+    def set_print_labels(self, job_id: str, labels: dict) -> None:
+        """The queue edited the planned labels (reference/project/note) of the job
+        that started a print here. Before the printer reports the start they wait
+        on the pending handoff; while the print runs they replace the record's own,
+        so the entry written at the end carries the edit. A print from another
+        job is not touched (#240)."""
+        if self._pending_job_id == job_id:
+            self._pending_labels = dict(labels)
+        if self._acct is not None and self._acct.job_id == job_id:
+            self._acct.labels = dict(labels)
+            self._save_accounting(force=True)
+
     async def _capture_start_spool(self, acct: PrintAccounting) -> None:
         """Remember which spool Spoolman has at this printer when the print starts,
         so the deduction still has a target if Spoolman is down at the end."""
@@ -910,14 +938,14 @@ class PrinterConnection:
 
     async def _write_finished_entry(self, entry: dict, deductions: list) -> None:
         """Persist a finished print and its ledger rows as one write, then
-        announce it. Awaited ``print_record_changed`` lets a consumer that joins
-        the saved record (the queue's labels) finish before the entry goes out."""
+        announce it. The ``print_record_changed`` event names the job that
+        started it, so the queue can link its job to the row that now exists."""
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, append_history, entry, deductions)
         if any(e.get("status") == "pending" for e in deductions):
             ledger.kick()
         await state.publish_now("print_record_changed", printer_id=self.id,
-                                data={"print_id": entry["id"]})
+                                data={"print_id": entry["id"], "job_id": entry.get("queue_job_id")})
         stored = await loop.run_in_executor(None, get_history_entry, entry["id"])
         await state.broadcast_to_browsers({"type": "history_entry", "entry": stored or entry})
 
@@ -978,14 +1006,16 @@ class PrinterConnection:
             # deductions may still be missing, so they are attached to it.
             existing = await asyncio.to_thread(get_history_entry, saved.print_id)
             if existing is None:
+                # The queue's planned labels were on the saved record at its start.
+                entry.update(saved.labels)
                 if used:
                     entry["spools"] = used
-                # The queue labels it from its own job id, like any other entry.
                 await self._write_finished_entry(entry, deductions)
             elif used or deductions:
                 await loop.run_in_executor(None, attach_deductions, entry["id"], used, deductions)
-                state.publish("print_record_changed", printer_id=self.id,
-                              data={"print_id": entry["id"]})
+                await state.publish_now("print_record_changed", printer_id=self.id,
+                                        data={"print_id": entry["id"],
+                                              "job_id": entry.get("queue_job_id")})
             if print_time > 0:
                 # It was still a print: count it toward the maintenance intervals.
                 service.add_print_time(self.id, print_time)
@@ -1599,6 +1629,10 @@ class PrinterConnection:
             self._pending_owner = None
             job_id = self._pending_job_id
             self._pending_job_id = None
+            # Labels belong to the job: a direct print (no job) must never pick
+            # up a queued handoff left behind by a start that did not happen.
+            labels = dict(self._pending_labels) if job_id is not None and self._pending_labels else {}
+            self._pending_labels = None
             self._print_start_time = time.time()
             self._max_total_layer   = pi.get("TotalLayer", 0) or 0
             self._max_current_layer = pi.get("CurrentLayer", 0) or 0
@@ -1612,7 +1646,7 @@ class PrinterConnection:
             # carry the same identity the history entry will use.
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                    started_at=self._print_start_time, job_id=job_id,
-                                   owner=self._current_print_owner)
+                                   owner=self._current_print_owner, labels=labels)
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",
@@ -1693,6 +1727,10 @@ class PrinterConnection:
                     "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))
                                       if self._print_start_time else None),
                 }
+                # The queue's planned labels have been on the record since the
+                # start; a job edit during the print replaced them. Nothing is
+                # copied from the job after this write (#240).
+                entry.update(acct.labels)
                 if estimated:
                     entry["filament_estimated"] = True
                 if self._max_total_layer > 0:
@@ -1703,8 +1741,7 @@ class PrinterConnection:
                     entry["material"] = info["material"]
                 if info.get("vendor"):
                     entry["vendor"] = info["vendor"]
-                # Last word before it's saved: a queue job adds its reference, project and note.
-                # The filament figures are settled now too, so the history row and its
+                # The filament figures are settled now, so the history row and its
                 # ledger entries are written in one transaction below.
                 per = acct.finish() if (filament_mm > 0 or self._acct is not None) else {}
                 used, deductions = await self._deductions(acct, per, density)

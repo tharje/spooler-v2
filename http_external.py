@@ -18,6 +18,7 @@ import ledger
 import re
 import state
 import stats
+import users
 import time
 import urllib.error
 import urllib.parse
@@ -77,7 +78,8 @@ class ExternalRoutesMixin(HandlerBase):
     def _handle_create_api_token(self):
         try:
             body = json.loads(self._read_body() or b"{}")
-            key, record = api_tokens.create(str(body.get("name", "")), str(body.get("scope", "read")))
+            key, record = api_tokens.create(str(body.get("name", "")), str(body.get("scope", "read")),
+                                            printers=self._token_printer_scope())
         except ValueError as e:
             self._json({"error": str(e)}, 400)
             return
@@ -133,6 +135,34 @@ class ExternalRoutesMixin(HandlerBase):
         index = get_spool_index() if entry.get("spools") and is_enabled("spoolman") else None
         include = (query.get("include") or [""])[0].split(",")
         return stats.public_entry(entry, spool_index=index, include_raw="raw" in include)
+
+    def _external_printer_ids(self, owner: dict) -> set | None:
+        """The printer ids a key may see, or None when it is unrestricted: a
+        key made before keys recorded a printer set, or by a user who sees
+        every printer (including ones added later)."""
+        scope = owner.get("printers")
+        if scope is None or scope == users.ALL_PRINTERS:
+            return None
+        if not isinstance(scope, (list, tuple)):
+            log.warning("API key %s has a malformed printer set; it sees no printer",
+                        owner.get("id", "?"))
+            return set()
+        return {str(p) for p in scope}
+
+    def _external_query(self, owner: dict, **filters) -> list:
+        """query_history limited to the printers a key may see. A printer that
+        the key cannot see returns nothing, even when named explicitly."""
+        visible = self._external_printer_ids(owner)
+        if visible is not None:
+            printer = filters.get("printer_id")
+            if printer and printer not in visible:
+                return []
+            filters["printer_ids"] = visible
+        return query_history(**filters)
+
+    def _external_can_see_entry(self, owner: dict, entry: dict) -> bool:
+        ids = self._external_printer_ids(owner)
+        return ids is None or not entry.get("printer_id") or entry["printer_id"] in ids
 
     def _octoprint_auth(self) -> dict | None:
         """The upload key a slicer sent (X-Api-Key, or Authorization: Bearer),
@@ -287,6 +317,10 @@ class ExternalRoutesMixin(HandlerBase):
             changes = self._external_body()
             if changes is None:
                 return
+            entry = get_history_entry(m.group(1))
+            if entry is None or not self._external_can_see_entry(owner, entry):
+                self._json({"error": "No such print"}, 404)
+                return
             code, payload = self._apply_reference(m.group(1), changes)
             self._json(payload, code)
             return
@@ -312,8 +346,8 @@ class ExternalRoutesMixin(HandlerBase):
                 self._json({"error": "order must be asc or desc"}, 400)
                 return
             try:
-                rows = query_history(
-                    from_ts=one("from"), to_ts=one("to"), printer_id=one("printer"),
+                rows = self._external_query(
+                    owner, from_ts=one("from"), to_ts=one("to"), printer_id=one("printer"),
                     text=one("q"), reference=one("reference"), result=result,
                     ended_after=one("ended_after"), newest_first=(order != "asc"))
             except ValueError as e:
@@ -324,7 +358,10 @@ class ExternalRoutesMixin(HandlerBase):
                         "items": [self._external_entry(e, q) for e in page]})
         elif path == f"{base}/printers":
             items = []
+            visible = self._external_printer_ids(owner)
             for p in state.printers.values():
+                if visible is not None and p.id not in visible:
+                    continue
                 d = p.to_dict()
                 items.append({
                     "id": p.id, "name": p.name, "type": p.printer_type,
@@ -351,11 +388,11 @@ class ExternalRoutesMixin(HandlerBase):
             self._json({"items": items})
         elif path == f"{base}/stats":
             self._json(stats.compute_stats(
-                query_history(from_ts=one("from"), to_ts=one("to"), printer_id=one("printer")),
+                self._external_query(owner, from_ts=one("from"), to_ts=one("to"), printer_id=one("printer")),
                 one("from"), one("to"), one("printer")))
         elif m:
             entry = get_history_entry(m.group(1))
-            if entry is None:
+            if entry is None or not self._external_can_see_entry(owner, entry):
                 self._json({"error": "No such print"}, 404)
             elif not m.group(2):
                 self._json(self._external_entry(entry, q))

@@ -186,6 +186,122 @@ async def test_a_direct_print_started_has_no_job_id(printer, monkeypatch):
     assert payload["data"]["job_id"] is None
 
 
+# ── the queue's labels ride on the print record from the start (#240) ────────
+
+LABELS = {"reference": "ORD-1042", "project": "Garmin", "note": "tree support"}
+
+
+def _labels_of(entry):
+    return {k: entry.get(k) for k in LABELS}
+
+
+@pytest.mark.asyncio
+async def test_a_queued_print_carries_its_labels_from_the_start(printer):
+    """The queue's reference/project/note are on the running record from its
+    first write and on the history entry it becomes: no copy after the
+    append, so a crash between the two can no longer lose them."""
+    from printaccount import load_active
+    printer._pending_job_id = "q1"
+    printer._pending_labels = dict(LABELS)
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    running = load_active("pid1")
+    assert running is not None and running.job_id == "q1"
+    assert running.labels == LABELS
+    assert printer._pending_labels is None
+
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=90)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert _labels_of(entry) == LABELS
+    assert entry["queue_job_id"] == "q1"
+
+
+@pytest.mark.asyncio
+async def test_a_print_resumed_after_a_restart_keeps_its_labels(printer):
+    """The labels are in the saved record, so the print Spooler picks up again
+    still ends with them on its entry."""
+    from printaccount import save_active
+    save_active("pid1", PrintAccounting(filename="a.gcode", started_at=time.time() - 600,
+                                        job_id="q1", labels=dict(LABELS)))
+    printer._last_print_status = None        # Spooler just started
+    _set_status(printer, 2, TotalExtrusion=300, Filename="a.gcode")
+    await printer._check_print_transition()  # adopted, not a new print
+
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    assert _labels_of(persistence.load_history()[0]) == LABELS
+
+
+@pytest.mark.asyncio
+async def test_a_print_that_ended_while_spooler_was_off_keeps_its_labels(printer):
+    from printaccount import save_active
+    save_active("pid1", PrintAccounting(filename="a.gcode", started_at=time.time() - 600,
+                                        job_id="q1", labels=dict(LABELS)))
+    printer._last_print_status = None
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    assert _labels_of(persistence.load_history()[0]) == LABELS
+
+
+@pytest.mark.asyncio
+async def test_a_direct_print_never_picks_up_a_queued_handoff(printer):
+    """A handoff that never became a print must not label the next, direct one
+    with the queue's reference — even if a stray label was left behind."""
+    printer.set_pending_print(owner="alice", job_id="q1", labels=dict(LABELS))
+    printer.set_pending_print(owner="bob")          # a direct start: no job
+    printer._pending_labels = dict(LABELS)          # ...and a stale one, at that
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    assert printer._acct.job_id is None and printer._acct.labels == {}
+
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=90)
+    await printer._check_print_transition()
+    entry = persistence.load_history()[0]
+    assert not any(k in entry for k in LABELS)
+
+
+@pytest.mark.asyncio
+async def test_a_label_edit_before_the_printer_reports_the_start_waits_for_it(printer):
+    """Sent to the printer but not yet printing: the edit joins the pending
+    handoff, so the record starts with it."""
+    printer._pending_job_id = "q1"
+    printer._pending_labels = dict(LABELS)
+    printer.set_print_labels("q1", {"reference": "ORD-9"})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    assert printer._acct.labels == {"reference": "ORD-9"}
+
+
+@pytest.mark.asyncio
+async def test_a_label_edit_during_the_print_reaches_the_finished_entry(printer):
+    """An edit replaces the record's labels; a field the person cleared is gone
+    from the entry rather than carried on from the start."""
+    from printaccount import load_active
+    printer._pending_job_id = "q1"
+    printer._pending_labels = dict(LABELS)
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    printer.set_print_labels("q1", {"reference": "ORD-9", "project": "Garmin"})
+    assert load_active("pid1").labels == {"reference": "ORD-9", "project": "Garmin"}
+    printer.set_print_labels("other-job", {"reference": "NOPE"})   # not this print
+    assert load_active("pid1").labels == {"reference": "ORD-9", "project": "Garmin"}
+
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=90)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["reference"] == "ORD-9" and entry["project"] == "Garmin"
+    assert "note" not in entry
+
+
 def test_print_complete_carries_the_print_and_job_ids(printer, monkeypatch):
     import features
     events = []
