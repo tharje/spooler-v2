@@ -23,6 +23,7 @@ RUN pip install --no-cache-dir websockets==17.1 aiomqtt bcrypt pywebpush
 # the old explicit COPY line never named them).
 COPY *.py ./
 COPY printers/ printers/
+COPY plugins/ plugins/
 COPY changelog.json ./
 COPY --from=web /web/build web/build/
 

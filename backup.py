@@ -97,6 +97,8 @@ BACKUP_EXCLUDED = {
     ".last_version": "marker for the backup taken before an upgrade",
     ".last_daily_backup": "marker for the daily backup",
     "cc2_serial_*.txt": "a CC2's serial number, asked from the printer again when missing",
+    "plugins/": "installed plugin code, put there by hand; reinstall it after a restore "
+                "(plugin data joins the backup with the storage contract, #144 round two)",
 }
 
 

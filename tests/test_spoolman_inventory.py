@@ -4,6 +4,7 @@ The join tests fake `get_spool_index` (the module seam); the index test mocks
 `urllib` so no test ever touches a real Spoolman.
 """
 
+import asyncio
 import json
 from unittest.mock import MagicMock, patch
 
@@ -191,12 +192,19 @@ async def test_tray_map_changed_rebuilds_the_join_through_channels_wire(monkeypa
     monkeypatch.setattr(spoolman, "_spool_snapshot_stale", False)
 
     channels.wire()
+    seen = []
+    state.subscribe("tray_inventory_updated", lambda payload: seen.append(payload["printer_id"]))
     await state.publish_now("tray_map_changed", printer_id="p1")
 
     tray = state.tray_spools["p1"][0]
     assert tray["tray_id"] == 0
     assert tray["spool_id"] == 7
     assert tray["name"] == "Elegoo PETG Pro"
+    for _ in range(50):
+        if seen:
+            break
+        await asyncio.sleep(0.01)
+    assert seen == ["p1"]        # the rebuilt inventory is announced after the join
 
 
 def test_a_deduction_refreshes_the_shown_remaining_immediately(monkeypatch):

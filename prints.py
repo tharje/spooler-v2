@@ -178,9 +178,16 @@ def get(print_id: str) -> dict | None:
     return _finished(entry) if entry is not None else None
 
 
-def query(**filters) -> list[dict]:
+def query(*, printer_id: str | None = None, from_ts=None, to_ts=None,
+          result: str | None = None, material: str | None = None,
+          text: str | None = None, reference: str | None = None,
+          ended_after=None, newest_first: bool = False,
+          limit: int | None = None) -> list[dict]:
     """Finished records matching the store's query filters (see `Store.query`)."""
-    return [_finished(entry) for entry in persistence.query_history(**filters)]
+    return [_finished(entry) for entry in persistence.query_history(
+        printer_id=printer_id, from_ts=from_ts, to_ts=to_ts, result=result,
+        material=material, text=text, reference=reference,
+        ended_after=ended_after, newest_first=newest_first, limit=limit)]
 
 
 def recent(limit: int = 20) -> list[dict]:
