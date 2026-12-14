@@ -293,15 +293,10 @@ class AdminMixin(HandlerBase):
         if not printer or not self._can_see_printer(printer_id):
             self._json({"error": "Printer not found"}, 404)
             return
-        if not printer.supports_upload:
-            self._json({"error": printer.upload_unsupported_reason}, 400)
-            return
-        if not printer.connected:
-            self._json({"error": "Printer is offline"}, 409)
-            return
         start_after = params.get("start", ["0"])[0] in ("1", "true")
-        if start_after and printer.to_dict().get("state") not in ("idle", "complete", "cancelled"):
-            self._json({"error": "Printer is busy; upload without starting the print."}, 409)
+        refused = uploads.refusal(printer, start_after)
+        if refused:
+            self._json({"error": refused[1]}, refused[0])
             return
         with _uploads_lock:
             if printer_id in _uploads_active:

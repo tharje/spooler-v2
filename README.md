@@ -273,6 +273,15 @@ Off by default (Settings → **Features** → *Upload from slicer*). Send files 
 
 **Upload** puts the file in the queue's **Inbox** (a column of its own on the board, a section at the top of the list), where it waits, without a printer, until you set what it needs and press **To queue** or drag it to Waiting. **Upload and print** puts it straight in the queue. The printer type comes from the printer model the slicer wrote in the file, and a folder in the name (`Garmin/stand.gcode`) becomes the project.
 
+### OrcaSlicer as a Moonraker printer (filament sync)
+
+OrcaSlicer (2.3.2 or newer) can also add Spooler as a **Moonraker** printer. Orca then reads which filament is in each slot (the printer's slot report, filled in from the linked Spoolman spool) and picks the right filament profiles by itself. Orca keeps only the host and port of a Moonraker address, so the API key says which printer it is:
+
+1. Under Settings → **API access**, create a key for one printer: **Upload to the queue** to send files into that printer's queue, or **Send to a printer and start it** to send them straight to the printer.
+2. In Orca, add a physical printer with Host Type **Moonraker**, the host `<spooler>:8080` (no path) and that key.
+
+Make one key, and one printer in Orca, per printer and per choice. With a queue key, **Upload** puts the file in the **Inbox** for that printer and **Upload and print** puts it in its queue, to start once you confirm the plate is clear. With a direct key, **Upload** sends the file to the printer and **Upload and print** also starts it, refused while the printer is busy. G-code sent from the slicer to the printer is refused with every key. It works for every printer that reports its slots and can take files, whichever driver it comes from.
+
 ## Print requests
 
 Off by default (Settings → **Features** → *Print requests*). People ask for a print with a link (Printables, MakerWorld, Thingiverse …), model files or pictures, the colour and material, how many, and when they need it by.

@@ -113,6 +113,19 @@ def forward_timeout(size: int) -> float:
     return 60.0 + size / (1024 * 1024)
 
 
+def refusal(printer, start_after: bool) -> tuple[int, str] | None:
+    """Why a file can't be sent to this printer right now, as (status, message),
+    or None when it can. One check for every way a file reaches a printer
+    directly: the printer card and a slicer's Moonraker key (#145)."""
+    if not printer.supports_upload:
+        return 400, printer.upload_unsupported_reason
+    if not printer.connected:
+        return 409, "Printer is offline"
+    if start_after and printer.to_dict().get("state") not in ("idle", "complete", "cancelled"):
+        return 409, "Printer is busy; upload without starting the print."
+    return None
+
+
 def on_file_uploaded(printer_id: str, local_path: Path, filename: str) -> None:
     """Hook called after the file is safely on disk and before it is sent to
     the printer. Parses the g-code metadata while Spooler can still see the

@@ -39,6 +39,8 @@ from http_external import ExternalRoutesMixin
 from http_proxy import ProxyMixin
 from http_admin import AdminMixin
 from http_requests import RequestsMixin
+from http_moonraker import MoonrakerMixin
+import moonraker_host
 import config
 import control
 import idle_guard
@@ -163,7 +165,7 @@ def _web_target(raw_path: str) -> Path | None:
     return None
 
 
-class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
+class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, MoonrakerMixin, SimpleHTTPRequestHandler):
     """Serve the frontend (web/build) and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
@@ -475,6 +477,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             return
         if self.path.startswith("/octoprint/"):       # a slicer, with its own API key (slicer_upload.py)
             self._handle_octoprint("GET")
+            return
+        if self.path.startswith(moonraker_host.PATHS):   # OrcaSlicer's Moonraker printer, by API key (#145)
+            self._handle_moonraker("GET")
             return
         # Print requests from outside: the request page and one request by its token (http_requests.py)
         if self.path.split("?")[0] in ("/ask", "/ask.html"):
@@ -918,6 +923,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
     def do_POST(self):
         if self.path.startswith("/octoprint/"):       # a slicer, with its own API key (slicer_upload.py)
             self._handle_octoprint("POST")
+            return
+        if self.path.startswith(moonraker_host.PATHS):   # OrcaSlicer's Moonraker printer, by API key (#145)
+            self._handle_moonraker("POST")
             return
         if self.path.startswith("/api/external/"):
             self._handle_external("POST")
