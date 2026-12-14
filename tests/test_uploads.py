@@ -352,8 +352,7 @@ def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):
 
 
 def test_one_upload_per_printer_at_a_time():
-    with uploads.reserved("p1") as first:
-        with uploads.reserved("p1") as second, uploads.reserved("p2") as other:
-            assert (first, second, other) == (True, False, True)
+    with uploads.reserved("p1") as first, uploads.reserved("p1") as second, uploads.reserved("p2") as other:
+        assert (first, second, other) == (True, False, True)
     with uploads.reserved("p1") as again:
         assert again
