@@ -469,6 +469,17 @@ def test_a_key_with_only_view_reads_but_cannot_change(history, tmp_path):
     assert jcall("PATCH", f"/api/external/v1/history/{A}", key, {"reference": "9"})[0] == 403
 
 
+def test_a_moonraker_keys_scope_expands_to_upload_and_start(tmp_path):
+    # #287 (2.5 line) stores "print.start"; the expansion must survive dev -> v3.
+    serial = _stored_key(tmp_path, scope="print.start")
+
+    token = api_tokens.list_tokens()[0]
+    assert token["scopes"] == ["print.queue", "print.start"]
+    assert token["scope"] == "print.start"
+    assert api_tokens.has_scope(token, "print.queue") and api_tokens.has_scope(token, "print.start")
+    assert not api_tokens.has_scope(token, "view")
+
+
 def test_the_key_scope_still_reads_as_the_name_it_was_made_with(history):
     enable()
     key, _ = api_tokens.create("dashboard", "read")

@@ -30,6 +30,9 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "write": ("view", "history.edit", "print.request"),
     "upload": ("print.queue",),
     "requests": ("print.request",),
+    # The Moonraker/OrcaSlicer key (#287) stores this name with the 2.5 line;
+    # expanding it here keeps a key made on dev working after dev merges into v3.
+    "print.start": ("print.queue", "print.start"),
 }
 SCOPES = tuple(ALIASES)
 MAX_TOKENS = 20
