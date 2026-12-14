@@ -12,7 +12,7 @@
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
 	import { ISSUES_URL } from './project';
-	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
+	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
 
 	// The card lays itself out from its own width: a wide card puts the camera beside the details,
 	// a narrow one puts the camera first with the print and details below it.
@@ -30,23 +30,7 @@
 	};
 	const done = $derived(doneAt(p));
 	// While idle, the newest finished print for this printer (history is newest first).
-	const last = $derived(history.list.find((e) => e.printer_id === p.id) ?? null);
-	const lastWhen = $derived.by(() => {
-		if (!last?.timestamp) return null;
-		const at = new Date(last.timestamp);
-		if (Number.isNaN(at.getTime())) return null;
-		// Today: the time; older: the day, which is what a glance needs and keeps the row short.
-		const today = at.toDateString() === new Date().toDateString();
-		return today
-			? at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-			: at.toLocaleDateString([], { month: 'short', day: 'numeric' });
-	});
-	const lastResult = $derived(
-		last?.end_state === 'cancelled' ? 'Cancelled'
-			: last?.end_state === 'error' ? 'Error'
-				: last?.end_state === 'complete' || last?.completed ? 'Completed'
-					: ''
-	);
+	const last = $derived(lastPrint(history.list, p.id));
 	// The same finish time without the "Done " prefix: a flag icon says it.
 	const eta = $derived(done ? done.replace(/^Done /, '') : null);
 	const pct = $derived(Math.round(p.progress ?? 0));
@@ -77,6 +61,17 @@
 	const codeHref = (code: string | number) => `${resolve('/service/printer')}?id=${encodeURIComponent(p.id)}&code=${encodeURIComponent(String(code))}`;
 </script>
 
+<!-- The running and idle cards share these three slots, so nothing jumps when a print starts
+     or ends: elapsed, layer, and the time that matters then (left while printing, finished
+     when idle). -->
+{#snippet statsRow(elapsed: string, layers: string, End: typeof Clock, end: string)}
+	<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+		<span class="flex items-center gap-1.5 whitespace-nowrap"><Timer class="size-3.5" />{elapsed}</span>
+		<span class="flex items-center justify-center gap-1.5 whitespace-nowrap"><Layers class="size-3.5" />{layers}</span>
+		<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><End class="size-3.5" />{end}</span>
+	</div>
+{/snippet}
+
 <Card.Root size="sm" class="gap-0 py-0 [container-type:inline-size]">
 	<Card.Header class="flex flex-row items-center gap-2.5 py-3">
 		<span class="relative flex size-2.5">
@@ -87,8 +82,8 @@
 			<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
 				<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
 				<span class="text-muted-foreground text-xs break-words">
-					<span class="hidden md:inline">{fullName(p)}</span>
-					<span class="md:hidden">{shortName(p)}</span>
+					<span class="model-full">{fullName(p)}</span>
+					<span class="model-short">{shortName(p)}</span>
 				</span>
 				{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
 					<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="flex items-center gap-1 text-xs text-warning hover:underline" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
@@ -104,11 +99,11 @@
 			</a>
 		{/if}
 		<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
-		<Button variant="ghost" size="icon" class="size-8 rounded-lg" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
+		<Button variant="ghost" size="icon" class="size-8 rounded-sm" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
 	</Card.Header>
 
 	{#if reason && p.state_reason}
-		<div class="mx-3 mb-3 rounded-lg border p-2.5 text-xs {p.state_reason.kind === 'error' ? 'border-danger/40 bg-danger/10' : 'border-warning/40 bg-warning/10'}">
+		<div class="mx-3 mb-3 rounded-sm border p-2.5 text-xs {p.state_reason.kind === 'error' ? 'border-danger/40 bg-danger/10' : 'border-warning/40 bg-warning/10'}">
 			<div><strong>{reason.title}</strong> {reason.by}{reason.detail ? ` — ${reason.detail}` : ''}</div>
 			{#if p.state_reason.action}<div class="text-muted-foreground mt-1">{p.state_reason.action}</div>{/if}
 			{#if p.state_reason.code}
@@ -118,7 +113,7 @@
 			{/if}
 		</div>
 	{:else if p.standalone_fault}
-		<div class="mx-3 mb-3 rounded-lg border border-danger/40 bg-danger/10 p-2.5 text-xs">
+		<div class="mx-3 mb-3 rounded-sm border border-danger/40 bg-danger/10 p-2.5 text-xs">
 			<div><strong>Fault</strong> reported by printer — {faultText(p.standalone_fault)}</div>
 			{#if p.standalone_fault.action}<div class="text-muted-foreground mt-1">{p.standalone_fault.action}</div>{/if}
 			{#if p.standalone_fault.code}
@@ -169,11 +164,7 @@
 						{/each}
 					</div>
 					<div class="space-y-1.5">
-						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-							<span class="flex items-center gap-1.5"><Timer class="size-3.5" />{duration(p.time_elapsed)}</span>
-							<span class="flex items-center justify-center gap-1.5"><Layers class="size-3.5" />{p.layer} / {p.total_layer}</span>
-							<span class="flex items-center justify-end gap-1.5"><Clock class="size-3.5" />{active ? duration(p.time_remaining) : '—'}</span>
-						</div>
+						{@render statsRow(duration(p.time_elapsed), `${p.layer} / ${p.total_layer}`, Clock, active ? duration(p.time_remaining) : '—')}
 						{#if used || eta}
 							<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
 								{#if used}
@@ -221,33 +212,26 @@
 				<Card.Content class="space-y-2 py-3">
 					{#if last}
 						<div class="flex items-baseline justify-between gap-3">
-							<span class="text-muted-foreground min-w-0 flex-1 text-sm break-words">Last: {last.filename || 'print'}</span>
-							{#if lastResult}<span class="text-muted-foreground text-xs">{lastResult}</span>{/if}
+							<span class="text-muted-foreground min-w-0 flex-1 text-sm break-words">Last: {last.filename}</span>
+							{#if last.result}<span class="text-muted-foreground text-xs">{last.result}</span>{/if}
 						</div>
 						<div class="h-1.5" aria-hidden="true"></div>
-						<!-- Same slots as a running print: elapsed, layer, left; then the filament. -->
-						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-							<span class="flex items-center gap-1.5 whitespace-nowrap"><Timer class="size-3.5" />{last.print_time_s ? duration(last.print_time_s) : '—'}</span>
-							<span class="flex items-center justify-center gap-1.5 whitespace-nowrap"><Layers class="size-3.5" />{last.current_layer != null && last.total_layers != null ? `${last.current_layer} / ${last.total_layers}` : '—'}</span>
-							<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><Clock class="size-3.5" />{lastWhen ?? '—'}</span>
+						<div class="space-y-1.5">
+							{@render statsRow(last.elapsed ?? '—', last.layers ?? '—', Flag, last.when ?? '—')}
+							{#if last.filament}
+								<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+									<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{last.filament}</span>
+									<span></span>
+								</div>
+							{/if}
 						</div>
-						{#if last.filament_g}
-							<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-								<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{last.filament_g.toFixed(1)} g</span>
-								<span></span>
-							</div>
-						{/if}
 					{:else}
 						<div class="flex items-baseline justify-between gap-3">
 							<span class="text-muted-foreground text-sm font-medium">No active print</span>
 							<span class="text-muted-foreground font-semibold tabular-nums">—</span>
 						</div>
 						<div class="h-1.5" aria-hidden="true"></div>
-						<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
-							<span>Elapsed —</span>
-							<span class="text-center">Layer —</span>
-							<span class="text-right">Left —</span>
-						</div>
+						{@render statsRow('—', '—', Clock, '—')}
 					{/if}
 				</Card.Content>
 			{/if}
@@ -263,19 +247,19 @@
 						<div class="slot-grid" class:two={canvas.length === 2}>
 							{#each canvas as s (s.n)}
 								<button
-									class="hover:bg-muted/70 flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg border p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary' : s.ask || (s.unlinked && spoolman) ? 'border-warning/40' : 'border-transparent'} {s.ask || (s.unlinked && spoolman) ? 'bg-warning/15' : ''} {s.empty ? 'opacity-50' : ''}"
+									class="hover:bg-muted/70 flex min-w-0 flex-col items-center justify-center gap-1 rounded-sm border p-1.5 text-center disabled:pointer-events-none {s.active ? 'border-primary' : s.ask || (s.unlinked && spoolman) ? 'border-warning/40' : 'border-transparent'} {s.ask || (s.unlinked && spoolman) ? 'bg-warning/15' : ''} {s.empty ? 'opacity-50' : ''}"
 									disabled={!spoolman}
 									title={s.ask ? `Which spool is in slot ${s.n}? Pick it` : s.unlinked && spoolman ? `Slot ${s.n} is loaded, but no spool is linked: its filament isn't tracked` : `Link a spool to slot ${s.n}`}
 									onclick={() => openPicker(s.n - 1)}
 								>
-									<Reel pct={s.grams != null ? s.pct : null} color={s.color} label={String(s.n)} size={reelSize} />
+									<Reel pct={s.empty ? 0 : s.grams != null ? s.pct : null} color={s.color} label={String(s.n)} size={reelSize} />
 									<div class="w-full text-2xs font-semibold break-words">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
 									<div class="w-full text-3xs break-words {s.ask || (s.unlinked && spoolman) ? 'text-warning font-semibold leading-tight' : 'text-muted-foreground'}">{s.name}</div>
 								</button>
 							{/each}
 						</div>
 					{:else if single}
-						<button class="border-primary/60 bg-primary/10 hover:bg-primary/15 flex w-full items-center gap-2.5 rounded-lg border p-2 text-left disabled:pointer-events-none" disabled={!spoolman} title="Change the spool" onclick={() => openPicker(null)}>
+						<button class="border-primary hover:bg-muted/70 flex w-full items-center gap-2.5 rounded-sm border p-2 text-left disabled:pointer-events-none" disabled={!spoolman} title="Change the spool" onclick={() => openPicker(null)}>
 							<Reel pct={single.pct} color={single.color} label="1" size={reelSize} />
 							<div class="min-w-0 text-xs leading-tight">
 								<div class="font-semibold break-words">
@@ -287,7 +271,7 @@
 							</div>
 						</button>
 					{:else}
-						<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center justify-center rounded-lg border border-dashed p-3 text-sm" onclick={() => openPicker(null)}>
+						<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center justify-center rounded-sm border border-dashed p-3 text-sm" onclick={() => openPicker(null)}>
 							No spool assigned · Assign
 						</button>
 					{/if}
@@ -326,6 +310,22 @@
 	.detail-col > .temps-row,
 	.detail-col > .controls-row {
 		border-top: 1px solid var(--border);
+	}
+
+	/* The model follows the card's width like everything else: the short name on a phone-sized
+	   card, the vendor and full model once there is room beside the printer name. */
+	.model-full {
+		display: none;
+	}
+
+	@container (min-width: 420px) {
+		.model-full {
+			display: inline;
+		}
+
+		.model-short {
+			display: none;
+		}
 	}
 
 	/* Wide card: camera + print on the left, details on the right. */

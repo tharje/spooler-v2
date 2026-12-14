@@ -27,7 +27,7 @@
 			title={title(n.label)}
 			class="flex items-center gap-3 rounded-md py-2.5 text-sm {itemClass} {n.active ? 'bg-primary/15 text-primary font-medium' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}">
 			<n.icon class="size-4" /><span class="flex-1 {labelClass}">{n.label}</span>
-			{#if n.count}<Badge class="h-5 min-w-5 justify-center px-1.5 {rail ? 'hidden lg:inline-flex' : ''}">{n.count}</Badge>{/if}
+			{#if n.count}<Badge class="h-5 min-w-5 justify-center px-1.5">{n.count}</Badge>{/if}
 		</a>
 	{/each}
 </nav>

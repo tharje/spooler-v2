@@ -45,9 +45,24 @@ export const speed = (p: Printer) =>
 	Math.round((p.printer_type === 'cc2' ? p.status?.SpeedFactor : p.status?.PrintInfo?.PrintSpeedPct) ?? 100);
 
 /** The speed modes on every printer card. A CC2 only knows these four (method 1031).
- *  A CC1 takes any percentage, but gets the same four buttons. A speed set
- *  elsewhere (for example 75 % on the printer) shows as a number, with no button lit. */
+ *  A CC1 takes any percentage, but gets the same four stops. A speed set elsewhere (for
+ *  example 75 % on the printer) sits on the nearest stop and shows as that number only. */
 export const SPEED_MODES: [number, string][] = [[50, 'Silent'], [100, 'Balanced'], [130, 'Sport'], [160, 'Ludicrous']];
+
+/** The last move's speed with the speed factor applied: what the print actually runs at.
+ *  The firmware reports the move's feed before the factor (mm/s, from gcode_move.speed). */
+export function effectiveSpeed(p: Printer): number | null {
+	const move = p.status?.PrintSpeed;
+	if (typeof move !== 'number') return null;
+	return Math.round((move * speed(p)) / 100);
+}
+
+/** Whether a committed slider value is a stop the user moved to. Bits UI updates and commits
+ *  on a plain click of the thumb too, which must not become a printer command; a keyboard step
+ *  has no pointer-down (null) and always counts as a move. */
+export function speedPicked(start: number | null, value: number): boolean {
+	return start === null || value !== start;
+}
 
 export const isActive = (p: Printer) => ['printing', 'preparing', 'pausing', 'paused', 'stopping'].includes(p.state);
 
@@ -294,5 +309,53 @@ export function singleSpool(p: Printer, spools: Spool[]): SlotView | null {
 		// The same tags as the current card: Empty at 0 g, Low under 10 %.
 		none: Math.round(left) === 0,
 		low: Math.round(left) > 0 && total > 0 && (left / total) * 100 < 10
+	};
+}
+
+/** The fields the idle card reads from one history entry. Narrower than stats.ts's
+ *  HistoryEntry, so this module keeps no dependency on the Stats page. */
+export type LastPrintEntry = {
+	printer_id?: string;
+	filename?: string;
+	timestamp?: string;
+	end_state?: string | null;
+	completed?: boolean;
+	print_time_s?: number;
+	current_layer?: number | null;
+	total_layers?: number | null;
+	filament_g?: number;
+};
+
+export type LastPrintView = {
+	filename: string;
+	result: string;
+	when: string | null;
+	elapsed: string | null;
+	layers: string | null;
+	filament: string | null;
+};
+
+/** The newest finished print for a printer (history is newest first), in the slots the idle
+ *  card shows. Null when the printer has no history. */
+export function lastPrint(entries: LastPrintEntry[], printerId: string, now = new Date()): LastPrintView | null {
+	const e = entries.find((x) => x.printer_id === printerId);
+	if (!e) return null;
+	const at = e.timestamp ? new Date(e.timestamp) : null;
+	const known = at != null && !Number.isNaN(at.getTime());
+	return {
+		filename: e.filename || 'print',
+		result:
+			e.end_state === 'cancelled' ? 'Cancelled'
+				: e.end_state === 'error' ? 'Error'
+					: e.end_state === 'complete' || e.completed ? 'Completed'
+						: '',
+		// Today: the time; older: the day, which is what a glance needs and keeps the row short.
+		when: !known ? null
+			: at.toDateString() === now.toDateString()
+				? at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+				: at.toLocaleDateString([], { month: 'short', day: 'numeric' }),
+		elapsed: e.print_time_s ? duration(e.print_time_s) : null,
+		layers: e.current_layer != null && e.total_layers != null ? `${e.current_layer} / ${e.total_layers}` : null,
+		filament: e.filament_g ? `${e.filament_g.toFixed(1)} g` : null
 	};
 }

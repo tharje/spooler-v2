@@ -95,8 +95,8 @@
 				{/each}
 			</div>
 
-			<!-- As many columns as fit, each card at least 560 px (420 with four or more printers,
-			     or in Camera), so cards are roomy instead of squeezed. -->
+			<!-- As many columns as fit, each card at least 560 px (420 with four or more printers),
+			     so cards are roomy instead of squeezed. -->
 			{#if printers.length}
 				<div class="grid items-start gap-4 {gridCols}">
 					{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
