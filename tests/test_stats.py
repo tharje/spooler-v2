@@ -218,6 +218,22 @@ def test_patch_sets_clears_and_validates_reference():
     assert "hacked" not in str(persistence.load_history())
 
 
+def test_patch_reference_edits_the_job_that_started_the_print(tmp_path):
+    import job_queue
+    import persistence
+
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "a.gcode", {"reference": "old"})
+    i = "f" * 32
+    persistence.append_history({"id": i, "printer_id": "p1", "filename": "a.gcode",
+                                "queue_job_id": job["id"]})
+    job_queue.link_print(i, job["id"])
+
+    assert _patch(i, {"reference": "42"})[0] == 200
+    assert job_queue.get_job(job["id"])["reference"] == "42"      # the card's mirror
+
+
 async def test_reference_update_broadcasts_the_printer_id(monkeypatch):
     import asyncio
 

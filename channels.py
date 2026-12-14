@@ -171,7 +171,8 @@ def _wire_prints() -> None:
 
 def _wire_job_queue() -> None:
     async def started(payload: dict) -> None:
-        job_queue.print_started(payload["printer_id"])
+        data = payload.get("data") or {}
+        job_queue.print_started(payload["printer_id"], data.get("print_id"))
 
     async def ended(payload: dict) -> None:
         data = payload["data"]

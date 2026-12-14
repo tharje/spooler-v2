@@ -90,6 +90,10 @@ class QueuePrinter:
     def to_dict(self):
         return {"state": self._state}
 
+    def print_context(self):
+        return {"print_id": None, "job_id": None, "started_at": None, "owner": None,
+                "current_layer": None, "total_layers": None, "pauses": []}
+
     def _tray_spool(self):
         return None
 
@@ -142,6 +146,18 @@ async def test_print_started_marks_the_queued_job_as_printing(tmp_path):
     assert job_queue.list_jobs()[0]["status"] == "printing"
 
 
+async def test_print_started_gives_the_job_its_print_id(tmp_path):
+    import job_queue
+    features.set_enabled("job_queue", True)
+    features.set_enabled("file_upload", True)
+    await _queued_printing_job(tmp_path)
+    state.publish("print_started", printer_id="p1",
+                  data={"filename": "a.gcode", "print_id": "print-9"})
+    await _wait_for(lambda: job_queue.list_jobs()[0].get("print_id"))
+
+    assert job_queue.list_jobs()[0]["print_id"] == "print-9"
+
+
 @pytest.mark.parametrize("end_state,status", [("complete", "done"), ("error", "error"), ("cancelled", "stopped")])
 async def test_print_ended_closes_the_queued_job_with_its_end_state(tmp_path, end_state, status):
     import job_queue
@@ -172,10 +188,11 @@ async def test_a_finished_print_is_linked_to_the_job_that_started_it(tmp_path):
 
     assert job_queue.list_jobs()[0]["history_id"] == "h1"
 
-    # a later change on the job follows the print it started
-    job_queue.update_job(job_id, {"reference": "ORD-1043"})
+    # a later change goes through the print's one write path (#240 step 2)
+    prints.edit("h1", {"reference": "ORD-1043"})
     assert persistence.load_history()[0]["reference"] == "ORD-1043"
-    job_queue.update_job(job_id, {"result": "failed"})               # the person's own verdict goes along too
+    assert job_queue.get_job(job_id)["reference"] == "ORD-1043"      # the card's mirror
+    prints.edit("h1", {"verdict": "failed"})                         # the person's own verdict too
     assert persistence.load_history()[0]["verdict"] == "failed"
 
 

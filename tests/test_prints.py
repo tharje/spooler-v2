@@ -2,6 +2,9 @@
 
 import time
 
+import pytest
+
+import job_queue
 import persistence
 import printaccount
 import prints
@@ -38,6 +41,16 @@ def test_current_returns_the_running_print_as_a_record():
 def test_a_direct_print_has_no_job_id():
     _running_printer(job_id=None)
     assert prints.current("p1")["job_id"] is None
+
+
+def test_a_running_record_carries_its_planned_labels():
+    p = _running_printer(job_id="job-1")
+    p._acct.labels = {"reference": "ORD-1", "project": "Lego", "note": "blue"}
+
+    rec = prints.current("p1")
+
+    assert (rec["reference"], rec["project"], rec["note"]) == ("ORD-1", "Lego", "blue")
+    assert rec["verdict"] is None
 
 
 def test_current_is_none_without_a_running_print():
@@ -186,3 +199,75 @@ def test_a_finished_record_carries_its_revision():
     assert prints.get("h1")["revision"] == 0
     persistence.update_history_entry("h1", {"reference": "7"})
     assert prints.get("h1")["revision"] == 1
+
+
+# ── editing a print (one write path, #240 step 2) ───────────────────────────
+
+def _job(tmp_path, **labels):
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    return job_queue.add_job(path, "a.gcode", labels)
+
+
+def _finished(tmp_path, job_id, **extra):
+    entry = {"id": "e1", "printer_id": "p1", "filename": "a.gcode",
+             "timestamp": "2026-12-09T10:00:00", "end_state": "complete",
+             "queue_job_id": job_id, **extra}
+    persistence.append_history(entry)
+    job_queue.link_print("e1", job_id)
+    return entry
+
+
+def test_edit_a_finished_print_writes_the_record_and_the_jobs_mirror(tmp_path):
+    job = _job(tmp_path, note="old", project="Old", reference="1")
+    _finished(tmp_path, job["id"])
+
+    record = prints.edit("e1", {"reference": " 042 ", "project": "Lego",
+                                "note": "blue", "verdict": "ok"})
+
+    entry = persistence.get_history_entry("e1")
+    assert (entry["reference"], entry["project"], entry["note"], entry["verdict"]) == \
+        ("042", "Lego", "blue", "ok")
+    assert record["reference"] == "042" and record["verdict"] == "ok"
+    assert [e["id"] for e in persistence.query_history(reference="042")] == ["e1"]
+    mirror = job_queue.get_job(job["id"])
+    assert (mirror["reference"], mirror["project"], mirror["note"], mirror["result"]) == \
+        ("042", "Lego", "blue", "ok")
+
+
+def test_edit_a_running_print_reaches_the_record_and_the_job(tmp_path):
+    job = _job(tmp_path, reference="1", note="old")
+    p = _running_printer(job_id=job["id"])
+    print_id = prints.current("p1")["print_id"]
+
+    prints.edit(print_id, {"reference": "2", "note": ""})
+
+    mirror = job_queue.get_job(job["id"])
+    assert mirror["reference"] == "2" and mirror["note"] is None
+    assert p._acct.labels == {"reference": "2"}       # cleared labels leave the record
+
+
+def test_edit_refuses_an_unknown_field_and_a_verdict_before_the_end(tmp_path):
+    job = _job(tmp_path, note="old")
+    p = _running_printer(job_id=job["id"])
+    print_id = prints.current("p1")["print_id"]
+
+    with pytest.raises(prints.PrintEditError):
+        prints.edit(print_id, {"filename": "hacked"})
+    with pytest.raises(prints.PrintEditError):
+        prints.edit(print_id, {"verdict": "ok"})
+
+    with pytest.raises(prints.PrintEditError) as info:
+        prints.edit("no-such-print", {"note": "x"})
+    assert info.value.not_found
+
+
+def test_edit_refuses_a_bad_value(tmp_path):
+    job = _job(tmp_path)
+    _finished(tmp_path, job["id"])
+
+    with pytest.raises(prints.PrintEditError):
+        prints.edit("e1", {"reference": "x" * 41})
+    with pytest.raises(prints.PrintEditError):
+        prints.edit("e1", {"verdict": "maybe"})
+    assert (persistence.get_history_entry("e1").get("reference") or "") == ""

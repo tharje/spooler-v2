@@ -250,6 +250,237 @@ def test_a_note_does_not_sneak_a_move_past_the_permission_check(people, monkeypa
     assert status == 403 and data["need"] == "queue.manage"
 
 
+# ── the queue card edits the print once the print started (#240 step 2) ─────
+
+def _linked_job(**over):
+    job = {"id": "job1", "owner": "kid", "status": "done", "history_id": "h1",
+           "assigned_printer_id": "p1"}
+    job.update(over)
+    return job
+
+
+def test_a_linked_jobs_labels_are_edited_through_the_print(people, monkeypatch):
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    job = _linked_job()
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: job)
+    monkeypatch.setattr(prints, "get", lambda pid: {"print_id": pid, "printer_id": "p1"})
+    edited = []
+    monkeypatch.setattr(prints, "edit",
+                        lambda pid, fields: edited.append((pid, fields)) or {"print_id": pid,
+                                                                             "printer_id": "p1"})
+    monkeypatch.setattr(job_queue, "update_job",
+                        lambda jid, ch: (_ for _ in ()).throw(AssertionError("queue write")))
+
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"result": "ok"})
+
+    assert status == 200 and edited == [("h1", {"verdict": "ok"})]
+
+
+def test_a_linked_job_edits_the_real_print(people, monkeypatch, tmp_path):
+    import persistence
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    path = tmp_path / "b.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "b.gcode", {"note": "old"})
+    persistence.append_history({"id": "h1", "printer_id": "p1", "filename": "b.gcode",
+                                "end_state": "complete", "queue_job_id": job["id"]})
+    job_queue.link_print("h1", job["id"])
+
+    status, _ = _call("PATCH", f"/api/queue/{job['id']}", people["boss"], {"result": "ok"})
+
+    assert status == 200
+    assert persistence.get_history_entry("h1")["verdict"] == "ok"
+    assert job_queue.get_job(job["id"])["result"] == "ok"
+
+
+def test_a_printing_job_is_edited_through_its_running_record(people, monkeypatch):
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _linked_job(status="printing", history_id=None))
+    monkeypatch.setattr(prints, "current", lambda pid: {"print_id": "h9", "job_id": "job1"})
+    monkeypatch.setattr(prints, "get", lambda pid: {"print_id": pid, "printer_id": "p1"})
+    edited = []
+    monkeypatch.setattr(prints, "edit", lambda pid, fields: edited.append((pid, fields)))
+
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "x"})
+
+    assert status == 200 and edited == [("h9", {"note": "x"})]
+
+
+def test_a_printing_job_the_printer_has_not_reported_yet_keeps_the_queue_path(people, monkeypatch):
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _linked_job(status="printing", history_id=None))
+    monkeypatch.setattr(prints, "current", lambda pid: None)
+    written = []
+    monkeypatch.setattr(job_queue, "update_job",
+                        lambda jid, ch: written.append(ch) or _linked_job())
+
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "x"})
+
+    assert status == 200 and written == [{"note": "x"}]
+
+
+def test_a_finished_job_is_edited_before_the_link_arrives(people, monkeypatch):
+    """The print id from `print_started` closes the gap before `history_id`."""
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job",
+                        lambda jid: _linked_job(status="done", history_id=None, print_id="h7"))
+    monkeypatch.setattr(prints, "get", lambda pid: {"print_id": pid, "printer_id": "p1"})
+    edited = []
+    monkeypatch.setattr(prints, "edit", lambda pid, fields: edited.append((pid, fields)))
+
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"result": "ok"})
+
+    assert status == 200 and edited == [("h7", {"verdict": "ok"})]
+
+
+def test_a_job_without_a_print_yet_keeps_the_queue_permission_with_statistics_off(people, monkeypatch):
+    """Ownership is by time: before the start event the queue's rule applies,
+    and the print's feature gate is not consulted yet."""
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda key: key != "statistics")
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _linked_job(status="printing", history_id=None))
+    monkeypatch.setattr(prints, "current", lambda pid: None)
+    written = []
+    monkeypatch.setattr(job_queue, "update_job",
+                        lambda jid, ch: written.append(ch) or _linked_job())
+    monkeypatch.setattr(prints, "edit",
+                        lambda pid, fields: (_ for _ in ()).throw(AssertionError("print edit")))
+
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "x"})
+
+    assert status == 200 and written == [{"note": "x"}]
+
+
+def test_a_mixed_label_and_due_patch_on_a_print_is_a_clear_400(people, monkeypatch, tmp_path):
+    import persistence
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "a.gcode", {})
+    persistence.append_history({"id": "h1", "printer_id": "p1", "filename": "a.gcode",
+                                "end_state": "complete", "queue_job_id": job["id"]})
+    job_queue.link_print("h1", job["id"])
+
+    status, data = _call("PATCH", f"/api/queue/{job['id']}", people["boss"],
+                         {"note": "x", "due": "2026-12-20T10:00"})
+
+    assert status == 400 and "edit the print" in data["error"].lower()
+
+
+def test_a_mixed_patch_before_the_link_is_also_a_400(people, monkeypatch):
+    """`print_id` without `history_id` is still a started print."""
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job",
+                        lambda jid: _linked_job(status="done", history_id=None, print_id="h7"))
+    wrote = []
+    monkeypatch.setattr(prints, "edit", lambda pid, fields: wrote.append(("edit", pid, fields)))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: wrote.append(("job", ch)))
+
+    status, data = _call("PATCH", "/api/queue/job1", people["kid"],
+                         {"note": "x", "due": "2026-12-20T10:00"})
+
+    assert status == 400 and wrote == []
+
+
+def test_a_linked_jobs_labels_need_the_print_side_feature(people, monkeypatch):
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda key: key != "statistics")
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _linked_job())
+    monkeypatch.setattr(prints, "get", lambda pid: {"print_id": pid, "printer_id": "p1"})
+    edited = []
+    monkeypatch.setattr(prints, "edit", lambda pid, fields: edited.append((pid, fields)))
+
+    status, data = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "x"})
+
+    assert status == 403 and data["need"] == "statistics" and edited == []
+
+
+def test_a_linked_job_on_a_hidden_printer_is_404(two_printers, monkeypatch):
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _linked_job(assigned_printer_id="p2"))
+    monkeypatch.setattr(prints, "get", lambda pid: {"print_id": pid, "printer_id": "p2"})
+    edited = []
+    monkeypatch.setattr(prints, "edit", lambda pid, fields: edited.append((pid, fields)))
+    worker = _restricted_user()
+
+    status, _ = _call("PATCH", "/api/queue/job1", worker, {"note": "x"})
+
+    assert status == 404 and edited == []
+
+
+def test_a_viewer_cannot_edit_a_print_through_the_card(people, monkeypatch, tmp_path):
+    """Until #185 has `history.edit`, the queue's owner/cancel/manage rule stays
+    in force on the print side too."""
+    import persistence
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    path = tmp_path / "c.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "c.gcode", {})
+    persistence.append_history({"id": "h1", "printer_id": "p1", "filename": "c.gcode",
+                                "end_state": "complete", "queue_job_id": job["id"]})
+    job_queue.link_print("h1", job["id"])
+    edited = []
+    monkeypatch.setattr(prints, "edit", lambda pid, fields: edited.append((pid, fields)))
+
+    status, data = _call("PATCH", f"/api/queue/{job['id']}", people["gran"], {"result": "failed"})
+
+    assert status == 403 and edited == [], data
+    assert persistence.get_history_entry("h1").get("verdict") is None
+
+
+def test_a_cancelled_jobs_print_is_still_checked_for_its_own_printer(two_printers, monkeypatch, tmp_path):
+    """Cancelling clears the job's printer; the print keeps its own, and that is
+    what visibility is checked against."""
+    import persistence
+    import features
+    import prints
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    monkeypatch.setattr(http_admin, "is_enabled", lambda *_: True)
+    path = tmp_path / "d.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "d.gcode", {})
+    persistence.append_history({"id": "h2", "printer_id": "p2", "filename": "d.gcode",
+                                "end_state": "cancelled", "queue_job_id": job["id"]})
+    job_queue.link_print("h2", job["id"])
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    edited = []
+    monkeypatch.setattr(prints, "edit", lambda pid, fields: edited.append((pid, fields)))
+    worker = _restricted_user()
+
+    status, data = _call("PATCH", f"/api/queue/{job['id']}", worker, {"note": "x"})
+
+    assert status == 404 and edited == [], data
+    assert persistence.get_history_entry("h2").get("note") is None
+
+
 # ── printer visibility ───────────────────────────────────────────────────────
 
 class _FakePrinter:
@@ -266,6 +497,10 @@ class _FakePrinter:
     def to_dict(self):
         return {"id": self.id, "name": self.name, "printer_type": "cc2",
                 "connected": True, "state": "idle", "attrs": {}}
+
+    def print_context(self):
+        return {"print_id": None, "job_id": None, "started_at": None, "owner": None,
+                "current_layer": None, "total_layers": None, "pauses": []}
 
 
 @pytest.fixture

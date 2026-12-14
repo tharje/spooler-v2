@@ -17,7 +17,7 @@
 	import type { QueueJob } from './types';
 	import {
 		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, dueFromInput, dueText, dueToInput, finishAt,
-		infoText, isWaiting, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
+		infoText, isWaiting, labelsFollowPrint, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
 	import { viewer } from './viewer.svelte';
@@ -42,7 +42,13 @@
 
 	const perms = $derived(live.perms);
 	const manage = $derived(perms.includes('queue.manage'));
-	const writable = $derived(canWriteNote(j, live.user, perms));
+	const onPrint = $derived(labelsFollowPrint(j));
+	// The print side's rules: its feature, and the printer still visible to this
+	// user (the server refuses a hidden printer's print with 404). The queue's
+	// own ownership rule still applies too until #185 adds `history.edit`.
+	const printSide = $derived(live.enabled('statistics') && (!j.assigned_printer_id || !!live.printers[j.assigned_printer_id]));
+	const needsPrintSide = $derived(onPrint || j.status === 'printing');
+	const writable = $derived(canWriteNote(j, live.user, perms) && (!needsPrintSide || printSide));
 	const waiting = $derived(isWaiting(j));
 	const finished = $derived(FINISHED.includes(j.status));
 	const prio = $derived(priorityLabel(j));
@@ -110,7 +116,12 @@
 		if (canTie && tie !== (j.printer_id ?? '')) {
 			if (!(await patchJob(j.id, { printer_id: tie }))) return;
 		}
-		if (await patchJob(j.id, { note, project, reference, due: dueFromInput(dueIn) })) editing = false;
+		// The due date is the job's; once the print owns the labels, its hidden
+		// due field is left alone and the server writes only the print's fields.
+		const saved = onPrint
+			? await patchJob(j.id, { note, project, reference })
+			: await patchJob(j.id, { note, project, reference, due: dueFromInput(dueIn) });
+		if (saved) editing = false;
 	}
 
 	async function cancel() {
@@ -215,6 +226,7 @@
 					</div>
 				{/if}
 				<div class="grid gap-1"><Label for="n-{j.id}" class="text-xs">Note</Label><Textarea id="n-{j.id}" maxlength={500} rows={3} placeholder="e.g. Support in the tunnel; start after the flow test" bind:value={note} bind:ref={noteEl} /></div>
+				{#if onPrint}<p class="text-muted-foreground text-xs">These labels are saved to the print.</p>{/if}
 				<div class="flex gap-2"><Button size="sm" type="submit">Save</Button><Button size="sm" variant="secondary" type="button" onclick={() => (editing = false)}>Close</Button></div>
 			</form>
 		{:else}

@@ -609,6 +609,7 @@ class PrinterConnection:
             "current_layer": current if isinstance(current, (int, float)) and not isinstance(current, bool) else None,
             "total_layers": total if isinstance(total, (int, float)) and not isinstance(total, bool) else None,
             "pauses": [dict(p) for p in self._current_print_pauses],
+            "labels": dict(acct.labels) if acct is not None else {},
         }
 
     def save_accounting_now(self) -> None:

@@ -144,6 +144,7 @@ export type QueueJob = {
 	filament_warning?: string | null;
 	thumbnail?: boolean | string | null;
 	history_id?: string | null;
+	print_id?: string | null;
 	run_of?: string | null;
 	gcode_filament_type?: string | null;
 	print_info?: {
