@@ -225,6 +225,15 @@ export function canEditLabels(
 	return canWriteNote(j, user, perms);
 }
 
+/** Whether a linked job's print can still be placed for this user. A cancel
+ *  clears the job's `assigned_printer_id` while the print keeps its own, so an
+ *  empty id on a linked job is unknown, not "any printer"; the server checks
+ *  the print's own printer and would answer 404. */
+export function linkedPrinterVisible(j: QueueJob, printers: Printers): boolean {
+	if (!labelsFollowPrint(j)) return true;
+	return !!j.assigned_printer_id && !!printers[j.assigned_printer_id];
+}
+
 // ── The list and the board ───────────────────────────────────────────────────
 
 /** The list: the Inbox, what is printing, what waits (in the server's order), and what is finished. */

@@ -45,6 +45,7 @@ _IMPORTED_KEY = "history_imported"
 _IMPORTED_DIGEST_KEY = "history_imported_digest"
 _ACTIVE_IMPORTED_KEY = "active_prints_imported"
 _LEDGER_IMPORTED_KEY = "ledger_imported"
+_LABELS_REPAIRED_KEY = "labels_repaired"
 
 
 _log = logging.getLogger(__name__)
@@ -474,6 +475,18 @@ class Store(ledger_store.LedgerOps):
                           imported, self.active_file.name)
             return imported
 
+    def labels_repaired(self) -> bool:
+        """Whether the one-time print label repair (#240 step 3) completed a pass."""
+        self.open()
+        with self.connection() as conn:
+            return _meta(conn, _LABELS_REPAIRED_KEY) is not None
+
+    def mark_labels_repaired(self) -> None:
+        """The label repair ran to the end; a later start does not repeat it."""
+        self.open()
+        with self.connection() as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                         (_LABELS_REPAIRED_KEY, "1"))
 
 
 def close() -> None:

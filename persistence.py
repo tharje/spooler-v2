@@ -210,6 +210,25 @@ def update_history_entry(entry_id: str, fields: dict) -> bool:
         return get_store().update_history_entry(entry_id, fields)
 
 
+def labels_repaired() -> bool:
+    """Whether the one-time print label repair (#240 step 3) completed a pass."""
+    return get_store().labels_repaired()
+
+
+def mark_labels_repaired() -> None:
+    """Record that the label repair reached the end, so it does not run again."""
+    get_store().mark_labels_repaired()
+
+
+def backup_store(dest_path: Path) -> None:
+    """A consistent copy of the store, for a step that rewrites history in place.
+
+    VACUUM INTO, like a backup: one clean file with no WAL beside it, taken
+    under the store lock so no write slips in between. Refuses an existing
+    target (SQLite's rule); raises if the copy cannot be made."""
+    store.backup_to(get_store().db_path, dest_path)
+
+
 # ── the running print ───────────────────────────────────────────────────────
 
 def save_running(printer_id: str, data: dict) -> None:

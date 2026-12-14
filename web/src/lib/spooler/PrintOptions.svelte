@@ -12,6 +12,7 @@
 	import { live } from './live.svelte';
 	import { ask } from './confirm.svelte';
 	import { queueCall } from './queue-api';
+	import { swatchInk } from './view';
 	import type { PrinterFile } from './types';
 
 	const job = $derived(live.printJob);
@@ -214,7 +215,7 @@
 								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-warning/60' : ''} aria-pressed={choice[i] === v}
 									aria-label="Slot {tr.tray_id + 1}, {tr.type || 'unknown'}{tr.label ? `, ${tr.label}` : ''}{wrong ? `, not ${tool.name}` : ''}"
 									title="Slot {tr.tray_id + 1} · {tr.type || '?'}{tr.label ? ' · ' + tr.label : ''}" onclick={() => (choice[i] = v)}>
-									<span class="swatch grid size-4 place-items-center text-3xs text-black" style:--swatch={tr.color || null}>{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
+									<span class="swatch swatch-ink grid size-4 place-items-center text-3xs" style:--swatch={tr.color || null} style:--swatch-ink={swatchInk(tr.color)}>{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
 								</Button>
 							{/each}
 							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} aria-pressed={choice[i] === 'auto'} title="Auto (printer decides)" onclick={() => (choice[i] = 'auto')}>Auto</Button>

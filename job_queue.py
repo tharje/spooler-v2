@@ -250,6 +250,13 @@ def get_job(job_id: str) -> dict | None:
         return next((j for j in _load() if j["id"] == job_id), None)
 
 
+def jobs_by_id() -> dict[str, dict]:
+    """Every job record by id, read once without `list_jobs`'s enrichment and
+    ordering — for a startup pass that only looks at the stored labels."""
+    with _lock:
+        return {j["id"]: j for j in _load()}
+
+
 def _spool_material(printer) -> str | None:
     """Best-effort: the material of whatever spool is linked to this printer's
     active tray right now, or None if Spoolman/tray-link isn't set up or the
@@ -426,12 +433,27 @@ def apply_due_priorities(now: float | None = None) -> bool:
 PLANNED_LABEL_FIELDS = ("reference", "project", "note")
 #: The job fields a print owns once it started (their names on the job).
 PRINT_LABEL_FIELDS = frozenset({"reference", "project", "note", "result"})
+#: The print field each job field stands in for: the print owns them from its
+#: start (#240), the job keeps the card's copy (`mirror_labels`), and the
+#: one-time repair fills a print written before that from it.
+PRINT_LABELS = {"reference": "reference", "project": "project", "note": "note",
+                "verdict": "result"}
 
 
 def planned_labels(job: dict) -> dict:
     """The job's reference, project and note as they go on its print record at
     the start: only the ones that are set (#240)."""
     return {k: job[k] for k in PLANNED_LABEL_FIELDS if job.get(k)}
+
+
+def print_labels(job: dict) -> dict:
+    """The job's copy of what its print owns, in print field names: only what is
+    set, and a verdict only from a known ok/failed result, so a value from
+    before that rule is not handed on as one."""
+    labels = {field: job.get(stored) for field, stored in PRINT_LABELS.items()}
+    if labels["verdict"] not in RESULTS:
+        labels.pop("verdict")
+    return {field: value for field, value in labels.items() if value}
 
 
 def clean_result(value) -> str | None:
@@ -986,19 +1008,17 @@ def mirror_labels(job_id: str, fields: dict) -> dict | None:
     `prints.edit` is the caller, after it wrote the print, so the two cannot
     drift. Only what differs is written. A job that was removed returns None
     and does not block the print edit."""
-    stored_names = {"reference": "reference", "project": "project", "note": "note",
-                    "verdict": "result"}
     with _lock:
         jobs = _load()
         job = next((j for j in jobs if j["id"] == job_id), None)
         if job is None:
             return None
         changed = False
-        for key, stored in stored_names.items():
-            if key not in fields:
+        for field, stored in PRINT_LABELS.items():
+            if field not in fields:
                 continue
-            value = fields[key]
-            if key == "reference":
+            value = fields[field]
+            if field == "reference":
                 value = value or None           # the job's empty reference is None
             if job.get(stored) != value:
                 job[stored] = value

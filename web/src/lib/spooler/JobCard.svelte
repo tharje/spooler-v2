@@ -17,7 +17,7 @@
 	import type { QueueJob } from './types';
 	import {
 		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canEditLabels, dueFromInput, dueText, dueToInput, finishAt,
-		infoText, isWaiting, labelsFollowPrint, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
+		infoText, isWaiting, labelsFollowPrint, linkedPrinterVisible, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
 	import { viewer } from './viewer.svelte';
@@ -44,10 +44,9 @@
 	const manage = $derived(perms.includes('queue.manage'));
 	const onPrint = $derived(labelsFollowPrint(j));
 	// Once the print owns the labels, its side decides (`history.edit` and a
-	// visible printer), not the queue's owner/queue.manage rule; see queue.ts.
-	const writable = $derived(
-		canEditLabels(j, live.user, perms, !j.assigned_printer_id || !!live.printers[j.assigned_printer_id])
-	);
+	// visible printer — a linked job with no printer counts as unknown, #295),
+	// not the queue's owner/queue.manage rule; see queue.ts.
+	const writable = $derived(canEditLabels(j, live.user, perms, linkedPrinterVisible(j, live.printers)));
 	const waiting = $derived(isWaiting(j));
 	const finished = $derived(FINISHED.includes(j.status));
 	const prio = $derived(priorityLabel(j));
