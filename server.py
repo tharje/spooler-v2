@@ -76,6 +76,7 @@ from http_handler import run_http, run_https, set_ws_adopter
 from persistence import (DATA_DIR, cleanup_orphan_snapshots, load_printers, load_tray_map,
                          migrate_history_ids, open_store)
 import printaccount
+import prints
 from printers import PRINTER_TYPES, make_printer
 from push import init_vapid
 from ws_handler import browser_handler
@@ -179,6 +180,9 @@ async def main() -> None:
     await asyncio.to_thread(open_store)
     await asyncio.to_thread(check_startup_backup)
     await asyncio.to_thread(migrate_history_ids)
+    # One-time: fill labels older prints lack from the job that started them
+    # (#240 step 3). Backs the store up first; no-op once it has run.
+    await asyncio.to_thread(prints.repair_labels)
     await asyncio.to_thread(printaccount.migrate_active_prints)
     removed = await asyncio.to_thread(cleanup_orphan_snapshots)
     if removed:

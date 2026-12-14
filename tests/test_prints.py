@@ -1,14 +1,17 @@
 """The print registry seam: one record for the running print and the history."""
 
+import sqlite3
 import time
 
 import pytest
 
+import backup
 import job_queue
 import persistence
 import printaccount
 import prints
 import state
+import store
 from printaccount import PrintAccounting
 from printers.base import PrinterConnection
 
@@ -209,12 +212,12 @@ def _job(tmp_path, **labels):
     return job_queue.add_job(path, "a.gcode", labels)
 
 
-def _finished(tmp_path, job_id, **extra):
-    entry = {"id": "e1", "printer_id": "p1", "filename": "a.gcode",
+def _finished(tmp_path, job_id, entry_id="e1", **extra):
+    entry = {"id": entry_id, "printer_id": "p1", "filename": "a.gcode",
              "timestamp": "2026-12-09T10:00:00", "end_state": "complete",
              "queue_job_id": job_id, **extra}
     persistence.append_history(entry)
-    job_queue.link_print("e1", job_id)
+    job_queue.link_print(entry_id, job_id)
     return entry
 
 
@@ -271,3 +274,145 @@ def test_edit_refuses_a_bad_value(tmp_path):
     with pytest.raises(prints.PrintEditError):
         prints.edit("e1", {"verdict": "maybe"})
     assert (persistence.get_history_entry("e1").get("reference") or "") == ""
+
+
+# ── the one-time label repair (#240 step 3) ─────────────────────────────────
+
+def test_repair_fills_the_labels_a_finished_print_lacks_from_its_job(tmp_path):
+    job = _job(tmp_path, reference="042", project="Lego", note="blue")
+    job_queue.mirror_labels(job["id"], {"verdict": "ok"})
+    _finished(tmp_path, job["id"])
+
+    assert prints.repair_labels() == 1
+
+    entry = persistence.get_history_entry("e1")
+    assert (entry["reference"], entry["project"], entry["note"], entry["verdict"]) == \
+        ("042", "Lego", "blue", "ok")
+    assert entry["revision"] == 1
+    assert [e["id"] for e in persistence.query_history(reference="042")] == ["e1"]
+
+
+def test_repair_leaves_a_labelled_print_alone_but_puts_its_jobs_copy_in_step(tmp_path):
+    job = _job(tmp_path, reference="042", note="job note")
+    _finished(tmp_path, job["id"], reference="042", note="print note", verdict="failed")
+
+    assert prints.repair_labels() == 0
+
+    entry = persistence.get_history_entry("e1")
+    assert entry["revision"] == 0                    # the print itself is not rewritten
+    assert entry["note"] == "print note" and entry["verdict"] == "failed"
+    mirror = job_queue.get_job(job["id"])
+    assert mirror["note"] == "print note" and mirror["result"] == "failed"
+
+
+def test_repair_leaves_a_print_whose_job_is_gone_alone(tmp_path):
+    _finished(tmp_path, "no-such-job")
+
+    assert prints.repair_labels() == 0
+    assert persistence.get_history_entry("e1")["revision"] == 0
+
+
+def test_repair_leaves_a_row_from_before_prints_carried_a_job_id_alone(tmp_path):
+    # 2.4 and older wrote no queue id on the print, so there is nothing to repair from.
+    persistence.append_history({"id": "old", "printer_id": "p1", "filename": "a.gcode",
+                                "timestamp": "2026-12-09T10:00:00", "end_state": "complete"})
+
+    assert prints.repair_labels() == 0
+    assert persistence.get_history_entry("old")["revision"] == 0
+
+
+def test_repair_keeps_what_the_print_says_and_refreshes_the_jobs_copy(tmp_path):
+    job = _job(tmp_path, reference="042", note="job note")
+    _finished(tmp_path, job["id"], note="print note")
+
+    assert prints.repair_labels() == 1
+
+    entry = persistence.get_history_entry("e1")
+    assert entry["note"] == "print note" and entry["reference"] == "042"
+    mirror = job_queue.get_job(job["id"])
+    assert mirror["note"] == "print note" and mirror["reference"] == "042"
+
+
+def test_repair_runs_once_so_a_later_row_is_left_alone(tmp_path):
+    job = _job(tmp_path, reference="042")
+    _finished(tmp_path, job["id"])
+    assert prints.repair_labels() == 1
+
+    _finished(tmp_path, job["id"], entry_id="e2")
+    assert prints.repair_labels() == 0
+    assert persistence.get_history_entry("e2")["revision"] == 0
+
+
+def test_repair_backs_up_the_store_before_the_first_write(tmp_path):
+    job = _job(tmp_path, reference="042")
+    _finished(tmp_path, job["id"])
+
+    assert prints.repair_labels() == 1
+
+    copies = list(backup.BACKUP_DIR.glob("pre-repair-*.db"))
+    assert len(copies) == 1
+    with sqlite3.connect(copies[0]) as conn:
+        (data,) = conn.execute("SELECT data FROM prints WHERE id = 'e1'").fetchone()
+    assert "042" not in data                 # the copy predates the repair
+
+
+def test_repair_does_not_run_when_the_backup_fails(tmp_path, monkeypatch):
+    job = _job(tmp_path, reference="042")
+    _finished(tmp_path, job["id"])
+    real_backup = store.backup_to
+
+    def broken(*args, **kwargs):
+        raise OSError("no space left")
+    monkeypatch.setattr(store, "backup_to", broken)
+
+    assert prints.repair_labels() == 0
+    assert persistence.get_history_entry("e1")["revision"] == 0
+
+    monkeypatch.setattr(store, "backup_to", real_backup)
+    assert prints.repair_labels() == 1
+    assert persistence.get_history_entry("e1")["reference"] == "042"
+
+
+def test_a_failed_write_leaves_the_pass_to_run_again(tmp_path, monkeypatch):
+    first = _job(tmp_path, reference="1")
+    second = _job(tmp_path, reference="2")
+    _finished(tmp_path, first["id"])
+    _finished(tmp_path, second["id"], entry_id="e2")
+    real_write = persistence.update_history_entry
+
+    def flaky(entry_id, fields):
+        if entry_id == "e2":
+            raise OSError("database is locked")
+        return real_write(entry_id, fields)
+    monkeypatch.setattr(persistence, "update_history_entry", flaky)
+
+    assert prints.repair_labels() == 1
+    assert persistence.get_history_entry("e2")["revision"] == 0
+
+    monkeypatch.setattr(persistence, "update_history_entry", real_write)
+    assert prints.repair_labels() == 1
+    assert persistence.get_history_entry("e2")["reference"] == "2"
+    assert len(list(backup.BACKUP_DIR.glob("pre-repair-*.db"))) == 1   # only the newest
+
+
+def test_a_failed_mirror_write_is_finished_on_the_next_start(tmp_path, monkeypatch):
+    job = _job(tmp_path, reference="042")
+    _finished(tmp_path, job["id"])
+    real_mirror = job_queue.mirror_labels
+    calls = []
+
+    def flaky(job_id, fields):
+        calls.append(job_id)
+        if len(calls) == 1:
+            raise OSError("queue.json is unwritable")
+        return real_mirror(job_id, fields)
+    monkeypatch.setattr(job_queue, "mirror_labels", flaky)
+
+    assert prints.repair_labels() == 0               # the print was written, the copy failed
+    assert persistence.get_history_entry("e1")["reference"] == "042"
+    assert persistence.labels_repaired() is False
+
+    assert prints.repair_labels() == 0               # only the job's copy was out of step
+    assert persistence.labels_repaired() is True
+    assert job_queue.get_job(job["id"])["reference"] == "042"
+    assert persistence.get_history_entry("e1")["revision"] == 1

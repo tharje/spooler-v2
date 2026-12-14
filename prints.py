@@ -15,7 +15,9 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from pathlib import Path
 
+import backup
 import job_queue
 import persistence
 import printaccount
@@ -280,3 +282,109 @@ def edit(print_id: str, fields: dict) -> dict:
     if job_id:
         job_queue.mirror_labels(job_id, cleaned)
     return get(print_id) or record
+
+
+def _missing_labels(job: dict, entry: dict) -> dict:
+    """What the job can add to a finished print: only the fields the print lacks.
+
+    A label the print already carries is never overwritten — the print owns its
+    fields from the start (#240)."""
+    return {field: value for field, value in job_queue.print_labels(job).items()
+            if not entry.get(field)}
+
+
+def _mirror_in_step(job: dict, entry: dict) -> bool:
+    """Whether the job's copy already says what the print says, for all four
+    fields (an empty reference and a missing one are the same thing)."""
+    copy = job_queue.print_labels(job)
+    return all((entry.get(field) or None) == (copy.get(field) or None)
+               for field in EDITABLE_FIELDS)
+
+
+def _pre_repair_copy() -> Path | None:
+    """Back the store up before the repair writes, or None if that failed.
+
+    One copy at a time: the newest attempt is the rollback point, so a copy
+    from an earlier, interrupted pass is removed once the new one is written
+    (a repair never runs again after it completes, so an older copy is stale
+    by then). No backup, no repair (the restore rule)."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    dest = backup.BACKUP_DIR / f"pre-repair-{stamp}.db"
+    try:
+        backup.BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        n = 1
+        while dest.exists():                # a retry inside the same second
+            dest = backup.BACKUP_DIR / f"pre-repair-{stamp}-{n}.db"
+            n += 1
+        persistence.backup_store(dest)
+    except Exception as e:
+        _log.warning("[Prints] Label repair skipped, the store could not be backed "
+                     "up first: %s: %s", type(e).__name__, e)
+        return None
+    for older in backup.BACKUP_DIR.glob("pre-repair-*.db"):
+        if older == dest:
+            continue
+        try:
+            older.unlink()
+        except OSError as e:
+            _log.warning("[Prints] Could not remove the older repair copy %s: %s: %s",
+                         older.name, type(e).__name__, e)
+    return dest
+
+
+def repair_labels() -> int:
+    """Fill the labels a finished print lacks from the job that started it, once.
+
+    Prints recorded before the labels rode on the record from its start — a 2.5
+    row the finish-time copy did not reach, or a 3.x row from before #259 — have
+    a queue job id but no labels. This pass writes the fields the job still
+    holds and the print lacks through `edit`, the one write path, so the values
+    are cleaned like any other edit and the searchable `reference` column stays
+    in step. It then puts the job's copy in step with the print, which owns the
+    fields from its start; a pass that finds only a stale copy refreshes that.
+
+    A row without a job id (a print queued before 2.5), or whose job is gone,
+    is left alone: there is nothing to repair from. The store is backed up
+    before the first write; if that fails, nothing is written. The meta flag is
+    set only after a completed pass, so an interrupted one simply runs again on
+    the next start. Returns how many prints were given their labels.
+
+    Runs at startup, before printers and browsers: no change is published.
+    """
+    if persistence.labels_repaired():
+        return 0
+    jobs = job_queue.jobs_by_id()
+    candidates: list[tuple[dict, str, dict]] = []
+    for entry in persistence.load_history():
+        job_id = entry.get("queue_job_id")
+        job = jobs.get(job_id) if job_id else None
+        if job is None:
+            continue
+        fields = _missing_labels(job, entry)
+        if fields or not _mirror_in_step(job, entry):
+            candidates.append((entry, job_id, fields))
+    if not candidates:
+        persistence.mark_labels_repaired()
+        return 0
+    copy = _pre_repair_copy()
+    if copy is None:
+        return 0
+    repaired = 0
+    for entry, job_id, fields in candidates:
+        try:
+            if fields:
+                entry = edit(entry["id"], fields)
+                repaired += 1
+            job_queue.mirror_labels(
+                job_id, {field: entry.get(field) for field in EDITABLE_FIELDS})
+        except PrintEditError as e:
+            _log.warning("[Prints] Left print %s as it is, its job's labels do not "
+                         "fit: %s", entry["id"][:8], e)
+        except Exception as e:
+            _log.error("[Prints] Label repair stopped after %d print(s); the next "
+                       "start tries again: %s: %s", repaired, type(e).__name__, e)
+            return repaired
+    persistence.mark_labels_repaired()
+    _log.info("[Prints] Filled labels on %d print(s) from their queue job; the old "
+              "store is in backups/%s", repaired, copy.name)
+    return repaired
