@@ -241,6 +241,19 @@ def visible_printer_ids(username: str, all_ids) -> set[str]:
     return {p for p in eff if p in all_ids}
 
 
+def printer_scope_for(username: str, all_ids):
+    """The printer set to freeze onto an API key this user creates: "*" when
+    their effective setting is every printer (so printers added later are
+    included too), otherwise the ids among `all_ids` that their role or own
+    override allows."""
+    with _lock:
+        eff = _resolve_printers(_load(), username)
+    if eff == ALL_PRINTERS:
+        return ALL_PRINTERS
+    ids = {str(p) for p in all_ids}
+    return [str(p) for p in eff if str(p) in ids]
+
+
 def can_see_printer(username: str, printer_id: str, all_ids=None) -> bool:
     with _lock:
         eff = _resolve_printers(_load(), username)
