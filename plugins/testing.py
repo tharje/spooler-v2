@@ -68,9 +68,10 @@ class FakeHost:
     # ── driving it ───────────────────────────────────────────────────────────
 
     async def emit(self, name: str, payload: dict | None = None) -> None:
+        data = payload or {}
         signals.validate(name)
+        signals.validate_payload(name, data)
         for handler in list(self._handlers.get(name, [])):
-            data = payload or {}
             if inspect.iscoroutinefunction(handler):
                 await handler(data)
             else:
@@ -107,9 +108,18 @@ class Prints:
         """Newest first, like the real registry."""
         return [dict(r) for r in list(self._records.values())[-limit:][::-1]]
 
-    def query(self, **filters) -> list[dict]:
-        return [dict(r) for r in self._records.values()
-                if all(r.get(k) == v for k, v in filters.items())]
+    def query(self, *, printer_id: str | None = None, from_ts=None, to_ts=None,
+              result: str | None = None, material: str | None = None,
+              text: str | None = None, reference: str | None = None,
+              ended_after=None, newest_first: bool = False,
+              limit: int | None = None) -> list[dict]:
+        given = {"printer_id": printer_id, "result": result, "material": material,
+                 "reference": reference}
+        rows = [dict(r) for r in self._records.values()
+                if all(r.get(k) == v for k, v in given.items() if v is not None)]
+        if newest_first:
+            rows.reverse()
+        return rows[:limit] if limit is not None else rows
 
     def on_change(self, handler):
         self._changes.append(handler)
@@ -146,7 +156,7 @@ class Printers:
     def capabilities(self, printer_id: str) -> dict[str, bool | None]:
         printer = self._printers.get(printer_id)
         if printer is None:
-            return {}
+            return {name: None for name in capabilities.CAPABILITIES}
         have = set(printer.get("capabilities") or ())
         return {name: (name in have) if cap.scope == capabilities.PRINTER else None
                 for name, cap in capabilities.CAPABILITIES.items()}

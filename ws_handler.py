@@ -37,6 +37,12 @@ def _ws_has(ws, perm: str) -> bool:
     return users.has_permission(user, perm)
 
 
+async def _printers_changed() -> None:
+    """Tell the plugin host that printers were added or removed (draft §5)."""
+    from plugins import host as plugin_host
+    await plugin_host.host.printers_changed()
+
+
 # Permission each browser action needs. Anything not listed (including
 # actions added later) needs printer.control, so a new action is never open
 # to a viewer by accident.
@@ -422,6 +428,7 @@ async def handle_browser_message(ws, raw: str) -> None:
                 new_count += 1
         if new_count:
             await loop.run_in_executor(None, save_printers, state.printers)
+            await _printers_changed()
 
         total = len(cc1_found) + len(cc2_ips)
         await ws.send(json.dumps({"type": "info", "message": f"Found {total} device(s)"}))
@@ -452,6 +459,7 @@ async def handle_browser_message(ws, raw: str) -> None:
         state.printers[pid] = pc
         pc._task = asyncio.create_task(pc.start())
         await loop.run_in_executor(None, save_printers, state.printers)
+        await _printers_changed()
         await ws.send(json.dumps({"type": "info", "message": f"Adding {name} ({ip})…"}))
         return
 
@@ -465,6 +473,7 @@ async def handle_browser_message(ws, raw: str) -> None:
         for button_id in orphans:
             buttons.remove_button(button_id)
         await loop.run_in_executor(None, save_printers, state.printers)
+        await _printers_changed()
         await state.broadcast_to_browsers({"type": "printer_removed", "printer_id": printer_id})
         if orphans:
             await state.broadcast_to_browsers({"type": "buttons_changed"})

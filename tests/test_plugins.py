@@ -170,11 +170,11 @@ async def test_a_failing_handler_disables_the_plugin_after_the_limit(plugins_roo
     make_plugin(plugins_root, entry=entry)
     h = make_host(plugins_root, failure_limit=2)
     await h.load_all()
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert h.plugins["example"].state == host_mod.STARTED
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert h.plugins["example"].state == host_mod.DISABLED
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert len(h.plugins["example"].module.calls) == 2      # no delivery once disabled
 
 
@@ -201,7 +201,7 @@ async def test_a_slow_sync_handler_does_not_delay_another_plugin(plugins_root):
     h = make_host(plugins_root, short_timeout=0.2)
     await h.load_all()
     started = time.monotonic()
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert h.plugins["fast"].module.handled == [True]
     assert h.plugins["slow"].module.handled == []
     assert h.plugins["slow"].failures == 1                # the timeout is counted
@@ -221,7 +221,7 @@ async def test_an_async_handler_gets_the_same_deadline(plugins_root):
     make_plugin(plugins_root, entry=entry)
     h = make_host(plugins_root, short_timeout=0.05)
     await h.load_all()
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert h.plugins["example"].failures == 1
 
 
@@ -324,20 +324,20 @@ async def test_suspension_stops_delivery_refuses_core_and_cancels_tasks(plugins_
     h = make_host(plugins_root)
     await h.load_all()
     loaded = h.plugins["example"]
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert loaded.module.seen
 
     await h.suspend("example")
     assert loaded.state == host_mod.SUSPENDED
     await asyncio.sleep(0)
     assert loaded.module.task.cancelled()
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert len(loaded.module.seen) == 1
     with pytest.raises(host_mod.PluginSuspended):
         loaded.core.prints.recent()
 
     await h.resume("example")
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert len(loaded.module.seen) == 2
     assert loaded.core.prints.recent() is not None
 
@@ -397,7 +397,7 @@ async def test_the_example_plugin_loads_and_is_started(plugins_root):
     shutil.copytree(source, plugins_root / "print-log")
     h = make_host(plugins_root)
     assert await h.load_all() == ["print-log"]
-    await h.dispatch("event:print_started", {"data": {"print_id": "h1"}})
+    await h.dispatch("event:print_started", {"printer_id": "p1", "data": {"print_id": "h1"}})
     assert h.plugins["print-log"].state == host_mod.STARTED
 
 
@@ -414,7 +414,7 @@ async def test_the_fake_host_drives_a_plugin_without_spooler(tmp_path):
     host = FakeHost(printers=[{"id": "p1", "name": "Bench",
                                "capabilities": ["printer.layer"]}])
     module = host.load(entry)
-    await host.emit("event:print_started", {"data": {"print_id": "h1"}})
+    await host.emit("event:print_started", {"printer_id": "p1", "data": {"print_id": "h1"}})
     assert module.seen == [{"print_id": "h1"}]
     assert host.printers.capabilities("p1")["printer.layer"] is True
     assert host.printers.capabilities("p1")["printer.light"] is False
@@ -436,7 +436,7 @@ async def test_a_sync_handler_that_returns_a_coroutine_is_awaited(plugins_root):
     make_plugin(plugins_root, entry=entry)
     h = make_host(plugins_root)
     await h.load_all()
-    await h.dispatch("event:print_started", {})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert h.plugins["example"].module.seen == [True]
 
 
@@ -562,3 +562,165 @@ async def test_a_print_change_inside_the_window_is_delivered_once_more(plugins_r
         assert h.plugins["example"].module.seen == ["p1", "p1"]
     finally:
         state.printers.clear()
+
+
+# ── the 2026-12-14 review: required lifecycle steps, canonical state, bounds ──
+
+async def test_a_failing_install_disables_the_plugin(plugins_root):
+    entry = """
+        def boom(payload):
+            raise RuntimeError("no install")
+
+        def setup(core):
+            core.on("lifecycle:install", boom)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    assert await h.load_all() == []
+    loaded = h.plugins["example"]
+    assert loaded.state == host_mod.DISABLED
+    assert "lifecycle:install failed" in loaded.error
+
+
+async def test_a_failing_start_disables_the_plugin(plugins_root):
+    entry = """
+        def boom(payload):
+            raise RuntimeError("no start")
+
+        def setup(core):
+            core.on("lifecycle:start", boom)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    assert await h.load_all() == []
+    loaded = h.plugins["example"]
+    assert loaded.state == host_mod.DISABLED
+    assert "lifecycle:start failed" in loaded.error
+
+
+async def test_a_failing_stop_still_reaches_stopped(plugins_root):
+    """A stop handler may not abort the transition; the plugin is stopped anyway."""
+    entry = """
+        def boom(payload):
+            raise RuntimeError("no stop")
+
+        def setup(core):
+            core.on("lifecycle:stop", boom)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    await h.stop("example")
+    assert h.plugins["example"].state == host_mod.STOPPED
+
+
+class RichPrinter(FakePrinter):
+    """A printer whose to_dict() has protocol keys the plugin API must not pass on."""
+
+    def __init__(self, printer_id="p1"):
+        super().__init__(printer_id, caps=("printer.layer",))
+        self.limits = {"max_x": 220}
+        self.source = None
+
+    def to_dict(self):
+        self.source = {
+            **super().to_dict(), "nozzle_temp": 200,
+            "ip": "10.0.0.9", "mainboard_id": "serial-1",
+            "attrs": {"BrandName": "Elegoo"}, "camera_url": "http://printer/cam",
+            "status": {"TempOfNozzle": 200}, "limits": self.limits,
+        }
+        return self.source
+
+
+async def test_plugins_get_canonical_printers_and_deep_snapshots(plugins_root, monkeypatch):
+    printer = RichPrinter("p1")
+    monkeypatch.setattr(state, "printers", {"p1": printer})
+    entry = """
+        got = []
+
+        def on_start(payload):
+            d = apis[0].get("p1")
+            d["limits"]["max_x"] = 1
+            got.append(d)
+
+        def setup(core):
+            apis.append(core.printers)
+            core.on("lifecycle:start", on_start)
+    """
+    make_plugin(plugins_root, entry="apis = []\n" + textwrap.dedent(entry))
+    h = make_host(plugins_root)
+    await h.load_all()
+    got = h.plugins["example"].module.got[0]
+    for raw in ("ip", "mainboard_id", "attrs", "camera_url", "status"):
+        assert raw not in got
+    assert got["nozzle_temp"] == 200 and got["name"] == "Printer p1"
+    # The plugin's mutation must not reach the live state, nor the next snapshot.
+    assert printer.limits == {"max_x": 220}
+    assert (printer.to_dict())["limits"] == {"max_x": 220}
+
+
+async def test_an_unknown_printer_gets_every_capability_as_none(monkeypatch):
+    monkeypatch.setattr(state, "printers", {})
+    h = make_host(None)
+    caps = h.capabilities_of("gone")
+    assert set(caps) == set(capabilities.CAPABILITIES)
+    assert all(value is None for value in caps.values())
+
+
+async def test_an_event_without_its_printer_is_refused(plugins_root):
+    make_plugin(plugins_root)
+    h = make_host(plugins_root)
+    await h.load_all()
+    with pytest.raises(signals.BadPayload):
+        await h.dispatch("event:print_started", {})
+
+
+async def test_a_slow_printer_change_does_not_add_its_deadline_to_the_next(plugins_root):
+    """Both plugins are due for the same status: their deadlines run together."""
+    def slow_plugin():
+        return """
+            import time
+            seen = []
+
+            def slow(payload):
+                time.sleep(0.3)
+                seen.append(payload["printer_id"])
+
+            def setup(core):
+                core.printers.on_change(slow)
+        """
+    make_plugin(plugins_root, "one", entry=slow_plugin())
+    make_plugin(plugins_root, "two", entry=slow_plugin())
+    h = make_host(plugins_root, short_timeout=2.0, printer_change_every=0)
+    await h.load_all()
+    started = time.monotonic()
+    await h._forward_status({"printer_id": "p1"})
+    assert time.monotonic() - started < 0.5      # two 0.3 s handlers, in parallel
+    assert h.plugins["one"].module.seen == ["p1"]
+    assert h.plugins["two"].module.seen == ["p1"]
+
+
+async def test_suspend_cancels_a_pending_print_change(plugins_root):
+    entry = """
+        import asyncio
+        seen = []
+
+        async def slow(payload):
+            await asyncio.sleep(5)
+            seen.append(payload)
+
+        def setup(core):
+            core.prints.on_change(slow)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    loaded = h.plugins["example"]
+    prints.notify("p1", "h1")
+    await asyncio.sleep(0)
+    assert loaded.tasks, "the pending delivery must be tracked"
+    pending = list(loaded.tasks)
+    await h.suspend("example")
+    await asyncio.sleep(0)
+    assert all(task.cancelled() for task in pending)
+    assert loaded.module.seen == []

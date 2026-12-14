@@ -40,11 +40,21 @@ class Signal:
     required: tuple[str, ...] = ()
 
 
+#: The data keys each event's publisher always sends. Every printer event names
+#: the printer; the occurrence's own details are in `data` and a plugin re-reads
+#: `core.prints`/`core.printers` for anything it needs. Kept deliberately small:
+#: adding a key later is compatible, requiring one is a contract change.
+EVENT_REQUIRED: dict[str, tuple[str, ...]] = {
+    **{name: ("printer_id",) for name in EVENTS},
+    "startup_complete": (),
+}
+
+
 #: Every signal with its payload version. Lifecycle payloads always name the
 #: plugin; event payloads are the bus envelope (ids and minimal context).
 SIGNALS: dict[str, Signal] = {
     **{f"lifecycle:{n}": Signal(required=("plugin_id",)) for n in LIFECYCLE},
-    **{f"event:{n}": Signal() for n in EVENTS},
+    **{f"event:{n}": Signal(required=EVENT_REQUIRED[n]) for n in EVENTS},
 }
 
 

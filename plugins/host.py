@@ -14,12 +14,15 @@ from __future__ import annotations
 import ast
 import asyncio
 import concurrent.futures
+import copy
 import importlib.util
 import json
 import logging
+import shutil
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
 
@@ -43,21 +46,64 @@ PRINTER_CHANGE_EVERY_S = 1.0
 #: The pseudo-signal `core.printers.on_change` registers under.
 PRINTER_CHANGE = "__printer_change__"
 
-INSTALLED = "installed"
-LOADED = "loaded"
-STARTED = "started"
-SUSPENDED = "suspended"
-STOPPED = "stopped"
-DISABLED = "disabled"
-FAILED = "failed"
+
+class PluginState(StrEnum):
+    """Where a plugin is in its life. A StrEnum keeps `== "started"` working for logs."""
+
+    INSTALLED = "installed"
+    LOADED = "loaded"
+    STARTED = "started"
+    SUSPENDED = "suspended"
+    STOPPED = "stopped"
+    DISABLED = "disabled"
+    FAILED = "failed"
+
+
+INSTALLED = PluginState.INSTALLED
+LOADED = PluginState.LOADED
+STARTED = PluginState.STARTED
+SUSPENDED = PluginState.SUSPENDED
+STOPPED = PluginState.STOPPED
+DISABLED = PluginState.DISABLED
+FAILED = PluginState.FAILED
+
+#: Sync plugin code runs here, not in the default executor: a hung plugin must not
+#: starve `asyncio.to_thread` users in the rest of Spooler. Threads cannot be killed,
+#: so a timed-out handler is abandoned; the pool bound keeps that damage small.
+PLUGIN_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="spooler-plugin")
 
 #: Modules a plugin may not import directly (the draft's §10).
 FORBIDDEN_IMPORTS = frozenset({
     "state", "persistence", "store", "channels", "server", "job_queue", "printers",
     "prints", "spoolman", "ledger", "notify", "push", "records", "http_handler",
     "http_admin", "http_external", "http_common", "ws_handler", "mqtt_bridge",
-    "plugins",
+    "plugins", "auth", "users", "api_tokens", "config", "control",
+    "printer_actions", "features", "backup",
 })
+
+#: The canonical printer keys a plugin may read. A whitelist, so a protocol key
+#: added to `to_dict()` for the browser (an IP, a serial, a raw frame) never
+#: reaches a plugin by accident.
+CANONICAL_PRINTER_KEYS = frozenset({
+    "id", "name", "printer_type", "connected", "offline_reason", "offline_since",
+    "state", "state_reason", "standalone_fault", "phase", "last_seen",
+    "firmware_version", "firmware_tested", "firmware_note", "server_time",
+    "supports_upload", "supports_light", "auto_light", "capabilities",
+    "control_available", "limits", "controls_verified", "upload_unsupported_reason",
+    "spaghetti", "dataset", "filament_mm", "filament_g", "filament_estimated",
+    "filename", "filament_planned_g", "gcode_pauses", "gcode_layers",
+    "nozzle_temp", "nozzle_target", "bed_temp", "bed_target", "chamber_temp",
+    "chamber_target", "fan_part", "fan_aux", "fan_chamber", "progress", "layer",
+    "total_layer", "time_remaining", "time_elapsed", "speed_factor", "tray_slots",
+    "canvas", "tray_spools", "tray_choices",
+})
+
+
+def canonical_printer(printer) -> dict:
+    """A deep, canonical snapshot of one printer, safe for a plugin to keep."""
+    data = printer.to_dict()
+    return copy.deepcopy({key: data[key] for key in CANONICAL_PRINTER_KEYS if key in data})
 
 MARKER_NAME = ".spooler-plugin"
 
@@ -88,7 +134,7 @@ class LoadedPlugin:
     manifest: manifest_mod.Manifest
     module: ModuleType | None = None
     core: Core | None = None
-    state: str = INSTALLED
+    state: PluginState = PluginState.INSTALLED
     handlers: dict[str, list] = field(default_factory=dict)
     failures: int = 0
     tasks: set[asyncio.Future | concurrent.futures.Future] = field(default_factory=set)
@@ -223,14 +269,16 @@ class PluginHost:
             await self._run_sync(setup, core, timeout=self.long_timeout, plugin=loaded)
             loaded.state = LOADED
             self.plugins[m.id] = loaded
+            steps: list[tuple[str, dict]] = []
             if marker is None:
-                await self._run_control(loaded, "lifecycle:install",
-                                        {"version": m.version}, timeout=self.long_timeout)
+                steps.append(("install", {"version": m.version}))
             elif marker.get("version") != m.version:
-                await self._run_control(loaded, "lifecycle:upgrade",
-                                        {"from": marker.get("version"), "version": m.version},
-                                        timeout=self.long_timeout)
-            await self._run_control(loaded, "lifecycle:start", {}, timeout=self.long_timeout)
+                steps.append(("upgrade", {"from": marker.get("version"), "version": m.version}))
+            steps.append(("start", {}))
+            for name, payload in steps:
+                if not await self._run_control(loaded, f"lifecycle:{name}", payload,
+                                               timeout=self.long_timeout, required=True):
+                    raise PluginLoadError(f"{m.id}: lifecycle:{name} failed")
             if loaded.state == LOADED:
                 loaded.state = STARTED
             await asyncio.to_thread(_write_marker, m)
@@ -246,21 +294,29 @@ class PluginHost:
             log.warning("[Plugins] %s failed to load: %s", m.id, loaded.error)
 
     async def _run_control(self, loaded: LoadedPlugin, name: str, payload: dict,
-                           timeout: float) -> None:
+                           timeout: float, *, required: bool = False) -> bool:
         """A lifecycle signal from the host itself, not from the bus.
 
-        A failing handler is logged and counted; it never aborts the
-        transition (the draft's rule for stop/suspend/uninstall)."""
+        A failing handler is logged and counted. `required` steps (install,
+        upgrade, start) stop at the first failure and report it, so the caller
+        can disable the plugin; the rest (stop, suspend, uninstall) keep going,
+        because a transition must not be aborted by a handler."""
         for handler in list(loaded.handlers.get(name, [])):
             try:
                 await self._call(loaded, handler, {**payload, "plugin_id": loaded.id}, timeout)
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("[Plugins] %s: %s handler failed: %s: %s",
+                            loaded.id, name, type(e).__name__, e)
+                if required:
+                    return False
+        return True
 
     async def _run_sync(self, fn, *args, timeout: float, plugin: LoadedPlugin | None = None):
-        """Run a plugin's sync callable off the loop, under the same deadline."""
+        """Run a plugin's sync callable in the plugin executor, under the same deadline."""
+        loop = asyncio.get_running_loop()
         try:
-            return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout)
+            return await asyncio.wait_for(
+                loop.run_in_executor(PLUGIN_EXECUTOR, fn, *args), timeout)
         except TimeoutError:
             if plugin is not None and self._failed(
                     plugin, f"{getattr(fn, '__name__', fn)} timed out after {timeout:g}s"):
@@ -288,6 +344,7 @@ class PluginHost:
         if not printer_id:
             return
         now = time.monotonic()
+        due = []
         for loaded in list(self.plugins.values()):
             if not loaded.running or not loaded.handlers.get(PRINTER_CHANGE):
                 continue
@@ -295,7 +352,24 @@ class PluginHost:
             if now - last < self.printer_change_every:
                 self._schedule_change(loaded, printer_id)
                 continue
-            await self._deliver_change(loaded, printer_id)
+            due.append(self._deliver_change(loaded, printer_id))
+        # In parallel, so one slow plugin does not add its deadline to the next.
+        if due:
+            await asyncio.gather(*due, return_exceptions=True)
+
+    def _spawn(self, loaded: LoadedPlugin, coro) -> asyncio.Task:
+        """Schedule a task on the host's loop and bind it to the plugin's life."""
+        loop: asyncio.AbstractEventLoop | None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = self._loop
+        if loop is None or loop.is_closed():
+            raise RuntimeError("no running event loop for a plugin task")
+        task = loop.create_task(coro)
+        loaded.tasks.add(task)
+        task.add_done_callback(loaded.tasks.discard)
+        return task
 
     def _schedule_change(self, loaded: LoadedPlugin, printer_id: str) -> None:
         """A change inside the coalescing window: deliver the state once it ends.
@@ -310,7 +384,7 @@ class PluginHost:
 
         def fire() -> None:
             if self._loop is not None and not self._loop.is_closed():
-                self._loop.create_task(self._deliver_change(loaded, printer_id))
+                self._spawn(loaded, self._deliver_change(loaded, printer_id))
 
         self._loop.call_later(delay, fire)
 
@@ -322,8 +396,8 @@ class PluginHost:
         for handler in list(loaded.handlers.get(PRINTER_CHANGE, [])):
             try:
                 await self._call(loaded, handler, {"printer_id": printer_id}, self.short_timeout)
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("[Plugins] %s printer_change: %s: %s", loaded.id, type(e).__name__, e)
 
     async def dispatch(self, name: str, payload: dict) -> None:
         """Send one signal to every running plugin that registered for it."""
@@ -345,15 +419,18 @@ class PluginHost:
             timeout = self.short_timeout
             try:
                 await self._call(loaded, handler, payload, timeout)
-            except Exception:
-                pass       # counted by _call; the other handlers still run
+            except Exception as e:
+                # Counted by _call; the other handlers still run.
+                log.debug("[Plugins] %s %s: %s: %s", loaded.id, name, type(e).__name__, e)
 
     async def _call(self, loaded: LoadedPlugin, handler, payload: dict, timeout: float) -> None:
         try:
             if asyncio.iscoroutinefunction(handler):
                 await asyncio.wait_for(handler(payload), timeout)
             else:
-                result = await asyncio.wait_for(asyncio.to_thread(handler, payload), timeout)
+                loop = asyncio.get_running_loop()
+                result = await asyncio.wait_for(
+                    loop.run_in_executor(PLUGIN_EXECUTOR, handler, payload), timeout)
                 if asyncio.iscoroutine(result):
                     await asyncio.wait_for(result, timeout)
         except TimeoutError:
@@ -440,8 +517,7 @@ class PluginHost:
         await self._run_control(loaded, "lifecycle:uninstall", {}, timeout=self.short_timeout)
         self.plugins.pop(plugin_id, None)
         if remove_files:
-            import shutil
-            shutil.rmtree(loaded.manifest.directory, ignore_errors=False)
+            await asyncio.to_thread(shutil.rmtree, loaded.manifest.directory)
 
     async def printers_changed(self) -> None:
         """Printers were added, removed or changed their capabilities (§5).
@@ -490,10 +566,14 @@ class PluginHost:
         return {"supported": supported, "unsupported": unsupported, "none": not supported}
 
     def capabilities_of(self, printer_id: str) -> dict[str, bool | None]:
-        """Every registry name with a value: supported (True), not (False), file (None)."""
+        """Every registry name with a value: supported (True), not (False), file (None).
+
+        An unknown or removed printer gets every name with None, so a reader can
+        treat "not there" and "not known" the same way and never gets {}."""
         printer = state.printers.get(printer_id)
         if printer is None:
-            raise KeyError(printer_id)
+            # Nothing is known about a printer that is not there: null, not False.
+            return {name: None for name in capabilities.CAPABILITIES}
         have: frozenset[str] = getattr(printer, "capabilities", frozenset())
         out: dict[str, bool | None] = {}
         for name, cap in capabilities.CAPABILITIES.items():
@@ -550,9 +630,17 @@ class PrintsAPI:
         self._core._check()
         return prints.recent(limit)
 
-    def query(self, **filters) -> list[dict]:
+    def query(self, *, printer_id: str | None = None, from_ts=None, to_ts=None,
+              result: str | None = None, material: str | None = None,
+              text: str | None = None, reference: str | None = None,
+              ended_after=None, newest_first: bool = False,
+              limit: int | None = None) -> list[dict]:
+        """Finished records matching the store's filters (see `persistence.query_history`)."""
         self._core._check()
-        return prints.query(**filters)
+        return prints.query(printer_id=printer_id, from_ts=from_ts, to_ts=to_ts,
+                            result=result, material=material, text=text,
+                            reference=reference, ended_after=ended_after,
+                            newest_first=newest_first, limit=limit)
 
     def on_change(self, handler):
         self._core._check()
@@ -563,7 +651,8 @@ class PrintsAPI:
 
         def adapter(payload: dict) -> None:
             # prints.notify is a sync call; run the handler under the same
-            # deadline as any other, off the caller's stack.
+            # deadline as any other, off the caller's stack, and bound to the
+            # plugin's life so stop/suspend cancels a pending delivery.
             if not loaded.running:
                 return
             coro = host._call(loaded, handler, payload, host.short_timeout)
@@ -572,11 +661,13 @@ class PrintsAPI:
             except RuntimeError:
                 running = None
             if running is not None:
-                running.create_task(coro)
+                host._spawn(loaded, coro)
                 return
             loop = host._loop
             if loop is not None and not loop.is_closed():
-                asyncio.run_coroutine_threadsafe(coro, loop)
+                future = asyncio.run_coroutine_threadsafe(coro, loop)
+                loaded.tasks.add(future)
+                future.add_done_callback(loaded.tasks.discard)
                 return
             # No loop anywhere (a script or a sync test): run it, count a failure.
             coro.close()
@@ -598,19 +689,16 @@ class PrintersAPI:
 
     def list(self) -> list[dict]:
         self._core._check()
-        return [p.to_dict() for p in state.printers.values()]
+        return [canonical_printer(p) for p in state.printers.values()]
 
     def get(self, printer_id: str) -> dict | None:
         self._core._check()
         printer = state.printers.get(printer_id)
-        return printer.to_dict() if printer is not None else None
+        return canonical_printer(printer) if printer is not None else None
 
     def capabilities(self, printer_id: str) -> dict[str, bool | None]:
         self._core._check()
-        try:
-            return self._core._host.capabilities_of(printer_id)
-        except KeyError:
-            return {}
+        return self._core._host.capabilities_of(printer_id)
 
     def on_change(self, handler):
         """Called at most once per printer per second; read the state in it."""

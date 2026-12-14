@@ -2,8 +2,10 @@
 
 > Round one of the plugin contract (issue #144). UI slots, settings, secrets,
 > notifications and plugin storage are reviewed separately and are not part of
-> `api_version` 1 yet; a manifest declaring `[settings]`, `[[ui]]` or `[notify]`
-> is refused with that reason rather than loaded half-way.
+> `api_version` 1 yet (`core.storage` arrives with them); HTTP routes belong to
+> the transport work (#184), so `core.http` is not here either. A manifest
+> declaring `[settings]`, `[[ui]]` or `[notify]` is refused with that reason
+> rather than loaded half-way.
 
 A plugin is a directory under `DATA_DIR/plugins/<id>/` with a `plugin.toml` and a
 Python entry module. Spooler validates the manifest, orders plugins by what they
@@ -39,21 +41,30 @@ def setup(core):
 
 - `core.on(name, handler)` is the only registration path. Names are
   `lifecycle:<name>`, `event:<name>` and `action:<name>`; an unknown name is
-  refused at registration. A sync handler gets a worker thread, an async one is
-  awaited; both have the same deadline (5 s, 10 s for setup/install/upgrade/
-  start). Five consecutive failures disable the plugin.
+  refused at registration. A sync handler runs in the plugin executor, an async
+  one on the loop; both have the same deadline (5 s, 10 s for setup/install/
+  upgrade/start). Five consecutive failures disable the plugin.
 - `core.prints` — `current(printer_id)`, `get(print_id)`, `recent(limit)`,
-  `query(**filters)`, `on_change(handler)`. Records are read-only snapshots.
+  `query(printer_id=..., from_ts=..., to_ts=..., result=..., material=...,
+  text=..., reference=..., ended_after=..., newest_first=..., limit=...)`,
+  `on_change(handler)`. Records are read-only snapshots.
 - `core.printers` — `list()`, `get(id)`, `capabilities(id)`, `on_change(handler)`
-  (coalesced to at most one call per printer per second). Canonical state only:
-  no raw protocol payloads, no serials.
+  (coalesced to at most one call per printer per second). Only canonical keys
+  reach a plugin (a whitelist in `plugins/host.py`): no IPs, serials, camera
+  URLs, raw `status`/`attrs` or protocol payloads. Every value is a deep copy.
 - `core.tasks.spawn(coro)` — cancelled at stop or suspend.
 - Lifecycle: `install`, `upgrade`, `start`, `stop`, `suspend`, `resume`,
   `settings_changed`, `printers_changed`, `capabilities_changed`, `uninstall`.
   Installation and upgrade are tracked by the host, not by the plugin. A
   suspended plugin carries the reason in the `suspend` payload.
-- Every signal has a payload version in the registry; lifecycle payloads carry
-  `plugin_id`, event payloads are the bus envelope (ids and minimal context).
+- `setup` runs before `install`/`upgrade`/`start`: a handler cannot receive a
+  signal before it exists. A failing `install`, `upgrade` or `start` handler
+  disables the plugin (only `setup` can fail earlier, which marks it failed).
+- Every signal has a payload version in the registry. Lifecycle payloads carry
+  `plugin_id`; every event carrying a printer occurrence carries `printer_id`
+  (`startup_complete` carries none). The occurrence's own details live in
+  `data`; a plugin re-reads `core.prints`/`core.printers` rather than trusting
+  them.
 
 Read state; use occurrences only as a hint to re-read. `status_update` is a
 frame stream and is not in the contract.
@@ -62,7 +73,8 @@ frame stream and is not in the contract.
 
 `core.printers.capabilities(id)` returns every registry name with `True`
 (supported), `False` (not supported) or `None` (not applicable, e.g. a file
-capability). Branch on these, never on a printer type.
+capability). An unknown or removed printer gets every name as `None`, not an
+empty object. Branch on these, never on a printer type.
 
 ## Uninstall
 
@@ -74,7 +86,12 @@ uninstall nobody meant.
 
 Importing Spooler modules, raw printer sockets, monkeypatching, writing outside
 your namespace, routes outside `/plugins/<id>/`, unbounded tasks, markup in
-slots. The loader's import check refuses the first of those.
+slots. The loader's import check is a guard rail, not enforcement: it refuses
+static `import`/`from ... import` of the modules in `FORBIDDEN_IMPORTS`
+(`state`, `auth`, `users`, `config`, `control`, `features`, `backup`, the HTTP
+and driver modules, and more), but `importlib.import_module`, `__import__` or
+`sys.modules` can get past it, and so can `core._host`. Treat the plugin
+directory as trusted code; the check stops accidents, not an attacker.
 
 ## Try it
 
@@ -93,7 +110,7 @@ from plugins.testing import FakeHost
 host = FakeHost(printers=[{"id": "p1", "name": "Bench",
                            "capabilities": ["printer.layer"]}])
 module = host.load("path/to/plugin.py")
-await host.emit("event:print_started", {"data": {"print_id": "h1"}})
+await host.emit("event:print_started", {"printer_id": "p1", "data": {"print_id": "h1"}})
 ```
 
 The contract itself is pinned by `tests/test_plugins.py` and

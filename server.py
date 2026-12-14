@@ -216,8 +216,9 @@ async def main() -> None:
     channels.wire()
     try:
         await plugin_host.host.load_all()
-    except Exception as e:
-        log.warning(f"[Plugins] loading failed: {type(e).__name__}: {e}")
+    except Exception:
+        # A host bug must be visible with its traceback; Spooler still starts.
+        log.exception("[Plugins] loading failed; continuing without plugins")
 
     asyncio.create_task(session_cleanup_loop())
     asyncio.create_task(daily_backup_loop())
