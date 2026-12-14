@@ -12,6 +12,7 @@ import logging
 import socket
 import time
 
+import eta
 import gcode
 import state
 from capabilities import CONTROL_CAPABILITIES
@@ -374,6 +375,8 @@ class PrinterConnection:
         self._meta_memo: tuple | None = None
         # Previous time-left figure, for the large-revision log below.
         self._last_remaining: int | None = None
+        self._eta_shadow: eta.Shadow | None = None    # #158 step 1: the file's time left, logged only
+        self._eta_file: str | None = None
         self._acct_saved_at = 0.0
         self._acct_saved_mm = 0.0
         # Per-message outage-log rate limiting (see _plog).
@@ -811,8 +814,36 @@ class PrinterConnection:
         if abs(remaining - prev) < self.REMAINING_JUMP_S:
             return
         where = f" at layer {layer}" if layer is not None else ""
+        shadow = self._eta_shadow.estimate.last if self._eta_shadow else None
+        theirs = f"; the file's figure {shadow:.0f} s" if shadow is not None else ""
         log.info(f"[Printer {self.name}] time-left estimate jumped "
-                 f"{prev} s -> {remaining} s ({remaining - prev:+d} s){where}")
+                 f"{prev} s -> {remaining} s ({remaining - prev:+d} s){where}{theirs}")
+
+    def _note_eta_shadow(self, pi: dict, active: bool, paused: bool) -> None:
+        """#158 step 1: work out the time left from the file's own time map next
+        to the printer's figure and log both at each quarter of the print, so a
+        few real prints show which one is closer before the card changes. Only
+        for files Spooler parsed with a dense map; looked up once per file."""
+        filename = pi.get("Filename") or ""
+        if not active or not filename:
+            return
+        if filename != self._eta_file:
+            self._eta_file = filename
+            tmap = gcode.cached_meta(filename).get("time_map")
+            self._eta_shadow = eta.Shadow(tmap) if tmap else None
+        if self._eta_shadow is None:
+            return
+        line = self._eta_shadow.observe(pi.get("CurrentLayer") or 0, pi.get("PrintTime") or 0,
+                                        pi.get("RemainTime") or 0, paused=paused)
+        if line:
+            log.info(f"[Printer {self.name}] time left for {filename}: {line}")
+
+    def _end_eta_shadow(self, filename: str, completed: bool, print_time: float) -> None:
+        """Score both figures against the real finish of a completed print."""
+        shadow, self._eta_shadow, self._eta_file = self._eta_shadow, None, None
+        summary = shadow.summary(print_time) if shadow and completed and print_time else None
+        if summary:
+            log.info(f"[Printer {self.name}] time left for {filename}: {summary}")
 
     def _planned_grams(self, filename: str) -> float | None:
         """The slicer's total filament for `filename` in grams, or None when
@@ -1609,6 +1640,8 @@ class PrinterConnection:
             asyncio.create_task(self._capture_start_spool(acct))
         elif self._acct is not None and now_active:
             self._observe_extrusion()
+        if event != "end":
+            self._note_eta_shadow(pi, now_active, cur_status in PAUSED_STATUSES)
 
         if event == "end":
             # The hot-idle warning stays silent right after a print: the
@@ -1620,6 +1653,7 @@ class PrinterConnection:
             filename    = pi.get("Filename", "")
             print_time  = pi.get("PrintTime", 0) or 0
             completed   = cur_status == 9
+            self._end_eta_shadow(filename, completed, print_time)
             await self._queue_print_ended(cur_status)
             # The print may have ended while still paused (rare — most
             # protocols resume before stopping — but cheap to guard against

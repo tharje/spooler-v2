@@ -27,17 +27,18 @@ TAIL_BYTES = 512 * 1024
 THUMB_BYTES = 4 * 1024 * 1024      # slicers put their preview pictures at the top
 # Bumped when the parse learns new keys or reads a value differently, so cached
 # parses are redone. 6: pause layers from ``;LAYER_CHANGE`` when the file has
-# no per-layer ``;LAYER:N`` (#173).
-META_VERSION = 6
+# no per-layer ``;LAYER:N`` (#173). 7: the time map per layer (#158).
+META_VERSION = 7
 
 # A pause the slicer intends the user to act on: Orca/Elegoo's M600 (after a
 # ";PAUSE_PRINT" comment), a bare M600, Marlin's M0/M1, Klipper's M400 U1.
 # The comment-only form (e.g. "; machine_pause_gcode = M600") is not a pause.
 _LAYER_RE = re.compile(r";LAYER:(\d+)")
 _PAUSE_CMD_RE = re.compile(r"^(?:M600(?:\s|$)|M0(?:\s|$)|M1(?:\s|$)|M400\s+U1(?:\s|$))")
-# The slicer's own time position: ElegooSlicer writes "M73 P<percent> R<min>"
-# about once a minute; Orca and Prusa write only the first and last line.
-_M73_RE = re.compile(r"^M73\s+P(\d+)(?:\s+R\d+)?\s*$")
+# The slicer's own time position, "M73 P<percent> R<min>": ElegooSlicer and
+# OrcaSlicer 2.5 write one whenever the percent or the minute changes; older
+# Orca and Prusa profiles only the first and last line.
+_M73_RE = re.compile(r"^M73\s+P(\d+)(?:\s+R(\d+))?\s*$")
 
 # "; key = value" or "; key: value", key may contain letters/digits/underscore.
 _LINE_RE = re.compile(rb"^\s*;\s*([A-Za-z0-9_ ()\[\]]+?)\s*[=:]\s*(.+?)\s*$")
@@ -164,7 +165,14 @@ def file_sha256(path: Path) -> str:
 
 
 def scan_pauses(path: Path) -> list:
-    """The slicer's pauses in a file, as [{"line", "layer", "z", "pct"}], sorted.
+    """The slicer's pauses in a file (see scan_file)."""
+    return scan_file(path)["pauses"]
+
+
+def scan_file(path: Path) -> dict:
+    """One pass over a file: {"pauses", "time_map"}.
+
+    pauses: the slicer's pauses, as [{"line", "layer", "z", "pct"}], sorted.
 
     Orca/Elegoo writes ``;PAUSE_PRINT`` before the ``M600`` it runs, so the two
     count as one pause. ``M0``/``M1`` and Klipper's ``M400 U1`` are pauses too.
@@ -174,10 +182,18 @@ def scan_pauses(path: Path) -> list:
     ``;LAYER_CHANGE`` per layer, so there the change count stands in for it.
     ``pct`` is the slicer's own time position (from its ``M73 P`` lines), which
     is what the card's time-based progress bar needs; it is absent when the
-    file has no usable time map. A full pass: the file is only local when
-    Spooler receives it."""
+    file has no usable time map.
+
+    time_map: {"total_s", "layer_start_s"} -- the slicer's total time and, per
+    layer (0-based, as the pauses), the slicer time at which it starts (#158);
+    None without a dense map. A full pass: the file is only local when Spooler
+    receives it."""
     pauses = []
     points = []                  # (line, M73 P): the slicer's time map
+    minutes: list = []               # (line, R): where the slicer's minutes left first drop to R
+    layer_starts: dict = {}      # layer -> the line it starts on
+    total_s = None               # the slicer's exact total, from the header
+    number = 0
     layer = None
     layer_changes = 0            # ``;LAYER_CHANGE`` seen, for files without per-layer numbers
     numbered = False             # a ;LAYER:N > 0, so the numbers are per layer
@@ -189,21 +205,66 @@ def scan_pauses(path: Path) -> list:
             if m:
                 layer = int(m.group(1))
                 numbered = numbered or layer > 0
+                layer_starts.setdefault(layer, number)
             elif s.startswith(";LAYER_CHANGE"):
                 layer_changes += 1
                 if not numbered:
                     layer = layer_changes - 1
+                    layer_starts.setdefault(layer, number)
             elif s.startswith(";Z:"):
                 z = s[3:].strip()
+            elif s.startswith("; estimated printing time (normal mode)"):
+                total_s = _duration_s(s.split("=", 1)[-1])
             elif s.startswith(";") or not s:
                 continue
             elif (m73 := _M73_RE.match(s)):
                 points.append((number, int(m73.group(1))))
+                if m73.group(2) is not None and (not minutes or int(m73.group(2)) < minutes[-1][1]):
+                    minutes.append((number, int(m73.group(2))))
             elif _PAUSE_CMD_RE.match(s):
                 pauses.append({"line": number, "layer": layer, "z": z})
     if len(points) >= 3:
         _add_time_positions(pauses, points)
-    return pauses
+    return {"pauses": pauses, "time_map": _time_map(minutes, layer_starts, total_s, number)}
+
+
+def _duration_s(text: str) -> int | None:
+    """ "1h 8m 44s" (or "2d 3h 1m 0s") -> seconds, None if there is none."""
+    parts = re.findall(r"(\d+)\s*([dhms])", text or "")
+    unit = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    return sum(int(n) * unit[u] for n, u in parts) if parts else None
+
+
+def _time_map(minutes: list, layer_starts: dict, total_s: int | None, last_line: int) -> dict | None:
+    """Each layer's start in the slicer's own time, interpolated by line between
+    the minute marks. M73's R is the minutes left rounded down (37m 36s is
+    R37), so R first drops to r with r+1 minutes left; the first mark is the
+    start and the file's last line the end. The total is the header's exact
+    figure, else half a minute past the first R. Needs a mark per minute or so:
+    a first-and-last map, or one with layers missing, says nothing about the
+    middle."""
+    if len(minutes) < 3 or not layer_starts or minutes[-1][1] != 0:
+        return None
+    first_r = minutes[0][1]
+    total = total_s if total_s and first_r * 60 <= total_s < (first_r + 1) * 60 else first_r * 60 + 30
+    marks = [(minutes[0][0], 0.0)] + [(n, total - (r + 1) * 60.0) for n, r in minutes[1:]]
+    marks.append((max(last_line, marks[-1][0] + 1), float(total)))
+    lines = [n for n, _ in marks]
+    starts = []
+    for layer in range(max(layer_starts) + 1):
+        if layer not in layer_starts:
+            return None
+        n = layer_starts[layer]
+        i = bisect.bisect_right(lines, n)
+        if i == 0:
+            starts.append(0.0)
+            continue
+        if i == len(marks):
+            starts.append(float(total))
+            continue
+        (l0, t0), (l1, t1) = marks[i - 1], marks[i]
+        starts.append(round(t0 + (t1 - t0) * (n - l0) / (l1 - l0), 1))
+    return {"total_s": total, "layer_start_s": starts}
 
 
 def _add_time_positions(pauses: list, points: list) -> None:
@@ -239,9 +300,10 @@ def meta_for_file(path: Path, filename: str) -> dict:
         tail = f.read(TAIL_BYTES)
     meta = parse_gcode_meta(head, tail)
     try:
-        meta["pauses"] = scan_pauses(path)
+        scanned = scan_file(path)
+        meta["pauses"], meta["time_map"] = scanned["pauses"], scanned["time_map"]
     except OSError:
-        meta["pauses"] = []
+        meta["pauses"], meta["time_map"] = [], None
     cache.pop(cache_key, None)                 # re-insert: newest last, for cached_meta()
     cache[cache_key] = {**meta, "_v": META_VERSION}
     _save_cache(cache)
