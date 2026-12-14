@@ -80,3 +80,49 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.tags.outputs.tags }}
           build-args: SPOOLER_IMAGE=${{ steps.tags.outputs.image }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # The image did not move with the repository (#214): installs pinned to
+  # ghcr.io/tharje/spooler-v2 keep getting the same releases for the transition
+  # period. The image is built as the old one (SPOOLER_IMAGE), so it shows the
+  # "Spooler has moved" notice. Only the real repository has the token
+  # (OLD_IMAGE_TOKEN: a classic token of tharje's with write:packages); a fork
+  # skips this job.
+  push-old-image:
+    needs: push
+    if: github.repository == 'spooler-v2/spooler-v2'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: tharje
+          password: ${{ secrets.OLD_IMAGE_TOKEN }}
+
+      - name: Work out the image tags
+        id: tags
+        run: |
+          changelog_version="$(python3 -c "import json; print(json.load(open('changelog.json'))[0]['version'])")"
+          image="ghcr.io/tharje/spooler-v2"
+          tags="$(scripts/docker-tags.sh "$GITHUB_REF" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$changelog_version" "$image")"
+          echo "Publishing: $tags"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      # SPOOLER_IMAGE is set near the end of the Dockerfile, so every layer
+      # before it comes from the cache of the build above.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: SPOOLER_IMAGE=ghcr.io/tharje/spooler-v2
+          cache-from: type=gha

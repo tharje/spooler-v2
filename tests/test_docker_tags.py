@@ -10,7 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "docker-tags.sh"
-IMG = "ghcr.io/tharje/spooler-v2"
+IMG = "ghcr.io/spooler-v2/spooler-v2"
+OLD_IMG = "ghcr.io/tharje/spooler-v2"
 pytestmark = pytest.mark.skipif(not shutil.which("bash"), reason="bash is not installed")
 
 
@@ -90,3 +91,18 @@ def test_publishing_waits_for_the_image_smoke_test():
     assert "scripts/docker-smoke-test.sh" in wf
     assert "needs: [test, smoke]" in wf
     assert (ROOT / "scripts" / "docker-smoke-test.sh").exists()
+
+
+def test_the_old_image_keeps_getting_releases_built_as_the_old_image():
+    """#214: installs on ghcr.io/tharje/spooler-v2 keep updating for the transition, and an
+    image published there says it is the old one, so it shows the "Spooler has moved" notice."""
+    wf = (ROOT / ".github" / "workflows" / "docker.yml").read_text()
+    assert OLD_IMG in wf
+    assert "OLD_IMAGE_TOKEN" in wf
+    assert "SPOOLER_IMAGE=" + OLD_IMG in wf
+
+
+def test_the_old_image_is_published_only_from_the_real_repository():
+    """A fork has no token for the old image; it must not try, or fail, to publish there."""
+    wf = (ROOT / ".github" / "workflows" / "docker.yml").read_text()
+    assert "github.repository == 'spooler-v2/spooler-v2'" in wf
