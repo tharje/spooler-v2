@@ -14,22 +14,25 @@ When a slot's record changes:
 When the spool linked to the slot has another material, is archived, or the
 slot reported empty since the last record (the spool was pulled out), the
 link is cleared, so the next print isn't booked to a spool that's gone. The
-same goes for a colour beyond MAX_COLOR_DISTANCE: the printer's record wins.
-When the colour is close but another spool has the exact one, it stays linked
+same goes for a color beyond MAX_COLOR_DISTANCE: the printer's record wins.
+When the color is close but another spool has the exact one, it stays linked
 and the card asks.
 
-A restart, or turning the feature back on, makes no new links on its own, but
-it does check the stored ones against the first record: a link that record
-contradicts is dropped, and re-linked like a scan when auto-link is on. That
-check runs whether or not auto-link is on — the printer is the truth about
-what is in a slot, auto-link only decides whether new links are made. A record
-that goes blank changes nothing. If Spoolman can't be reached, the change is
-logged and left for Link Spool.
+A restart makes no new links on its own, but it does check the stored ones
+against the first record: a link that record contradicts is dropped, and
+re-linked like a scan when auto-link is on. That check runs whether or not
+auto-link is on — the printer is the truth about what is in a slot, auto-link
+only decides whether new links are made. Turning auto-link back on does not
+repeat that check: a contradiction was already dropped while it was off.
+A record that goes blank changes nothing. If Spoolman can't be reached, the
+change is logged and kept for the next status (at most once every RETRY_AFTER
+seconds), and can always be linked by hand with Link Spool.
 """
 
 import asyncio
 import logging
 import re
+import time
 from collections import Counter
 
 import features
@@ -46,7 +49,13 @@ FEATURE = "canvas_autolink"
 _last: dict[str, dict[int, tuple | None]] = {}
 # printer id -> slots that reported empty (status 0) since their last record
 _emptied: dict[str, set[int]] = {}
+# printer id -> when a failed Spoolman check may run again (monotonic)
+_retry_after: dict[str, float] = {}
 _lock = asyncio.Lock()
+
+# A status arrives every second or two; a down Spoolman must not be asked on
+# every one. The change stays pending, so it is checked when the window ends.
+RETRY_AFTER = 30.0
 
 _HEX = re.compile(r"^[0-9A-F]{6}([0-9A-F]{2})?$")
 
@@ -62,6 +71,7 @@ def reset() -> None:
     global _lock
     _last.clear()
     _emptied.clear()
+    _retry_after.clear()
     state.tray_choices.clear()
     _lock = asyncio.Lock()
     tray_links.reset()
@@ -133,11 +143,19 @@ def _spool_colors(spool: dict) -> set:
 
 def near_match(tray: dict, spool: dict) -> bool:
     """The slot's record could be this spool: a material word matches and one of the
-    spool's colours is within MAX_COLOR_DISTANCE."""
+    spool's colors is within MAX_COLOR_DISTANCE."""
     color = norm_color(tray.get("color"))
     if color is None or not material_matches(tray.get("material"), spool.get("material")):
         return False
     return any(color_distance(color, c) <= MAX_COLOR_DISTANCE for c in _spool_colors(spool))
+
+
+def still_fits(tray: dict, spool: dict | None) -> bool:
+    """The printer's record still fits this spool: it is known, not archived, and
+    its material and color agree."""
+    if spool is None or spool.get("archived"):
+        return False
+    return near_match(tray, spool)
 
 
 def candidates(tray: dict, index: dict) -> list:
@@ -161,43 +179,84 @@ def candidates(tray: dict, index: dict) -> list:
     return sorted(exact or near)
 
 
-async def _drop_contradicted(pid: str, trays: dict, index: dict) -> dict:
-    """Unlink the slots whose record the stored spool contradicts, and return them.
+def contradicted(pid: str, trays: dict, index: dict, pulled=frozenset()) -> dict:
+    """The slots whose stored link the printer's record rules out.
 
-    The printer is the truth about what is in a slot: the same material word and a
-    colour within MAX_COLOR_DISTANCE, or the link goes. A blank record says nothing
-    and keeps the link.
+    A linked spool that is still one of the candidates keeps its link (the card
+    asks when several match). `pulled` holds slots that reported empty since
+    their last record: a spool taken out is gone even when the next record would
+    still fit it. A blank record says nothing and keeps the link.
     """
-    cleared = {}
+    out = {}
+    for tid, tray in trays.items():
+        current = tray_link(pid, tid)
+        if current is None or identity(tray) is None:
+            continue
+        if current in candidates(tray, index):
+            continue
+        if tid in pulled or not still_fits(tray, index.get(current)):
+            out[tid] = tray
+    return out
+
+
+async def _drop_contradicted(pid: str, trays: dict, index: dict,
+                             pulled=frozenset()) -> None:
+    """Unlink the slots whose record the stored spool contradicts, in one lock."""
     async with tray_links.lock:
-        for tid, tray in trays.items():
+        for tid, tray in contradicted(pid, trays, index, pulled).items():
             current = tray_link(pid, tid)
-            if current is None or identity(tray) is None:
-                continue
-            spool = index.get(current)
-            if spool is not None and not spool.get("archived") and near_match(tray, spool):
-                continue
-            cleared[tid] = tray
             await set_tray_link_held(pid, tid, None, release_previous=True)
             log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: the printer reports "
                      f"{tray.get('material')} {norm_color(tray.get('color'))}, "
                      f"so spool {current} was unlinked")
-    return cleared
+
+
+async def _check_stored(pid: str, linked: dict, index: dict, enabled: bool) -> None:
+    """A restart: the printer's first record decides whether each stored link still fits.
+
+    One lock around the comparison and the writes, so a Link Spool made meanwhile
+    waits and then stands. With auto-link on the contradicted slots are relinked
+    like a scan; the old link is still known then, so the relink is a swap and a
+    running print keeps its usage on the spool it was booked to.
+    """
+    async with tray_links.lock:
+        gone = contradicted(pid, linked, index)
+        if not gone:
+            return
+        if enabled:
+            await _apply_held(pid, gone, index, pulled=set())
+            return
+        for tid, tray in gone.items():
+            current = tray_link(pid, tid)
+            await set_tray_link_held(pid, tid, None, release_previous=True)
+            log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: the printer reports "
+                     f"{tray.get('material')} {norm_color(tray.get('color'))}, "
+                     f"so spool {current} was unlinked")
 
 
 async def _checked_index(pid: str, trays: dict, first: bool):
-    """The Spoolman index, or None after logging why the check cannot run."""
+    """The Spoolman index, or None after logging why the check cannot run.
+
+    A failed check backs off for RETRY_AFTER seconds; the caller keeps the change
+    pending, so it runs again when Spoolman is back.
+    """
+    if _retry_after.get(pid, 0.0) > time.monotonic():
+        return None
     try:
-        return await asyncio.to_thread(spoolman.fetch_spool_index)
+        index = await asyncio.to_thread(spoolman.fetch_spool_index)
     except Exception as e:
+        _retry_after[pid] = time.monotonic() + RETRY_AFTER
         if first:
             log.warning(f"[Canvas auto-link] {pid}: cannot check {len(trays)} link(s), "
                         f"Spoolman is unreachable ({e})")
         else:
             slots = ", ".join(_slot(tid) for tid in trays)
             log.warning(f"[Canvas auto-link] {pid} slot {slots} changed, but Spoolman "
-                        f"is unreachable ({e}): link it with Link Spool")
+                        f"is unreachable ({e}): link it with Link Spool; it is checked "
+                        f"again in {RETRY_AFTER:.0f} s")
         return None
+    _retry_after.pop(pid, None)
+    return index
 
 
 async def on_status(payload: dict) -> None:
@@ -231,8 +290,7 @@ async def on_status(payload: dict) -> None:
                 if tid not in prev:
                     prev[tid] = ident     # a slot seen for the first time is only remembered
                 elif ident is not None and ident != prev[tid]:
-                    prev[tid] = ident     # a blank record keeps the last complete one
-                    changed[tid] = tray
+                    changed[tid] = tray   # committed once the change is checked
 
         enabled = features.is_enabled(FEATURE)
 
@@ -244,9 +302,7 @@ async def on_status(payload: dict) -> None:
                 if linked:
                     index = await _checked_index(pid, linked, first=True)
                     if index is not None:
-                        cleared = await _drop_contradicted(pid, linked, index)
-                        if enabled and cleared:
-                            await _apply(pid, cleared, index, pulled=set())
+                        await _check_stored(pid, linked, index, enabled)
             if not enabled and state.tray_choices.pop(pid, None):
                 await broadcast_printer(pid)
             return
@@ -254,11 +310,18 @@ async def on_status(payload: dict) -> None:
         if not enabled:
             # Auto-link is off, but a link the printer contradicts is still not kept.
             linked = {tid: t for tid, t in changed.items() if tray_link(pid, tid) is not None}
+            unchecked: set[int] = set()
             if linked and features.is_enabled("spoolman"):
                 index = await _checked_index(pid, linked, first=False)
-                if index is not None:
-                    await _drop_contradicted(pid, linked, index)
-            emptied.difference_update(changed)
+                if index is None:
+                    unchecked = set(linked)   # keep the change, so it is checked again
+                else:
+                    pulled = emptied & linked.keys()
+                    await _drop_contradicted(pid, linked, index, pulled)
+            for tid, tray in changed.items():
+                if tid not in unchecked:
+                    prev[tid] = identity(tray)
+            emptied.difference_update(tid for tid in changed if tid not in unchecked)
             if state.tray_choices.pop(pid, None):
                 await broadcast_printer(pid)
             return
@@ -266,11 +329,13 @@ async def on_status(payload: dict) -> None:
         if not changed:
             return
         pulled = emptied & changed.keys()
-        emptied.difference_update(changed)
         index = await _checked_index(pid, changed, first=False)
         if index is None:
-            return
+            return                            # keep prev and emptied, so the change retries
         await _apply(pid, changed, index, pulled)
+        for tid, tray in changed.items():
+            prev[tid] = identity(tray)
+        emptied.difference_update(changed)
 
 
 async def _apply(pid: str, changed: dict, index: dict, pulled: set) -> None:
@@ -287,12 +352,10 @@ async def _apply_held(pid: str, changed: dict, index: dict, pulled: set) -> None
         current = tray_link(pid, tid)
         what = f"{tray.get('material')} {norm_color(tray.get('color'))}"
         if current is not None and current not in found:
-            spool = index.get(current)
-            if (tid in pulled or not spool or spool.get("archived")
-                    or not near_match(tray, spool)):
+            if tid in pulled or not still_fits(tray, index.get(current)):
                 clear.add(tid)
             else:
-                # A close colour, but another spool has the exact one: ask, keep the link.
+                # A close color, but another spool has the exact one: ask, keep the link.
                 ask[tid] = sorted({current, *found})
                 log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)} is now {what}: linked "
                          f"spool {current} is close, asking which one")

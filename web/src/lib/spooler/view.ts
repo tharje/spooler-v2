@@ -233,10 +233,12 @@ export function slots(p: Printer): SlotView[] {
 		if (spool && !empty) {
 			return {
 				n: id + 1,
-				material: spool.material ?? '?',
+				// The printer's record is the truth about what is in the slot; the link adds the
+				// spool's name and remaining weight, and stands in while the printer is offline.
+				material: tray?.material || spool.material || '?',
 				grams: spool.remaining_g != null ? Math.round(spool.remaining_g) : null,
 				pct: spool.remaining_pct ?? 0,
-				color: hex(spool.color_hex),
+				color: hex(tray?.color) || hex(spool.color_hex),
 				name: spool.name ?? '',
 				active: id === active,
 				empty: false,

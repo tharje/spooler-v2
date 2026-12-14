@@ -75,7 +75,8 @@ def env(monkeypatch):
     real = tray_links.set_tray_link_held
 
     async def recording(pid, tray_id, spool_id, **kw):
-        calls["links"].append((pid, str(tray_id), spool_id, kw.get("release_previous", True)))
+        calls["links"].append((pid, str(tray_id), spool_id, kw.get("release_previous", True),
+                               kw.get("mode")))
         return await real(pid, tray_id, spool_id, **kw)
     monkeypatch.setattr(canvas_autolink, "set_tray_link_held", recording)
     return calls
@@ -169,6 +170,16 @@ async def test_a_restart_relinks_a_contradicted_slot_when_auto_link_is_on(env):
     assert state.tray_map == {"p": {"0": 41}}
 
 
+async def test_a_restart_relinks_as_a_swap_without_unlinking_first(env):
+    """The old link is still known when the new one is made, so a print that is
+    running keeps its old usage instead of moving all of it to the new spool."""
+    state.tray_map["p"] = {"0": 4}
+    env["index"][4] = {"material": "PLA+", "color_hex": "000000", "archived": False}
+    env["index"][41] = {"material": "PLA+", "color_hex": "F6F6F6", "archived": False}
+    await canvas_autolink.on_status(_payload("p", PLA_PLUS_WHITE))
+    assert env["links"] == [("p", "0", 41, True, "swap")]
+
+
 async def test_a_restart_keeps_the_links_when_spoolman_is_down(env):
     state.tray_map["p"] = {"0": 4}
     env["down"] = True
@@ -180,6 +191,31 @@ async def test_a_change_the_link_contradicts_is_dropped_with_auto_link_off(env):
     features.set_enabled("canvas_autolink", False)
     state.tray_map["p"] = {"0": 5}
     await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    assert state.tray_map == {"p": {}}
+
+
+async def test_a_pulled_spool_is_dropped_with_auto_link_off_too(env):
+    """The same physical action gives the same result whichever way the toggle is set:
+    the slot reported empty, and the close record that came back is not the old spool."""
+    features.set_enabled("canvas_autolink", False)
+    env["index"][50] = {"material": "PLA", "color_hex": "7A8182", "archived": False}
+    state.tray_map["p"] = {"0": 5}
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA, status=0))
+    await canvas_autolink.on_status(_payload("p", dict(RAINBOW, color="#7A8182")))
+    assert state.tray_map == {"p": {}}
+
+
+async def test_a_change_is_checked_again_when_spoolman_returns_with_auto_link_off(env, monkeypatch):
+    features.set_enabled("canvas_autolink", False)
+    state.tray_map["p"] = {"0": 5}
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    env["down"] = True
+    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    assert state.tray_map == {"p": {"0": 5}}
+    env["down"] = False
+    monkeypatch.setattr(canvas_autolink, "_retry_after", {})   # the retry window has passed
     await canvas_autolink.on_status(_payload("p", RAINBOW))
     assert state.tray_map == {"p": {}}
 
@@ -232,6 +268,13 @@ def test_an_exact_color_beats_a_close_one():
     index = {15: INDEX[15], 16: {"material": "PETG", "color_hex": "ED2C2C"}}
     assert canvas_autolink.candidates(RAPID_RED, index) == [15]
     assert canvas_autolink.candidates(dict(RAPID_RED, color="#F02828"), index) == [15, 16]
+
+
+def test_still_fits_needs_a_known_unarchived_match():
+    assert canvas_autolink.still_fits(GRAY_PLA, INDEX[5])
+    assert not canvas_autolink.still_fits(GRAY_PLA, INDEX[40])    # archived
+    assert not canvas_autolink.still_fits(GRAY_PLA, None)         # gone from Spoolman
+    assert not canvas_autolink.still_fits(GRAY_PLA, INDEX[15])    # another material and color
 
 
 async def test_a_tie_that_includes_the_linked_spool_keeps_it(env):
@@ -433,7 +476,7 @@ async def test_a_spool_scanned_into_another_slot_leaves_the_old_one(env):
     assert state.tray_map == {"p": {"0": 5}}
     # The spool's Spoolman location is being set for its new slot: the old
     # slot must not release it.
-    assert ("p", "3", None, False) in env["links"]
+    assert ("p", "3", None, False, None) in env["links"]
 
 
 async def test_a_spool_scanned_into_another_printer_leaves_the_first(env):
@@ -482,9 +525,31 @@ async def test_spoolman_down_leaves_the_change_for_link_spool(env, caplog):
     env["down"] = True
     await canvas_autolink.on_status(_payload("p", RAINBOW))
     await canvas_autolink.on_status(_payload("p", GRAY_PLA))
-    await canvas_autolink.on_status(_payload("p", GRAY_PLA))   # not tried again
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))   # inside the retry window
     assert env["links"] == [] and env["fetch"] == 1
     assert "link it with Link Spool" in caplog.text
+
+
+async def test_a_change_is_checked_again_once_spoolman_returns(env, monkeypatch):
+    """A failed check keeps the change pending instead of forgetting the record."""
+    env["down"] = True
+    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert state.tray_map == {}
+    env["down"] = False
+    monkeypatch.setattr(canvas_autolink, "_retry_after", {})   # the retry window has passed
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert state.tray_map == {"p": {"0": 5}}
+
+
+async def test_a_failed_check_waits_before_asking_spoolman_again(env):
+    """Status arrives every second or two; a Spoolman that is down must not be hammered."""
+    env["down"] = True
+    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    for _ in range(3):
+        await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert env["fetch"] == 1
 
 
 async def test_a_record_field_spooler_adds_later_counts_as_a_change(env):
@@ -533,14 +598,18 @@ async def test_a_close_color_on_a_linked_slot_asks(env):
     assert state.tray_map == {"p": {"0": 5}} and state.tray_choices == {"p": {"0": [5, 50]}}
 
 
-async def test_off_means_off_and_turning_it_on_starts_with_a_fresh_look(env):
+async def test_off_means_off_and_turning_it_on_does_not_relink_an_old_record(env):
+    """Turning auto-link back on applies to the next change, not to a record it has
+    already seen; a contradiction was dropped while it was off."""
     features.set_enabled("canvas_autolink", False)
     await canvas_autolink.on_status(_payload("p", RAINBOW))
     await canvas_autolink.on_status(_payload("p", GRAY_PLA))
     assert env["links"] == [] and env["fetch"] == 0
     features.set_enabled("canvas_autolink", True)
-    await canvas_autolink.on_status(_payload("p", GRAY_PLA))   # first look: remembered only
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))   # nothing changed
     assert env["links"] == []
+    await canvas_autolink.on_status(_payload("p", RAINBOW))     # the next change links
+    assert state.tray_map == {"p": {"0": 19}}
 
 
 async def test_a_printer_whose_slot_records_were_never_tested_is_not_watched(env):
