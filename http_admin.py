@@ -451,10 +451,19 @@ class AdminMixin(HandlerBase):
             if job is None:
                 self._json({"error": "Job not found"}, 404)
                 return
-            if self._labels_follow_the_print(job, changes):
+            if self._labels_follow_the_print(changes):
                 print_id = self._print_id_of(job)
                 if print_id is not None:
-                    if not self._may_edit_print(job):
+                    if set(changes) - job_queue.PRINT_LABEL_FIELDS:
+                        self._json({"error": "This job's print owns its labels now; "
+                                              "edit the print."}, 400)
+                        return
+                    if not self._may_edit_print(print_id):
+                        return
+                    # Until #185 has `history.edit`, the print's own page has no
+                    # per-user permission, so the queue's rule still applies too:
+                    # the owner, a canceller, or queue.manage.
+                    if not self._may_touch_job(job_id, cancelling=False, note=True):
                         return
                     self._edit_print_of(print_id, job, changes)
                     return
@@ -468,11 +477,12 @@ class AdminMixin(HandlerBase):
         except Exception as e:
             self._json({"error": f"Could not update the job: {e}"}, 500)
 
-    def _labels_follow_the_print(self, job: dict, changes: dict) -> bool:
-        """These are the fields a print owns once it started. Whether it has
-        started is decided by `_print_id_of`: before that the job owns them and
-        the queue's own permission applies."""
-        return bool(changes) and set(changes) <= job_queue.PRINT_LABEL_FIELDS
+    def _labels_follow_the_print(self, changes: dict) -> bool:
+        """Whether the change touches a field a print owns once it started.
+
+        Whether it *has* started is decided by `_print_id_of`: before that the
+        job owns the fields and the queue's own permission applies."""
+        return bool(set(changes) & job_queue.PRINT_LABEL_FIELDS)
 
     def _print_id_of(self, job: dict) -> str | None:
         """The print this job started, or None before it started.
@@ -489,16 +499,20 @@ class AdminMixin(HandlerBase):
             return record["print_id"]
         return None
 
-    def _may_edit_print(self, job: dict) -> bool:
-        """The card edits the print under the print page's rules: its feature is
-        on and the printer is visible. The `history.edit` permission replaces
-        the feature gate with #185."""
+    def _may_edit_print(self, print_id: str) -> bool:
+        """The print page's gate: the print is visible (by its own printer id,
+        which survives a cancel that clears the job's) and its feature is on.
+        #185 adds `history.edit` here."""
+        record = prints.get(print_id)
+        if record is None:
+            self._json({"error": "No such print"}, 404)
+            return False
+        printer_id = record.get("printer_id")
+        if printer_id and not self._can_see_printer(printer_id):
+            self._json({"error": "No such print"}, 404)
+            return False
         if not is_enabled("statistics"):
             self._json({"error": "Editing a print is turned off", "need": "statistics"}, 403)
-            return False
-        printer_id = job.get("assigned_printer_id")
-        if printer_id and not self._can_see_printer(printer_id):
-            self._json({"error": "Job not found"}, 404)
             return False
         return True
 
@@ -513,7 +527,7 @@ class AdminMixin(HandlerBase):
             return
         if job.get("history_id"):
             http_common.broadcast_history_update(
-                print_id, job.get("assigned_printer_id"),
+                print_id, record.get("printer_id"),
                 {key: record.get(key) for key in prints.EDITABLE_FIELDS if key in fields})
         self._json({"ok": True, "job": job_queue.get_job(job["id"])})
 

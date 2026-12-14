@@ -44,9 +44,11 @@
 	const manage = $derived(perms.includes('queue.manage'));
 	const onPrint = $derived(labelsFollowPrint(j));
 	// The print side's rules: its feature, and the printer still visible to this
-	// user (the server refuses a hidden printer's print with 404).
+	// user (the server refuses a hidden printer's print with 404). The queue's
+	// own ownership rule still applies too until #185 adds `history.edit`.
 	const printSide = $derived(live.enabled('statistics') && (!j.assigned_printer_id || !!live.printers[j.assigned_printer_id]));
-	const writable = $derived(onPrint ? printSide : canWriteNote(j, live.user, perms));
+	const needsPrintSide = $derived(onPrint || j.status === 'printing');
+	const writable = $derived(canWriteNote(j, live.user, perms) && (!needsPrintSide || printSide));
 	const waiting = $derived(isWaiting(j));
 	const finished = $derived(FINISHED.includes(j.status));
 	const prio = $derived(priorityLabel(j));
