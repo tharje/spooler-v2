@@ -10,6 +10,10 @@ name: Build a beta or dev image
 # (main). After that: Actions -> "Build a beta or dev image" -> Run workflow.
 # A `refs/pull/<n>/head` build publishes an official :beta, so build a pull
 # request only after someone with write access has read it.
+#
+# A beta built from `v3` keeps its history in DATA_DIR/spooler.db; a tester who
+# goes back to the 2.x `:latest` image needs the README's "Downgrading to 2.x"
+# steps, and should copy the data folder first.
 
 on:
   workflow_dispatch:
@@ -37,10 +41,17 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      # The exact commit these tests ran on; a branch can move between jobs.
+      commit: ${{ steps.pin.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+
+      - name: Pin the tested commit
+        id: pin
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v5
         with:
@@ -74,7 +85,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          # The same commit the tests ran on, even if the branch moved since.
+          ref: ${{ needs.test.outputs.commit }}
 
       - uses: docker/setup-buildx-action@v3
 
