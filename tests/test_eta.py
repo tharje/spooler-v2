@@ -271,3 +271,29 @@ async def test_printing_the_same_file_again_measures_a_new_pace(tmp_path, monkey
     await status(13, 1, 0)                                        # the same file again
 
     assert p.to_dict()["eta"] is None                             # nothing measured yet
+
+
+def test_pause_time_the_printer_counts_as_printing_does_not_slow_the_pace():
+    # Some printers keep counting PrintTime while paused. A 300 s pause at
+    # layer 5 must not read as 300 s of slow printing.
+    e = eta.Estimate(TEN)
+    _run(e, [(i, 100 * i) for i in range(6)])               # on schedule, layer 5 at 500 s
+    e.update(5, 500, paused=True)
+    e.update(5, 800, paused=True)                           # still paused, 300 s later
+    e.update(5, 800)                                        # resumed
+
+    # Layer 5 took 100 s of printing (500 -> 900 less the 300 s pause): still on
+    # schedule, so the 400 s of file left take 400 s.
+    assert e.update(6, 900) == 400
+
+
+def test_the_meta_cache_keeps_only_the_newest_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(gcode, "META_CACHE_KEEP", 3)
+    for n in range(5):
+        f = tmp_path / f"f{n}.gcode"
+        f.write_text(ORCA.replace("G1 X1", f"G1 X{n + 10}"))      # a different file each time
+        gcode.meta_for_file(f, f.name)
+
+    assert gcode.cached_meta("f0.gcode") == {}
+    assert gcode.cached_meta("f4.gcode")["time_map"]["total_s"] == 630
+    assert len(gcode._load_cache()) == 3

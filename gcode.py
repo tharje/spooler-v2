@@ -29,6 +29,10 @@ THUMB_BYTES = 4 * 1024 * 1024      # slicers put their preview pictures at the t
 # parses are redone. 6: pause layers from ``;LAYER_CHANGE`` when the file has
 # no per-layer ``;LAYER:N`` (#173). 7: the time map per layer (#158).
 META_VERSION = 7
+# The cache keeps the newest parses only: one entry per uploaded file would
+# otherwise grow forever, and each holds a per-layer time map (#158). Generous,
+# because a printer can print a file uploaded long ago (cached_meta).
+META_CACHE_KEEP = 500
 
 # A pause the slicer intends the user to act on: Orca/Elegoo's M600 (after a
 # ";PAUSE_PRINT" comment), a bare M600, Marlin's M0/M1, Klipper's M400 U1.
@@ -306,6 +310,8 @@ def meta_for_file(path: Path, filename: str) -> dict:
         meta["pauses"], meta["time_map"] = [], None
     cache.pop(cache_key, None)                 # re-insert: newest last, for cached_meta()
     cache[cache_key] = {**meta, "_v": META_VERSION}
+    for old in list(cache)[:max(0, len(cache) - META_CACHE_KEEP)]:
+        del cache[old]                          # oldest first
     _save_cache(cache)
     return meta
 

@@ -13,7 +13,8 @@ figure:
 The pace is measured over about the last tenth of the print, not all of it:
 the first layer (bed, purge, slow speeds) and the top layers run slower than
 the middle. A changed speed factor shows up in the pace by itself. While the
-print is paused the figure stands still.
+print is paused the figure stands still, and printer time counted during a
+pause (some printers keep PrintTime running) is left out of the pace.
 
 Pure: no printer, no clock. printers/base.py shows it on the card (to_dict's
 "eta") and logs it next to the printer's own figure.
@@ -35,15 +36,25 @@ class Estimate:
         self.layer: int | None = None
         self.elapsed = 0.0
         self.last: float | None = None
+        # Printer time counted while paused (some printers keep PrintTime
+        # running), taken off every elapsed figure so a pause is not slow printing.
+        self._paused_s = 0.0
+        self._pause_span: tuple[float, float] | None = None
 
     def update(self, layer: int, elapsed_s: float, paused: bool = False) -> float | None:
         """The time left in seconds, given the 0-based layer being printed and
         the printer's elapsed print time."""
         if paused:
+            first = self._pause_span[0] if self._pause_span else float(elapsed_s)
+            self._pause_span = (first, float(elapsed_s))
             return self.last
+        if self._pause_span is not None:
+            self._paused_s += max(0.0, self._pause_span[1] - self._pause_span[0])
+            self._pause_span = None
+        elapsed_s = float(elapsed_s) - self._paused_s
         if not 0 <= layer < len(self.starts):
             return self.last
-        self.elapsed = float(elapsed_s)
+        self.elapsed = elapsed_s
         if self.layer is None or layer > self.layer:
             self.layer = layer
             self.samples.append((self.starts[layer], float(elapsed_s)))
