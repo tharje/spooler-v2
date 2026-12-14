@@ -29,6 +29,7 @@ Authorization: Bearer spl_xxxxxxxxxxxxxxxx
 | `read` ("Read only") | everything except changing anything |
 | `write` ("Read + change reference numbers") | everything `read` can, plus `PATCH /history/{id}` for the reference number |
 | `requests` ("Ask for prints") | only `POST /requests`, its files and `GET /requests/{token}` (see [Print requests](#print-requests)); made to sit in a public page or a web shop |
+| `upload`, `print.start` (keys for a slicer) | nothing in this API: they send files to the queue or a printer through the slicer addresses (README, *Upload from slicer*) |
 
 Copy the key (it starts with `spl_`). It is shown **once**; Spooler stores only a hash of it. Lost it? Revoke it
 and create a new one. **Revoking** (Settings → API access → Revoke) takes effect immediately. At most 20 keys.
