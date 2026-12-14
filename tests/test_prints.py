@@ -1,6 +1,7 @@
 """The print registry seam: one record for the running print and the history."""
 
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -248,6 +249,61 @@ def test_edit_a_running_print_reaches_the_record_and_the_job(tmp_path):
     mirror = job_queue.get_job(job["id"])
     assert mirror["reference"] == "2" and mirror["note"] is None
     assert p._acct.labels == {"reference": "2"}       # cleared labels leave the record
+
+
+def test_a_running_edit_reaches_the_printers_record_before_it_returns(tmp_path):
+    job = _job(tmp_path, reference="1")
+    p = _running_printer(job_id=job["id"])
+    print_id = prints.current("p1")["print_id"]
+
+    prints.edit(print_id, {"reference": "2"})
+
+    assert p._acct.labels == {"reference": "2"}
+
+
+def test_two_concurrent_edits_of_a_finished_print_leave_the_row_and_job_in_step(
+        tmp_path, monkeypatch):
+    job = _job(tmp_path, reference="0")
+    _finished(tmp_path, job["id"])
+    real = persistence.update_history_entry
+    first_wrote = threading.Event()
+    release = threading.Event()
+    second_wrote = threading.Event()
+
+    def slow(entry_id, fields):
+        result = real(entry_id, fields)
+        if fields.get("reference") == "A":
+            first_wrote.set()
+            assert release.wait(5)
+        elif fields.get("reference") == "B":
+            second_wrote.set()
+        return result
+
+    monkeypatch.setattr(persistence, "update_history_entry", slow)
+    errors: list[BaseException] = []
+
+    def run(fields):
+        try:
+            prints.edit("e1", fields)
+        except BaseException as e:      # surface a thread failure in the test
+            errors.append(e)
+
+    first = threading.Thread(target=run, args=({"reference": "A"},))
+    first.start()
+    assert first_wrote.wait(5)
+    second = threading.Thread(target=run, args=({"reference": "B"},))
+    second.start()
+    # With one actor for the print's fields B waits until A has mirrored too;
+    # without it B writes the row and its mirror while A is in between.
+    wrote_early = second_wrote.wait(0.2)
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert not wrote_early
+    assert not errors and not first.is_alive() and not second.is_alive()
+    assert persistence.get_history_entry("e1")["reference"] == \
+        job_queue.get_job(job["id"])["reference"]
 
 
 def test_edit_refuses_an_unknown_field_and_a_verdict_before_the_end(tmp_path):

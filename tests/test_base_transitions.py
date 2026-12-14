@@ -9,6 +9,7 @@ abstract methods raising NotImplementedError never matters here.
 import asyncio
 import errno
 import socket
+import threading
 import time
 
 import pytest
@@ -300,6 +301,160 @@ async def test_a_label_edit_during_the_print_reaches_the_finished_entry(printer)
     entry = persistence.load_history()[0]
     assert entry["reference"] == "ORD-9" and entry["project"] == "Garmin"
     assert "note" not in entry
+
+
+@pytest.mark.asyncio
+async def test_an_edit_to_a_stored_running_print_survives_its_orphaned_end(printer, tmp_path):
+    """The printer is offline or has not reported yet: there is no live
+    accounting object, so the edit must reach the stored running row. The
+    orphaned-print finish then writes that edited label into history."""
+    from printaccount import PrintAccounting, save_active
+    import job_queue
+    import prints
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "a.gcode", {"reference": "1"})
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600,
+                            job_id=job["id"], labels={"reference": "1"})
+    saved.observe(300.0)
+    save_active("pid1", saved)
+    printer._last_print_status = None
+
+    prints.edit(saved.print_id, {"reference": "2"})
+
+    assert job_queue.get_job(job["id"])["reference"] == "2"
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode")
+    await printer._check_print_transition()
+    assert persistence.get_history_entry(saved.print_id)["reference"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_while_an_orphaned_print_is_ending_is_refused(
+        printer, monkeypatch, tmp_path):
+    from printaccount import PrintAccounting, save_active
+    import job_queue
+    import prints
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "a.gcode", {"reference": "1"})
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600,
+                            job_id=job["id"], labels={"reference": "1"})
+    saved.observe(300.0)
+    save_active("pid1", saved)
+    printer._last_print_status = None
+
+    started, release = threading.Event(), threading.Event()
+    real = base_mod.append_history
+
+    def blocked(entry, deductions=None):
+        started.set()
+        assert release.wait(5)
+        return real(entry, deductions)
+
+    monkeypatch.setattr(base_mod, "append_history", blocked)
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode")
+    task = asyncio.create_task(printer._check_print_transition())
+    assert await asyncio.to_thread(started.wait, 5)
+    refused = None
+    try:
+        try:
+            prints.edit(saved.print_id, {"reference": "2"})
+        except prints.PrintEditError as e:
+            refused = e
+    finally:
+        release.set()
+        await task
+
+    assert refused is not None and "finish" in str(refused).lower()
+    assert persistence.get_history_entry(saved.print_id)["reference"] == "1"
+    assert job_queue.get_job(job["id"])["reference"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_before_the_end_snapshot_reaches_the_history_row(
+        printer, monkeypatch, tmp_path):
+    """The end path waits for the fields actor before snapshotting: an edit
+    that lands first is carried into the row, not dropped."""
+    import job_queue
+    import prints
+    import state
+    state.printers["pid1"] = printer
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "a.gcode", {"reference": "1"})
+    printer._pending_job_id = job["id"]
+    printer._pending_labels = {"reference": "1"}
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    print_id = printer._acct.print_id
+
+    started, release = threading.Event(), threading.Event()
+    real_begin = base_mod.begin_finish
+
+    def slow_begin(acct):
+        started.set()
+        assert release.wait(5)
+        return real_begin(acct)
+
+    monkeypatch.setattr(base_mod, "begin_finish", slow_begin)
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=90)
+    task = asyncio.create_task(printer._check_print_transition())
+    assert await asyncio.to_thread(started.wait, 5)
+    prints.edit(print_id, {"reference": "2"})
+    assert job_queue.get_job(job["id"])["reference"] == "2"
+    release.set()
+    await task
+
+    assert persistence.get_history_entry(print_id)["reference"] == "2"
+    assert job_queue.get_job(job["id"])["reference"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_while_the_print_is_ending_is_refused_not_silently_lost(
+        printer, monkeypatch, tmp_path):
+    """Once the end has begun the row may already have its final labels. An
+    edit in that gap is refused with a clear message (and leaves the job alone)
+    instead of reporting success and being dropped from the history row."""
+    import job_queue
+    import prints
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "a.gcode", {"reference": "1"})
+    printer._pending_job_id = job["id"]
+    printer._pending_labels = {"reference": "1"}
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    print_id = printer._acct.print_id
+
+    started, release = threading.Event(), threading.Event()
+    real = base_mod.append_history
+
+    def blocked(entry, deductions=None):
+        started.set()
+        assert release.wait(5)
+        return real(entry, deductions)
+
+    monkeypatch.setattr(base_mod, "append_history", blocked)
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=90)
+    task = asyncio.create_task(printer._check_print_transition())
+    assert await asyncio.to_thread(started.wait, 5)
+    refused = None
+    try:
+        try:
+            prints.edit(print_id, {"reference": "2"})
+        except prints.PrintEditError as e:
+            refused = e
+    finally:
+        release.set()
+        await task
+
+    assert refused is not None and "finish" in str(refused).lower()
+    assert persistence.get_history_entry(print_id)["reference"] == "1"
+    assert job_queue.get_job(job["id"])["reference"] == "1"
+
+    prints.edit(print_id, {"reference": "2"})
+    assert persistence.get_history_entry(print_id)["reference"] == "2"
+    assert job_queue.get_job(job["id"])["reference"] == "2"
 
 
 def test_print_complete_carries_the_print_and_job_ids(printer, monkeypatch):
