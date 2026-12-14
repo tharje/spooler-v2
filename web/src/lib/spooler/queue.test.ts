@@ -9,6 +9,7 @@ import {
 	infoText,
 	jobMaterials,
 	labelsFollowPrint,
+	linkedPrinterVisible,
 	listSections,
 	finishAt,
 	priorityLevel,
@@ -151,6 +152,18 @@ describe('when the labels follow the print', () => {
 		expect(labelsFollowPrint(job({ id: 'p', status: 'printing' }))).toBe(false);
 		expect(labelsFollowPrint(job({ id: 'c', status: 'cancelled' }))).toBe(false);
 	});
+});
+
+describe('which printer a linked job shows for', () => {
+	const printers = { cc1: { id: 'cc1' } };
+	it('lets a job that has not started yet', () =>
+		expect(linkedPrinterVisible(job({ id: 'q' }), printers)).toBe(true));
+	it('checks the printer of a printing or finished print', () =>
+		expect(linkedPrinterVisible(job({ id: 'p', status: 'printing', assigned_printer_id: 'cc1' }), printers)).toBe(true));
+	it('treats a linked job with no printer — a cancel — as unknown', () =>
+		expect(linkedPrinterVisible(job({ id: 'c', status: 'cancelled', history_id: 'h1' }), printers)).toBe(false));
+	it('treats a printer this user cannot see as unknown', () =>
+		expect(linkedPrinterVisible(job({ id: 'd', status: 'done', history_id: 'h2', assigned_printer_id: 'gone' }), printers)).toBe(false));
 });
 
 describe('the list and the board', () => {
