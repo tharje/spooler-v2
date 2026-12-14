@@ -216,23 +216,9 @@ class ExternalRoutesMixin(HandlerBase):
             self._json({"error": "Not found"}, 404)
 
     def _octoprint_upload(self, owner: dict) -> None:
-        body = part = None
+        part = None
         try:
-            length = int(self.headers.get("Content-Length", 0) or 0)
-            try:
-                # read the whole body first, even one we'll refuse: answering while the
-                # slicer is still sending makes it report a broken connection, not our reason
-                body = uploads.save_stream(self.rfile, length, "slicer-body")
-            except uploads.UploadError as e:
-                self.close_connection = True
-                self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
-                return
-            boundary = slicer_upload.boundary_of(self.headers.get("Content-Type", ""))
-            fields, found = slicer_upload.split_multipart(body, boundary, uploads.UPLOAD_DIR)
-            if found is None:
-                self._json({"error": "No file in the upload"}, 400)
-                return
-            filename, part = found
+            fields, filename, part = slicer_upload.read_upload(self)
             project, name = slicer_upload.project_and_name(filename, fields.get("path", ""))
             name = uploads.sanitize_filename(name)
             to_queue = slicer_upload.is_true(fields.get("print"))
@@ -246,14 +232,13 @@ class ExternalRoutesMixin(HandlerBase):
             self._json({"done": True, "files": {"local": {"name": name, "origin": "local",
                                                           "refs": {"resource": f"/api/queue/{job['id']}"}}}}, 201)
         except (slicer_upload.MultipartError, uploads.UploadError, job_queue.QueueError, ValueError) as e:
-            self._json({"error": str(e)}, 400)
+            self._json({"error": str(e)}, slicer_upload.refused_status(e))
         except Exception as e:
             log.warning(f"[Queue] upload from a slicer failed: {type(e).__name__}: {e}")
             self._json({"error": f"Could not add to the queue: {e}"}, 500)
         finally:
-            for leftover in (body, part):
-                if leftover is not None:
-                    leftover.unlink(missing_ok=True)
+            if part is not None:
+                part.unlink(missing_ok=True)
 
     def _external_body(self) -> dict | None:
         """The JSON object sent to the external API, or None after an error was sent."""

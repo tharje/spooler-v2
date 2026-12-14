@@ -6,7 +6,6 @@ import logging
 import urllib.parse
 
 import api_tokens
-import http_admin
 import http_common
 import job_queue
 import moonraker_host
@@ -18,6 +17,8 @@ from features import is_enabled
 from http_common import HandlerBase
 
 log = logging.getLogger(__name__)
+
+START_MAX_BODY = 65536          # {"filename": ...}; far more than a file name needs
 
 
 class MoonrakerMixin(HandlerBase):
@@ -40,7 +41,9 @@ class MoonrakerMixin(HandlerBase):
         return owner
 
     def _handle_moonraker(self, method: str) -> None:
-        if not is_enabled("slicer_upload") or not is_enabled("job_queue"):
+        # "Upload from slicer" requires the queue (features.py), so turning the
+        # queue off turns this off too, filament sync included.
+        if not is_enabled("slicer_upload"):
             self._json({"error": "feature_disabled", "feature": "slicer_upload"}, 403)
             return
         owner = self._moonraker_owner()
@@ -79,22 +82,9 @@ class MoonrakerMixin(HandlerBase):
         (root, print, file). "Upload" goes to the Inbox for the key's printer,
         "Upload and print" straight into its queue: Spooler starts it once the
         plate is confirmed clear, and print_queued tells Orca not to start it."""
-        body = part = None
+        part = None
         try:
-            length = int(self.headers.get("Content-Length", 0) or 0)
-            try:
-                # read the whole body first, even one we'll refuse (see _octoprint_upload)
-                body = uploads.save_stream(self.rfile, length, "slicer-body")
-            except uploads.UploadError as e:
-                self.close_connection = True
-                self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
-                return
-            boundary = slicer_upload.boundary_of(self.headers.get("Content-Type", ""))
-            fields, found = slicer_upload.split_multipart(body, boundary, uploads.UPLOAD_DIR)
-            if found is None:
-                self._json({"error": "No file in the upload"}, 400)
-                return
-            filename, part = found
+            fields, filename, part = slicer_upload.read_upload(self)
             project, name = slicer_upload.project_and_name(filename)
             name = uploads.sanitize_filename(name)
             to_queue = slicer_upload.is_true(fields.get("print"))
@@ -111,50 +101,44 @@ class MoonrakerMixin(HandlerBase):
             self._json({"item": {"path": name, "root": fields.get("root") or "gcodes"},
                         "print_started": False, "print_queued": to_queue, "action": "create_file"}, 201)
         except (slicer_upload.MultipartError, uploads.UploadError, job_queue.QueueError, ValueError) as e:
-            self._json({"error": str(e)}, 400)
+            self._json({"error": str(e)}, slicer_upload.refused_status(e))
         except Exception as e:
-            log.warning(f"[Queue] Moonraker upload from a slicer failed: {type(e).__name__}: {e}")
-            self._json({"error": f"Could not add to the queue: {e}"}, 500)
+            log.warning(f"[Upload] Moonraker upload from a slicer failed: {type(e).__name__}: {e}")
+            self._json({"error": f"Could not take the upload: {e}"}, 500)
         finally:
-            for leftover in (body, part):
-                if leftover is not None:
-                    leftover.unlink(missing_ok=True)
+            if part is not None:
+                part.unlink(missing_ok=True)
 
     def _moonraker_send(self, owner: dict, printer, local_path, name: str, start: bool, root) -> None:
         """A print.start key: the file goes straight to the printer through the
-        same path and checks as the printer card's upload, and starts when
-        Orca asked for "Upload and print". The caller deletes local_path."""
+        same checks, reservation and send as the printer card's upload, and
+        starts when Orca asked for "Upload and print". The caller deletes
+        local_path."""
         refused = uploads.refusal(printer, start)
         if refused:
             self._json({"error": refused[1]}, refused[0])
             return
-        with http_admin._uploads_lock:
-            if printer.id in http_admin._uploads_active:
+        with uploads.reserved(printer.id) as got:
+            if not got:
                 self._json({"error": "An upload to this printer is already in progress"}, 409)
                 return
-            http_admin._uploads_active.add(printer.id)
-        try:
             loop = http_common.ws_loop()
             if loop is None:
                 self._json({"error": "Server not ready"}, 503)
                 return
             uploads.on_file_uploaded(printer.id, local_path, name)
-            if start:
-                printer._pending_owner = f"{owner['name']} (slicer)"   # attribute the print in history
-                printer._pending_job_id = None                          # sent directly, not a queue job
-            fut = asyncio.run_coroutine_threadsafe(printer.upload_file(local_path, name, start), loop)
-            if not fut.result(timeout=uploads.forward_timeout(local_path.stat().st_size) + 30):
-                if start:
-                    printer._pending_owner = None
+            try:
+                sent = uploads.send(printer, local_path, name, start, f"{owner['name']} (slicer)", loop)
+            except TimeoutError:
+                self._json({"error": "The printer did not take the file in time"}, 504)
+                return
+            if not sent:
                 self._json({"error": "Upload succeeded but starting the print failed"}, 502)
                 return
             log.info(f"[Upload] {name} sent from a slicer as Moonraker ({owner['name']}) to {printer.id}"
                      f"{' and started' if start else ''}")
             self._json({"item": {"path": name, "root": root or "gcodes"},
                         "print_started": start, "print_queued": False, "action": "create_file"}, 201)
-        finally:
-            with http_admin._uploads_lock:
-                http_admin._uploads_active.discard(printer.id)
 
     def _moonraker_start(self, owner: dict, printer) -> None:
         """POST /printer/print/start {"filename"}: start a file already on the
@@ -165,7 +149,11 @@ class MoonrakerMixin(HandlerBase):
             return
         try:
             length = int(self.headers.get("Content-Length", 0) or 0)
-            body = json.loads(self.rfile.read(min(length, 65536)) or b"{}")
+            if length > START_MAX_BODY:
+                self.close_connection = True        # the body is left unread
+                self._json({"error": "Request body too large"}, 413)
+                return
+            body = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
             self._json({"error": "Send JSON: {\"filename\": \"<file on the printer>\"}"}, 400)
             return
@@ -189,6 +177,10 @@ class MoonrakerMixin(HandlerBase):
             error = asyncio.run_coroutine_threadsafe(start(), loop).result(timeout=30)
         except TimeoutError:
             self._json({"error": "The printer did not answer in time"}, 504)
+            return
+        except Exception as e:
+            log.warning(f"[Upload] start from a slicer on {printer.id} failed: {type(e).__name__}: {e}")
+            self._json({"error": f"Could not start the print: {e}"}, 502)
             return
         if error is None:
             self._json({"result": "ok"})

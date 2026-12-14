@@ -67,8 +67,6 @@ KEY_FILE  = DATA_DIR / "key.pem"
 
 MAX_BODY = 100 * 1024 * 1024  # 100 MB
 EXTERNAL_MAX_BODY = 16 * 1024  # the external API only ever takes a few bytes of JSON
-_uploads_lock = threading.Lock()
-_uploads_active: set = set()  # printer ids with an upload in flight
 
 _current_version = current_version  # kept as a module-local alias; call sites unchanged
 

@@ -46,8 +46,6 @@ from spoolman import get_spoolman_db, get_spoolman_url, test_spoolman_connection
 
 log = logging.getLogger(__name__)
 
-_uploads_lock = threading.Lock()
-_uploads_active: set = set()  # printer ids with an upload in flight
 
 
 class AdminMixin(HandlerBase):
@@ -298,11 +296,13 @@ class AdminMixin(HandlerBase):
         if refused:
             self._json({"error": refused[1]}, refused[0])
             return
-        with _uploads_lock:
-            if printer_id in _uploads_active:
+        with uploads.reserved(printer_id) as got:
+            if not got:
                 self._json({"error": "An upload to this printer is already in progress"}, 409)
                 return
-            _uploads_active.add(printer_id)
+            self._upload_to_printer(printer, printer_id, params, start_after)
+
+    def _upload_to_printer(self, printer, printer_id: str, params: dict, start_after: bool) -> None:
         local_path = None
         try:
             name = uploads.sanitize_filename(params.get("name", [""])[0])
@@ -320,13 +320,8 @@ class AdminMixin(HandlerBase):
             if loop is None:
                 self._json({"error": "Server not ready"}, 503)
                 return
-            if start_after:
-                printer._pending_owner = current_user(self)   # attribute the print in history
-                printer._pending_job_id = None                 # a direct upload, not a queue job
-            fut = asyncio.run_coroutine_threadsafe(
-                printer.upload_file(local_path, name, start_after), loop)
-            ok = fut.result(timeout=uploads.forward_timeout(local_path.stat().st_size) + 30)
-            if ok:
+            # the owner attributes the print in history (Me page)
+            if uploads.send(printer, local_path, name, start_after, current_user(self), loop):
                 self._json({"ok": True, "filename": name, "started": start_after})
             else:
                 self._json({"error": "Upload succeeded but starting the print failed",
@@ -339,8 +334,6 @@ class AdminMixin(HandlerBase):
         finally:
             if local_path is not None:
                 local_path.unlink(missing_ok=True)
-            with _uploads_lock:
-                _uploads_active.discard(printer_id)
 
     @requires_feature("job_queue")
     def _handle_queue_list(self):

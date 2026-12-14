@@ -285,3 +285,59 @@ def test_print_start_names_a_bad_file_name(loop):
     status, body = _start(_key("print.start"), filename="../../etc/passwd")
 
     assert status == 400 and body["error"] != "Bad request"
+
+
+# ── review on #287: the owner after a failed send, and the gaps ─────────────
+
+import uploads
+
+
+def test_a_direct_send_that_raises_does_not_leave_the_slicer_as_owner(loop, monkeypatch):
+    p = state.printers["p1"]
+
+    async def broken(local_path, remote_name, start_after=False):
+        raise OSError("the printer closed the connection")
+    monkeypatch.setattr(p, "upload_file", broken)
+
+    status, _ = _upload(_key("print.start"), print_=True)
+
+    assert status >= 500 and p._pending_owner is None
+
+
+def test_a_direct_start_that_raises_does_not_leave_the_slicer_as_owner(loop, monkeypatch):
+    p = state.printers["p1"]
+
+    async def broken(filename, print_opts=None):
+        raise OSError("the printer closed the connection")
+    monkeypatch.setattr(p, "start_print_file", broken)
+
+    status, _ = _start(_key("print.start"))
+
+    assert status == 502 and p._pending_owner is None
+
+
+def test_a_second_upload_while_one_is_in_flight_is_refused(loop):
+    with uploads.reserved("p1") as got:
+        assert got
+        status, body = _upload(_key("print.start"))
+
+    assert status == 409 and "already in progress" in body["error"]
+    assert state.printers["p1"].sent == []
+
+
+def test_a_key_whose_printer_was_removed_is_told_so(monkeypatch):
+    key = _key()
+    monkeypatch.delitem(state.printers, "p1")
+
+    status, body = call("GET", "/server/info", key)
+
+    assert status == 404 and "no longer exists" in body["error"]
+
+
+
+def test_print_start_with_a_body_too_large_is_413(loop):
+    raw = json.dumps({"filename": "x" * 70000}).encode()
+
+    status, _ = call("POST", "/printer/print/start", _key("print.start"), raw, "application/json")
+
+    assert status == 413
