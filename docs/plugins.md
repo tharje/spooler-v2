@@ -32,8 +32,9 @@ A plugin that is refused or fails never stops the others from loading, and the
 reason is visible without the log: it becomes a `plugin/refused`,
 `plugin/load_failed` or `plugin/disabled` record, and the authenticated
 diagnostics report (Settings → Report problem) has a `Plugins` section with
-each plugin's state and its last error. A removed or renamed plugin id is not
-mistaken for a failure; uninstall is explicit.
+each plugin's state and, when it is not running, the error that stopped it. A
+removed or renamed plugin id is not mistaken for a failure; uninstall is
+explicit.
 
 ## The core object
 

@@ -109,6 +109,14 @@ def canonical_printer(printer) -> dict:
 MARKER_NAME = ".spooler-plugin"
 
 
+def _without_path(message: str, path: Path) -> str:
+    """Replace a plugin's absolute path with its directory name.
+
+    Records and the diagnostics report are pasted into public issues, and an
+    absolute path can carry a user name."""
+    return message.replace(str(path), path.name)
+
+
 def _register(handlers: list, handler) -> Callable[[], None]:
     """Append a handler and return its unsubscribe function."""
     handlers.append(handler)
@@ -188,20 +196,28 @@ class PluginHost:
         self.plugins.clear()
         self.errors.clear()
         self._loop = asyncio.get_running_loop()
-        found = await asyncio.to_thread(self._discover)
+        try:
+            found = await asyncio.to_thread(self._discover)
+        except OSError as e:
+            # An unreadable directory is a plugin failure too; the log alone is
+            # not a report surface.
+            self._record_failure(
+                self.directory,
+                f"cannot read the plugins directory: {_without_path(str(e), self.directory)}",
+                "discovery_failed")
+            log.exception("[Plugins] cannot read %s", self.directory)
+            return []
         for m in self._ordered(found):
             await self._load_one(m)
         return [p.id for p in self.plugins.values() if p.state == STARTED]
 
-    def _refuse(self, path: Path, message: str, code: str = "refused") -> None:
+    def _record_failure(self, path: Path, message: str, code: str = "refused") -> None:
         """Keep a plugin that did not start in `errors` and in the records.
 
         The failure is an occurrence an operator must see without the log, so it
-        becomes a `plugin/<code>` record. The absolute path is reduced to the
-        directory name: the record list is pasted into public issues, and a
-        path can carry a user name."""
+        becomes a `plugin/<code>` record."""
         self.errors.append((path, message))
-        diagnostics.record("plugin", code, message.replace(str(path), path.name))
+        diagnostics.record("plugin", code, _without_path(message, path))
 
     def status(self) -> dict:
         """What the host knows, for the diagnostics report.
@@ -209,22 +225,25 @@ class PluginHost:
         `plugins` is every plugin that got as far as a load attempt, whatever
         its state (a disabled or failed one carries the reason in `error`).
         `refused` is a directory that never became a plugin (a bad manifest, a
-        duplicate id, a broken requirement), so it has no `LoadedPlugin`."""
+        duplicate id, a broken requirement), so it has no `LoadedPlugin`.
+        A `started` plugin's `error` is None: a failure that the next call
+        cleared is not its state."""
         known = {p.manifest.directory for p in self.plugins.values()}
         refused = [
-            {"directory": path.name, "error": message.replace(str(path), path.name)}
+            {"id": None, "directory": path.name, "state": "refused",
+             "error": _without_path(message, path)}
             for path, message in self.errors if path not in known
         ]
         return {
             "plugins": [
                 {
                     "id": p.id,
+                    "directory": p.manifest.directory.name,
                     "name": p.manifest.name,
                     "version": p.manifest.version,
                     "api_version": p.manifest.api_version,
                     "state": str(p.state),
-                    "error": p.error.replace(str(p.manifest.directory), p.manifest.directory.name)
-                    if p.error else None,
+                    "error": _without_path(p.error, p.manifest.directory) if p.error else None,
                     "suspended_reason": p.suspended_reason,
                 }
                 for p in self.plugins.values()
@@ -242,13 +261,13 @@ class PluginHost:
             try:
                 m = manifest_mod.load(path)
             except manifest_mod.PluginError as e:
-                self._refuse(path, str(e))
+                self._record_failure(path, str(e))
                 log.warning("[Plugins] %s", e)
                 continue
             if m.id in seen:
-                message = (f"plugin id {m.id!r} is also declared by "
-                           f"{seen[m.id].name!r}, so {path.name!r} is ignored")
-                self._refuse(path, message)
+                message = (f"plugin id {m.id!r} is also declared by directory "
+                           f"{seen[m.id].name!r}, so directory {path.name!r} is ignored")
+                self._record_failure(path, message)
                 log.warning("[Plugins] %s", message)
                 continue
             seen[m.id] = path
@@ -271,14 +290,14 @@ class PluginHost:
             for dep in m.plugin_requires:
                 other = by_id.get(dep)
                 if other is None:
-                    self._refuse(
+                    self._record_failure(
                         m.directory, f"{m.id!r} requires plugin {dep!r}, which is not installed")
                     ok = False
                     continue
                 if dep in visiting:
                     cycle = " -> ".join([*trail, m.id, dep])
                     broken.update([m.id, dep])
-                    self._refuse(m.directory, f"plugin requirement cycle: {cycle}")
+                    self._record_failure(m.directory, f"plugin requirement cycle: {cycle}")
                     ok = False
                     continue
                 visit(other, [*trail, m.id])
@@ -290,6 +309,13 @@ class PluginHost:
                 ordered.append(m)
             else:
                 broken.add(m.id)
+                # Every plugin a break reaches is visible: a dependent that
+                # never got its own error would otherwise vanish from the
+                # status and the records.
+                if not any(path == m.directory for path, _ in self.errors):
+                    self._record_failure(
+                        m.directory,
+                        f"{m.id!r} cannot start: a plugin it requires failed")
 
         for m in manifests:
             visit(m, [])
@@ -335,7 +361,9 @@ class PluginHost:
             self.plugins[m.id] = loaded
             if not already_recorded:
                 code = "disabled" if loaded.state == DISABLED else "load_failed"
-                self._refuse(m.directory, loaded.error, code)
+                # The id first: an import or setup error does not always name
+                # the plugin it came from, and the record has no other field.
+                self._record_failure(m.directory, f"{m.id}: {loaded.error}", code)
             log.warning("[Plugins] %s failed to load: %s", m.id, loaded.error)
 
     async def _run_control(self, loaded: LoadedPlugin, name: str, payload: dict,
@@ -519,8 +547,7 @@ class PluginHost:
         else:
             message = f"{loaded.id}: disabled: {detail}"
         diagnostics.record(
-            "plugin", "disabled",
-            message.replace(str(loaded.manifest.directory), loaded.manifest.directory.name))
+            "plugin", "disabled", _without_path(message, loaded.manifest.directory))
         log.warning("[Plugins] %s disabled after %d consecutive failures (%s)",
                     loaded.id, loaded.failures, reason)
         await self._run_control(loaded, "lifecycle:stop", {"reason": reason},
@@ -576,6 +603,9 @@ class PluginHost:
             await self.stop(plugin_id)
         await self._run_control(loaded, "lifecycle:uninstall", {}, timeout=self.short_timeout)
         self.plugins.pop(plugin_id, None)
+        # A removed plugin is not a refusal; leave no stale status behind.
+        self.errors = [(path, message) for path, message in self.errors
+                       if path != loaded.manifest.directory]
         if remove_files:
             await asyncio.to_thread(shutil.rmtree, loaded.manifest.directory)
 

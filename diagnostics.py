@@ -205,7 +205,9 @@ def build_report(printer_id: str | None = None,
 
     `plugins` is the plugin host's status (see `plugins.host.PluginHost.status`).
     The diagnostics module does not import the host; the caller passes it, so
-    this stays a formatter. None leaves the section out."""
+    this stays a formatter. None leaves the section out. The section is current
+    state (what is loaded and why not), not printer-scoped; the records below
+    are the history of what happened."""
     secrets = _known_secrets()
     features = {f["key"]: f["enabled"] for f in describe_all()}
     allowed = None if visible_printer_ids is None else set(visible_printer_ids)

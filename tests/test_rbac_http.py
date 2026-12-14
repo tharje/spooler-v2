@@ -348,19 +348,22 @@ def test_admin_diagnostics_cover_all_printers(two_printers):
     assert "Hidden print" in report and "printer_2" in report
 
 
-def test_admin_diagnostics_include_the_plugin_status(two_printers, monkeypatch):
+async def test_admin_diagnostics_include_the_plugin_status(two_printers, monkeypatch, tmp_path):
     from plugins import host as plugin_host
 
-    monkeypatch.setattr(plugin_host.host, "status", lambda: {
-        "plugins": [{"id": "broken", "state": "disabled", "error": "RuntimeError: nope"}],
-        "refused": [],
-    })
+    root = tmp_path / "plugins"
+    (root / "half").mkdir(parents=True)
+    (root / "half" / "plugin.toml").write_text('id = "half"\n')
+    host = plugin_host.PluginHost(root)
+    await host.load_all()
+    monkeypatch.setattr(plugin_host, "host", host)
     users.create_user("boss", "secret1", "admin")
 
     status, report = _diagnostics(_session("boss"))
 
     assert status == 200
-    assert "== Plugins ==" in report and '"state": "disabled"' in report
+    assert "== Plugins ==" in report and '"state": "refused"' in report
+    assert "half/plugin.toml" in report and str(root) not in report
 
 
 def _seed_log_line():

@@ -88,12 +88,15 @@ def test_the_report_lists_plugin_status(monkeypatch):
     monkeypatch.setattr(state, "printers", {})
     status = {
         "plugins": [
-            {"id": "print-log", "name": "Print log", "version": "1.0.0", "api_version": 1,
-             "state": "started", "error": None, "suspended_reason": None},
-            {"id": "broken", "name": "Broken", "version": "0.1", "api_version": 1,
-             "state": "disabled", "error": "RuntimeError: nope", "suspended_reason": None},
+            {"id": "print-log", "directory": "print-log", "name": "Print log",
+             "version": "1.0.0", "api_version": 1, "state": "started", "error": None,
+             "suspended_reason": None},
+            {"id": "broken", "directory": "broken", "name": "Broken", "version": "0.1",
+             "api_version": 1, "state": "disabled", "error": "RuntimeError: nope",
+             "suspended_reason": None},
         ],
-        "refused": [{"directory": "half", "error": "half/plugin.toml has no 'name'"}],
+        "refused": [{"id": None, "directory": "half", "state": "refused",
+                     "error": "half/plugin.toml has no 'name'"}],
     }
 
     report = diagnostics.build_report(plugins=status)
