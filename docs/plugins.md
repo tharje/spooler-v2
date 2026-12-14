@@ -26,6 +26,17 @@ that lacks one is reported in the activation report and the plugin degrades.
 An unknown capability, a plugin that is not installed, a cycle, a forbidden
 import or an `api_version` this build does not know refuses the plugin.
 
+## When a plugin does not start
+
+A plugin that is refused or fails never stops the others from loading, and the
+reason is visible without the log: it becomes a `plugin/refused`,
+`plugin/load_failed` or `plugin/disabled` record, and the diagnostics report
+(Settings → Report problem) has a `Plugins` section with each plugin's state
+and, when it is not running, the error that stopped it. Both are shown to a
+user with the `maintenance` permission only: a plugin error can name a file or
+a printer, like the log tee. A removed or renamed plugin id is not mistaken for
+a failure (uninstall is explicit).
+
 ## The core object
 
 ```python
@@ -43,7 +54,7 @@ def setup(core):
   `lifecycle:<name>`, `event:<name>` and `action:<name>`; an unknown name is
   refused at registration. A sync handler runs in the plugin executor, an async
   one on the loop; both have the same deadline (5 s, 10 s for setup/install/
-  upgrade/start). Five consecutive failures disable the plugin.
+  upgrade/start). Five consecutive failures of one handler disable the plugin.
 - `core.prints` — `current(printer_id)`, `get(print_id)`, `recent(limit)`,
   `query(printer_id=..., from_ts=..., to_ts=..., result=..., material=...,
   text=..., reference=..., ended_after=..., newest_first=..., limit=...)`,

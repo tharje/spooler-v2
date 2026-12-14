@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 
 import diagnostics
 import features
@@ -82,3 +83,45 @@ def test_the_log_tee_is_omitted_on_request(monkeypatch):
     assert "secret-part.gcode" not in without
     assert "log lines omitted" in without
     assert "secret-part.gcode" in diagnostics.build_report()      # default keeps the tee
+
+
+def test_the_report_lists_plugin_status(monkeypatch):
+    monkeypatch.setattr(state, "printers", {})
+    status = {
+        "plugins": [
+            {"id": "print-log", "directory": "print-log", "name": "Print log",
+             "version": "1.0.0", "api_version": 1, "state": "started", "error": None,
+             "suspended_reason": None},
+            {"id": "broken", "directory": "broken", "name": "Broken", "version": "0.1",
+             "api_version": 1, "state": "disabled", "error": "RuntimeError: nope",
+             "suspended_reason": None},
+        ],
+        "refused": [{"id": None, "directory": "half", "state": "refused",
+                     "error": "half/plugin.toml has no 'name'"}],
+    }
+
+    report = diagnostics.build_report(plugins=status)
+
+    assert "== Plugins ==" in report
+    assert '"state": "disabled"' in report and "RuntimeError: nope" in report
+    assert "half/plugin.toml" in report
+
+
+def test_plugin_status_is_redacted(monkeypatch):
+    monkeypatch.setattr(state, "printers", {})
+    status = {"plugins": [{"id": "x", "state": "failed",
+                           "error": "connect to 10.0.0.5 failed"}],
+              "refused": []}
+
+    report = diagnostics.build_report(plugins=status)
+
+    assert "10.0.0.5" not in report and "<ip>" in report
+
+
+def test_a_home_or_data_path_is_redacted(monkeypatch, tmp_path):
+    monkeypatch.setattr(diagnostics.persistence, "DATA_DIR", tmp_path)
+
+    out = diagnostics.redact(f"{Path.home()}/notes.gcode {tmp_path}/secret.db", [])
+
+    assert str(Path.home()) not in out and str(tmp_path) not in out
+    assert "<home>" in out and "<data>" in out
