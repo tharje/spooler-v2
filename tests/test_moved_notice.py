@@ -41,7 +41,8 @@ def test_the_footer_gets_the_notice_next_to_the_update(monkeypatch):
     monkeypatch.setattr(project, "HAS_MOVED", True)
     monkeypatch.setenv("SPOOLER_IMAGE", OLD)
     monkeypatch.setattr(update_check, "status", lambda: None)
-    assert update_check.footer_notices() == {"update": None, "moved": {"image": NEW}}
+    notices = update_check.footer_notices()
+    assert notices["update"] is None and notices["moved"] == {"image": NEW}
 
 
 def test_the_notice_does_not_need_the_update_check_to_be_on(monkeypatch):

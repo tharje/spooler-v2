@@ -26,7 +26,14 @@ CHANGELOG_FILE = Path(__file__).parent / "changelog.json"
 
 
 def current_version() -> str:
-    """Same source the frontend's version badge reads: changelog.json's first entry."""
+    """The running version: changelog.json's first entry, or SPOOLER_VERSION when set.
+
+    beta.yml builds a test image with SPOOLER_VERSION (2.5.0+beta.<sha>) so it does not
+    pass for the release (#293). A release image leaves it empty.
+    """
+    marker = os.getenv("SPOOLER_VERSION", "").strip()
+    if marker:
+        return marker
     try:
         entries = json.loads(CHANGELOG_FILE.read_text())
         return entries[0]["version"]

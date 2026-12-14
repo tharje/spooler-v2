@@ -111,11 +111,16 @@ jobs:
           short="$(git rev-parse --short=7 HEAD)"
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           tags="$image:$CHANNEL,$image:$CHANNEL-$short"
-          echo "Publishing $tags from $sha"
+          # What the footer and /api/health show (#293): build metadata, not a
+          # pre-release, so the update check does not offer the release this was built after.
+          changelog_version="$(python3 -c "import json; print(json.load(open('changelog.json'))[0]['version'])")"
+          version="$changelog_version+$CHANNEL.$short"
+          echo "Publishing $tags ($version) from $sha"
           {
             echo "sha=$sha"
             echo "image=$image"
             echo "tags=$tags"
+            echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@v6
@@ -125,6 +130,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.tags.outputs.tags }}
           labels: org.opencontainers.image.revision=${{ steps.tags.outputs.sha }}
-          build-args: SPOOLER_IMAGE=${{ steps.tags.outputs.image }}
+          build-args: |
+            SPOOLER_IMAGE=${{ steps.tags.outputs.image }}
+            SPOOLER_VERSION=${{ steps.tags.outputs.version }}
           cache-from: type=gha,scope=beta
           cache-to: type=gha,mode=max,scope=beta
