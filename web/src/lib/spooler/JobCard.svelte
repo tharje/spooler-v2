@@ -17,7 +17,7 @@
 	import type { QueueJob } from './types';
 	import {
 		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, dueFromInput, dueText, dueToInput, finishAt,
-		infoText, isWaiting, labelsFollowPrint, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
+		infoText, isWaiting, labelsFollowPrint, linkedPrinterVisible, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
 	import { viewer } from './viewer.svelte';
@@ -46,7 +46,7 @@
 	// The print side's rules: its feature, and the printer still visible to this
 	// user (the server refuses a hidden printer's print with 404). The queue's
 	// own ownership rule still applies too until #185 adds `history.edit`.
-	const printSide = $derived(live.enabled('statistics') && (!j.assigned_printer_id || !!live.printers[j.assigned_printer_id]));
+	const printSide = $derived(live.enabled('statistics') && linkedPrinterVisible(j, live.printers));
 	const needsPrintSide = $derived(onPrint || j.status === 'printing');
 	const writable = $derived(canWriteNote(j, live.user, perms) && (!needsPrintSide || printSide));
 	const waiting = $derived(isWaiting(j));
