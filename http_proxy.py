@@ -70,6 +70,9 @@ class ProxyMixin(HandlerBase):
             return
         printer_id = urllib.parse.unquote(parts[0])
         bare_name  = urllib.parse.unquote(parts[1])
+        if not self._can_see_printer(printer_id):
+            self._json({"error": "Printer not found"}, 404)
+            return
         p = state.printers.get(printer_id)
         if not p:
             self._json({"error": "Printer not found"}, 404)

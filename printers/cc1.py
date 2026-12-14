@@ -6,11 +6,12 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any
 
 import state
 from persistence import dump_raw_message
-from printers.base import PrinterConnection
+from printers.base import PrinterConnection, classify_offline_reason
 from uploads import CC1_UPLOAD_CHUNK, UploadError, forward_timeout, post_multipart_chunked
 from printers.protocol import (
     CMD_ATTRS, CMD_CAMERA, CMD_CANVAS, CMD_HOME_AXIS, CMD_LIGHT, CMD_LIST_FILES, CMD_MOVE_AXIS, CMD_SET_STATUS,
@@ -56,6 +57,14 @@ _ACK_MESSAGES = {
 START_RETRIES     = 5
 START_RETRY_DELAY = 2.0
 START_ACK_TIMEOUT = 5.0
+# Liveness. A power cut sends no FIN and WebSocket pings are off (the firmware
+# ignores them), so the socket alone kept a powered-off CC1 "connected" for
+# about 16 minutes, until the kernel gave up retransmitting. The printer answers
+# the status request, so silence is the honest test: two missed answers and a
+# bit of margin means it is gone.
+POLL_INTERVAL_S  = 5
+STATUS_EVERY_S   = 20
+STATUS_SILENCE_S = 45
 _CMD_NAMES = {128: "Start print", 129: "Pause", 130: "Stop", 131: "Resume"}
 
 _TIME_RE = re.compile(r'_(?:(\d+)h)?(\d+)m(?:(\d+)s)?\.[^.]+$')
@@ -93,7 +102,7 @@ class CC1Connection(PrinterConnection):
     # Leveling, PID and the resonance test exist in the firmware but have no
     # SDCP command. Limits are assumed (printer.cfg allows more).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber",
-                              "move", "home", "home_axes"})
+                              "move", "home", "home_axes", "upload", "light", "layer"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True}}
 
@@ -116,7 +125,9 @@ class CC1Connection(PrinterConnection):
             # Disable WS-level pings — CC1 firmware doesn't respond to them,
             # which causes spurious disconnects. App-level keepalive handles this.
             self.ws = await ws_connect(url, ping_interval=None)
+            self._mark_seen()       # the handshake is the printer talking
             self.connected = True
+            self._mark_online()
             self._warned_slots = False
             log.info(f"[Printer {self.name}] Connected!")
             await self._broadcast_state()
@@ -128,6 +139,7 @@ class CC1Connection(PrinterConnection):
             loop.run_in_executor(None, self._sync_spoolman_locations)
         except Exception as e:
             self._plog(f"Connection failed: {e}")
+            self._mark_offline(classify_offline_reason(e))
             if " 500" in str(e):
                 # The CC1 accepts at most 5 WebSocket clients and answers the
                 # 6th with HTTP 500 "too many client" (reported by pycentauri).
@@ -146,10 +158,12 @@ class CC1Connection(PrinterConnection):
             return
 
         self._canvas_poll_task = asyncio.create_task(self._keepalive_poller())
+        dropped: Exception | None = None
         try:
             async for raw in self.ws:
                 await self._handle_message(raw)
         except Exception as e:
+            dropped = e
             log.info(f"[Printer {self.name}] Disconnected: {e}")
         finally:
             if self._canvas_poll_task:
@@ -159,6 +173,11 @@ class CC1Connection(PrinterConnection):
                 except asyncio.CancelledError:
                     pass
             self.connected = False
+            # The outage starts now, not at the next failed connect. The liveness
+            # watchdog may already have marked it "silent" before closing the
+            # socket, so a reason that is already set wins.
+            if self.offline_reason is None:
+                self._mark_offline(classify_offline_reason(dropped) if dropped else "error")
             self.ws = None
             await self._broadcast_state()
 
@@ -193,16 +212,37 @@ class CC1Connection(PrinterConnection):
         }
 
     async def _keepalive_poller(self) -> None:
+        """Ask for status every STATUS_EVERY_S, and drop a silent connection.
+
+        `connect()` has just asked, so the first request waits a full interval.
+        """
+        last_ask = time.monotonic()
         while True:
-            await asyncio.sleep(20)
+            await asyncio.sleep(POLL_INTERVAL_S)
             if not self.connected:
                 break
-            await self.send_cmd(CMD_STATUS, {})
-            if self.status.get("AmsConnectStatus"):
-                await self.send_cmd(CMD_CANVAS, {})
+            if self.last_seen is not None and time.time() - self.last_seen > STATUS_SILENCE_S:
+                await self._drop_silent_connection()
+                break
+            if time.monotonic() - last_ask >= STATUS_EVERY_S:
+                last_ask = time.monotonic()
+                await self.send_cmd(CMD_STATUS, {})
+                if self.status.get("AmsConnectStatus"):
+                    await self.send_cmd(CMD_CANVAS, {})
 
-    supports_upload = True
-    supports_light = True
+    async def _drop_silent_connection(self) -> None:
+        """Show the printer offline now, then close the dead socket so the
+        reconnect loop in `start()` takes over and finds it when it is back."""
+        log.info(f"[Printer {self.name}] No answer for {STATUS_SILENCE_S} s — marking disconnected")
+        self.connected = False
+        self._mark_offline("silent")
+        await self._broadcast_state()
+        ws = self.ws
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception as e:
+                log.debug("[Printer %s] closing the silent socket: %s", self.name, e)
 
     async def set_light(self, on: bool) -> bool:
         return await self.send_cmd(CMD_LIGHT, {"LightStatus": {"SecondLight": bool(on), "RgbLight": [0, 0, 0]}})

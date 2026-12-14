@@ -16,7 +16,7 @@ from printers.cc2 import CC2Connection
 def printer(monkeypatch):
     p = PrinterConnection("pid1", "10.0.0.5", "Bench")
     p.connected = True
-    p.supports_light = True
+    p.capabilities = frozenset({"light"})
     p.auto_light = True
     calls = []
 
@@ -41,9 +41,11 @@ async def test_switches_on_then_off(printer):
 async def test_option_off_or_unsupported_or_offline_does_nothing(printer):
     printer.auto_light = False
     await printer._auto_light(True)
-    printer.auto_light, printer.supports_light = True, False
+    printer.auto_light = True
+    printer.capabilities = frozenset()          # the printer cannot switch the light
     await printer._auto_light(True)
-    printer.supports_light, printer.connected = True, False
+    printer.capabilities = frozenset({"light"})
+    printer.connected = False
     await printer._auto_light(True)
     assert printer.calls == []
 
@@ -114,11 +116,11 @@ async def test_print_start_and_end_drive_the_light(printer, monkeypatch):
 
 
 def test_only_the_centauri_carbons_support_it():
-    assert CC1Connection.supports_light and CC2Connection.supports_light
-    assert not PrinterConnection.supports_light
+    assert "light" in CC1Connection.capabilities and "light" in CC2Connection.capabilities
+    assert "light" not in PrinterConnection.capabilities
     from printers.moonraker import MoonrakerConnection
     from printers.prusa import PrusaConnection
-    assert not MoonrakerConnection.supports_light and not PrusaConnection.supports_light
+    assert "light" not in MoonrakerConnection.capabilities and "light" not in PrusaConnection.capabilities
 
 
 def test_exposed_and_persisted():
@@ -193,7 +195,7 @@ async def test_asked_picture_turns_the_light_off_even_when_the_grab_fails(printe
 @pytest.mark.asyncio
 async def test_asked_picture_without_light_or_camera(printer):
     grabs = _with_camera(printer, light_on=None)       # light state unknown: leave it
-    printer.supports_light = False
+    printer.capabilities = frozenset()
     await printer.picture_with_light(settle_s=0)
     assert printer.calls == [] and len(grabs) == 1
     printer.camera_url = ""

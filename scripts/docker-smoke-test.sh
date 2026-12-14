@@ -31,7 +31,7 @@ for _ in $(seq 1 60); do
 done
 [ -n "$body" ] || fail "/api/health did not answer within 60 s"
 
-expected="$(python3 -c "import json; print(json.load(open('public/changelog.json'))[0]['version'])")"
+expected="$(python3 -c "import json; print(json.load(open('changelog.json'))[0]['version'])")"
 python3 - "$body" "$expected" <<'PY' || fail "unexpected /api/health answer"
 import json, sys
 d = json.loads(sys.argv[1])
@@ -45,4 +45,7 @@ pinned="$(sed -n 's/^websockets==\(.*\)$/\1/p' requirements.txt)"
 actual="$(docker exec "$name" python3 -c "import websockets; print(websockets.__version__)")"
 [ "$pinned" = "$actual" ] || fail "websockets is $actual in the image but requirements.txt pins $pinned"
 
-echo "Smoke test passed: $image answers /api/health, version $expected, websockets $actual"
+# The new frontend is built into the image (served at / after login).
+docker exec "$name" test -f web/build/index.html || fail "web/build/index.html is missing: the web stage did not build"
+
+echo "Smoke test passed: $image answers /api/health, version $expected, websockets $actual, and has the new frontend"

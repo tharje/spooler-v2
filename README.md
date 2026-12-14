@@ -3,7 +3,7 @@
 
 **One browser tab for all your Elegoo Centauri Carbon printers (CC1 and CC2).** Watch every printer live with its camera, queue up the next prints, let family and friends ask for a print, and keep track of every gram of filament with Spoolman. Spooler runs on your own server, needs no cloud account, and installs as an app on your phone.
 
-**[Try the demo](https://tharje.github.io/spooler-v2/demo/)** in your browser: the real Spooler with made-up printers and data, nothing to install.
+**[Try the demo](https://spooler-v2.github.io/spooler-v2/demo/)** in your browser: the real Spooler with made-up printers and data, nothing to install.
 
 Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** printers is also included.
 
@@ -39,15 +39,16 @@ Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** print
 | ![Advanced control panel: live temperatures, tabs for heat, fans, move, calibration and log](docs/images/advanced-control.png) | ![Service logbook: parts per printer counting down to their next service](docs/images/service.png) |
 
 > **Branches**
-> - `main` — latest stable release. This is what the Docker image (`ghcr.io/tharje/spooler-v2:latest`) is built from.
+> - `main` — latest stable release. This is what the Docker image (`ghcr.io/spooler-v2/spooler-v2:latest`) is built from.
 > - `dev` — active development. New features and fixes land here first and are tested before being merged to `main`.
+> - `v3` — the road to Spooler 3.0 (a SQLite store and a plugin system). 2.5 is the last release before it; see [the compatibility notes](docs/frontend-compatibility.md).
 
 ## Quick start
 
 **Requires:** [Docker](https://docs.docker.com/get-docker/)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tharje/spooler-v2/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/spooler-v2/spooler-v2/main/docker-compose.yml -o docker-compose.yml
 docker compose up -d
 ```
 
@@ -115,7 +116,7 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 No git clone needed. Just download the compose file and start:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tharje/spooler-v2/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/spooler-v2/spooler-v2/main/docker-compose.yml -o docker-compose.yml
 docker compose up -d
 ```
 
@@ -136,10 +137,12 @@ docker compose down                           # stop (data preserved)
 ### Option B – Python (no Docker)
 
 ```bash
-git clone https://github.com/tharje/spooler-v2.git
+git clone https://github.com/spooler-v2/spooler-v2.git
 cd spooler-v2
 ./setup.sh
 ```
+
+Check out a release (`git checkout v2.5.0`) to get its pages without Node: `setup.sh` downloads that release's ready build and checks it. Between releases it builds them with `npm` if Node is installed. With neither, Spooler starts and the page at `/` says how to build it (`cd web && npm ci && npm run build`).
 
 Spoolman needs to run separately — see [Spoolman docs](https://github.com/Donkie/Spoolman).
 
@@ -227,6 +230,7 @@ Printer configs are saved and reconnect automatically on restart.
 - All completed, cancelled and failed prints are logged and shown under **Stats → Prints**
 - **Single-material printers** – assign a Spoolman spool to the printer (pick the material first, then the spool); used grams are deducted automatically after each print
 - **Multi-material (Canvas/AMS)** – link each filament slot to a Spoolman spool; filament is tracked per tray and deducted from the correct spool when the active tray changes
+- **Canvas auto-link** (CC2, off by default) – when you scan a tag or set a slot on the printer, Spooler links the one spool with that material and a close color; when it can't tell which spool it is, the slot asks
 
 ---
 
@@ -402,7 +406,7 @@ ruff check .
 pytest
 ```
 
-`ruff check .` lints the code with the rules in [`ruff.toml`](ruff.toml). Tests run offline against fixtures — no real printer or Spoolman instance needed. CI runs the same lint and suite on every pull request and on pushes to `dev`/`main`; the Docker image is only built and published once tests pass.
+The pages live in [`web/`](web/README.md): `cd web && npm ci`, then `npm run check` (types), `npm test` (Vitest) and `npm run build`. `ruff check .` lints the Python with the rules in [`ruff.toml`](ruff.toml). Tests run offline against fixtures — no real printer or Spoolman instance needed. CI runs the same lint and suite on every pull request and on pushes to `dev`/`main`; the Docker image is only built and published once tests pass.
 
 `GET /api/health` reports version, uptime, and per-printer connection status (name/type/connected, no IPs or access codes). No login required — it's what the Docker `HEALTHCHECK` and any external uptime monitoring hit.
 
@@ -415,7 +419,7 @@ If you run a firmware version that works, add it to `tested_firmware.json` in th
 ## Stack
 
 - **Backend** – Python 3.12, `asyncio`, `websockets`, `aiomqtt`, `bcrypt`
-- **Frontend** – Vanilla HTML/CSS/JS, no build step
+- **Frontend** – [SvelteKit](https://svelte.dev/docs/kit) (Svelte 5) with [shadcn-svelte](https://www.shadcn-svelte.com/), built to static files in `web/`. Docker and each release ship the build, so running Spooler needs no Node
 - **Spool manager** – [Spoolman](https://github.com/Donkie/Spoolman) (official Docker image)
 - **Filament database** – [SpoolmanDB](https://github.com/Donkie/SpoolmanDB)
 
@@ -426,8 +430,9 @@ Bug reports, test results from your own printer and pull requests are welcome. T
 ## Contributors
 
 - [snazy2000](https://github.com/snazy2000) — modular backend refactor (auth, discovery, spoolman, printers modules), AMS/Canvas multi-material hub support
-- [foobarth](https://github.com/foobarth) — ruff linting in CI and the cleanup it found, `setup.sh` installing the full requirements (CC2 and push without Docker), frontend checks in CI, a full raw MQTT capture of a CC2 print that settled how a print ends (a finished print now always wins over a passing pause or stop code), the fix for a CC2 print being charged the previous print's filament when it starts with a pre-heat (#73), normalised temperature, progress, layer and speed values in the printer status for every printer type (#70), a verified list of the CC2's status fields in [CC2_INTEGRATION.md](CC2_INTEGRATION.md) (#71), an internal event bus where printers publish events and notifications, webhooks and other channels subscribe, with that machinery checked by mypy in CI (#78), an optional browser address for the Spoolman button for cluster-internal setups (#77), the CC2 captures that would settle filament slot assignment (#76), the MQTT integration with Home Assistant discovery and camera snapshots (#79), notification channel settings that show switches and number fields by type (#84), a test that every settings field type gets a working control (#86), and test reports from Kubernetes and CC2 firmware 02.01.01.13
+- [foobarth](https://github.com/foobarth) — a valuable part of the team: code, reviews and design across the backend, the printers and CI, and test reports from his own printers
 - [zazab](https://github.com/zazab) — a login that survives closing the app: the session cookie keeps its lifetime, so an installed PWA stays signed in (#80)
+- [jarretlavallee](https://github.com/jarretlavallee) — Canvas auto-link: Spooler links the spool a scanned or hand-set slot matches, and asks when it can't tell (#206)
 
 ---
 

@@ -99,7 +99,7 @@ SENSORS = [
     ("time_remaining",   "sensor", "Time remaining",     "s",  "duration",    "measurement", False, None,        "mdi:timer"),
     ("time_elapsed",     "sensor", "Time elapsed",       "s",  "duration",    "measurement", False, None,        "mdi:timer-sand"),
     ("eta",              "sensor", "ETA",                None, "timestamp",   None,          True,  None,        None),
-    ("filament_mm",      "sensor", "Filament used",      "mm", None,          "total_increasing", False, None,   "mdi:tape-measure"),
+    ("filament_mm",      "sensor", "Filament used (mm)", "mm", None,         "total_increasing", False, None,   "mdi:tape-measure"),
     ("filament_g",       "sensor", "Filament used",      "g",  "weight",      "total_increasing", False, None,    "mdi:weight"),
     ("filament_planned_g", "sensor", "Filament planned", "g",  "weight",      "measurement",      True,  None,    "mdi:weight"),
     ("speed_factor",     "sensor", "Speed factor",       "%",  None,          "measurement", False, None,        "mdi:speedometer"),

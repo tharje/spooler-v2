@@ -55,7 +55,7 @@ def test_other_features_are_untouched_by_the_login_rule(monkeypatch):
     monkeypatch.setattr(auth, "AUTH_ENABLED", False)
     for key, feat in features.FEATURES.items():
         if not feat.requires_auth and key not in ("external_api", "spaghetti_detection", "dataset_collection", "update_check",
-                                                    "telegram_commands"):
+                                                    "telegram_commands", "canvas_autolink"):
             assert features.is_enabled(key) is True, key
     features.set_enabled("external_api", True)       # needs a key, adds nothing to an open UI
     assert features.is_enabled("external_api")
@@ -177,7 +177,9 @@ def test_external_printer_list_exposes_state_only(monkeypatch):
     key, _ = api_tokens.create("r", "read")
     status, body = _call("GET", "/api/external/v1/printers", key)
     item = json.loads(body)["items"][0]
-    assert status == 200 and set(item) == {"id", "name", "type", "connected", "state", "trays"}
+    assert status == 200 and set(item) == {"id", "name", "type", "connected", "state",
+                                          "offline_reason", "offline_since",
+                                          "gcode_pauses", "gcode_layers", "trays"}
     assert b"s3cret" not in body and b"10.9.9.9" not in body
 
 

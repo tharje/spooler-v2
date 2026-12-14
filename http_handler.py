@@ -4,6 +4,8 @@ HTTP request handler: static files + /api/ routes.
 
 import asyncio
 import json
+import mimetypes
+import posixpath
 import logging
 import ssl
 import socket
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import os
+import diagnostics
 import state
 from auth import (
     AUTH_ENABLED, BCRYPT_AVAILABLE, SECURE_COOKIES, SESSION_COOKIE,
@@ -118,14 +121,106 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
+# The frontend's directories live in http_common.py: the /ask page
+# (http_requests) needs them too, and importing this module for them made an
+# import cycle (issue #224).
+# What a signed-out browser may load of the frontend: the sign-in page,
+# the files it is built from, and what an installed app fetches on its own.
+_WEB_OPEN = ("/login", "/login.html", "/icon.svg", "/favicon.ico", "/sw.js", "/manifest.json",
+             "/icon-192.png", "/icon-512.png")
+
+
+_NOT_BUILT_HTML = (
+    "<!doctype html><meta charset=utf-8><title>Spooler: the interface is not built</title>"
+    "<body style='font:16px/1.5 system-ui;max-width:40rem;margin:3rem auto;padding:0 1rem'>"
+    "<h1>The interface is not built yet</h1>"
+    "<p>Spooler's pages are built from <code>web/</code>. The Docker image has them built. "
+    "From a checkout, run <code>scripts/install-web.sh</code> to download the build of the latest release, "
+    "or <code>cd web &amp;&amp; npm ci &amp;&amp; npm run build</code>, then reload this page.</p>")
+
+
+def _web_built() -> bool:
+    return (http_common.WEB_BUILD_DIR / "index.html").is_file()
+
+
+def _web_is_open(raw_path: str) -> bool:
+    """Decided on the normalised path, so ../ can't walk from an open path to a closed one."""
+    path = posixpath.normpath(urllib.parse.unquote(raw_path.split("?")[0]))
+    return path in _WEB_OPEN or path.startswith("/_app/")
+
+
+def _web_target(raw_path: str) -> Path | None:
+    """The build's file for a path: the file itself, or a prerendered page
+    (/me is me.html). None when it is neither, or would leave the build."""
+    root = http_common.WEB_BUILD_DIR.resolve()
+    rel = urllib.parse.unquote(raw_path.split("?")[0]).strip("/")
+    if not rel:
+        return root / "index.html"
+    for candidate in (root / rel, root / f"{rel}.html", root / rel / "index.html"):
+        c = candidate.resolve()
+        if c.is_relative_to(root) and c.is_file():
+            return c
+    return None
+
+
 class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, SimpleHTTPRequestHandler):
-    """Serve static files from ./public and handle /api/ calls."""
+    """Serve the frontend (web/build) and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(Path(__file__).parent / "public"), **kwargs)
+        super().__init__(*args, directory=str(http_common.WEB_BUILD_DIR), **kwargs)
 
     def log_message(self, fmt, *args):
         pass  # silence access log
+
+    def _serve_web(self) -> None:
+        """web/build at /. A page is its prerendered file (/me is me.html); any
+        other path gets index.html, so the app's own routes work on reload.
+        The hashed files under _app/immutable/ never change and can be cached
+        for good; everything else is checked on every load."""
+        root = http_common.WEB_BUILD_DIR.resolve()
+        target = _web_target(self.path) or root / "index.html"
+        immutable = target.relative_to(root).parts[:2] == ("_app", "immutable")
+        self._serve_file(target, immutable)
+
+    def _serve_file(self, target: Path, immutable: bool = False) -> None:
+        data = target.read_bytes()
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_not_built(self) -> None:
+        """A checkout that has not built the frontend: say how, instead of a blank page."""
+        data = _NOT_BUILT_HTML.encode()
+        self.send_response(503)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _record_server_error(self, status: int) -> None:
+        """A 5xx is a boundary worth keeping in the diagnostics records; the
+        query string is dropped because it can carry a token."""
+        if status < 500:
+            return
+        method = getattr(self, "command", "") or "-"
+        path = getattr(self, "path", "").split("?", 1)[0]
+        diagnostics.record("http", str(status), f"{method} {path}")
+
+    def _send_text(self, status: int, text: str) -> None:
+        self._record_server_error(status)
+        body = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     # ── Auth helpers ─────────────────────────────────────────────────────────
 
@@ -182,7 +277,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             all_printers=len(visible) == len(state.printers),
             jobs=job_queue.list_jobs(),
             commands=control.read_log(ids, {pid: p.name for pid, p in state.printers.items()}, limit=200),
-            subs=list(push._push_subs), history=persistence.load_history(),
+            subs=list(push._push_subs),
+            history=self._visible_history(persistence.load_history()),
             events_own=own is not None, events_on=events_on,
             channels_on=len(user_channels.active(user)) if user else 0,
             sessions=auth.user_session_count(user) if user else 0)
@@ -194,6 +290,35 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         if not user:
             return set(state.printers)
         return users.visible_printer_ids(user, list(state.printers))
+
+    def _visible_history(self, history: list) -> list:
+        """Only the prints of printers this caller may see.
+
+        The candidates come from the history itself, not from the connected
+        printers, so a printer that was removed or is offline keeps its prints
+        with the users who may see it. An entry with no printer id (older
+        history) is left in: it cannot be attributed to one.
+        """
+        if not AUTH_ENABLED:
+            return history
+        user = current_user(self)
+        if not user:
+            return history
+        printer_ids = {e.get("printer_id") for e in history if e.get("printer_id")}
+        visible = users.visible_printer_ids(user, printer_ids)
+        return [e for e in history
+                if not e.get("printer_id") or e["printer_id"] in visible]
+
+    def _token_printer_scope(self):
+        """What a key made in this session may see: "*" when the caller sees
+        every printer (login off, no bound identity, or an all-printer role),
+        else the printer ids their role or own override allows."""
+        if not AUTH_ENABLED:
+            return users.ALL_PRINTERS
+        user = current_user(self)
+        if not user:
+            return users.ALL_PRINTERS
+        return users.printer_scope_for(user, state.printers)
 
     def _require_printer(self, printer_id: str) -> bool:
         """Guard a per-printer endpoint; 403 (as 'not found' so hidden printers
@@ -360,13 +485,13 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             return
         # Camera endpoints sit above the session gate: they carry their own
         # guards — per-user visibility (with the session check the global gate
-        # would have done). The snapshot URL is the LIVE CAMERA STILL (it
-        # carries a printer id, which the print-history handler could never
-        # serve); the signed-in browser keeps using it for print-history
-        # pictures. Home Assistant gets the camera through MQTT instead.
+        # would have done). The snapshot URL carries a print's history id; the
+        # handler resolves its printer and checks visibility. Home Assistant
+        # gets the camera through MQTT instead.
         if self.path.startswith("/api/snapshot/"):
-            pid = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
-            if self._check_auth() and self._require_printer(pid):
+            # The id is a print's history id, not a printer id: the handler
+            # resolves it and checks whether its printer is visible.
+            if self._check_auth():
                 self._handle_snapshot()
             return
         if self.path.startswith("/api/camera/"):
@@ -384,17 +509,21 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path in ("/login", "/login.html"):
-            login_file = Path(__file__).parent / "public" / "login.html"
-            data = login_file.read_bytes() if login_file.exists() else b"Login page not found"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+        if _web_built() and self.path.split("?")[0].rstrip("/") in ("/login", "/login.html"):
+            self._serve_web()
             return
-        if self.path in ("/manifest.json", "/icon.svg", "/sw.js", "/favicon.ico"):
-            super().do_GET()
+        if self.path in ("/login", "/login.html"):
+            self._serve_not_built()
+            return
+        if self.path in ("/manifest.json", "/icon.svg", "/sw.js", "/favicon.ico", "/icon-192.png", "/icon-512.png"):
+            # The installed app's files, at the same addresses as ever, so an installed
+            # app and its push subscription carry on: from the build, or web/static.
+            if _web_built() and _web_target(self.path):
+                self._serve_web()
+            elif (http_common.WEB_STATIC_DIR / self.path.lstrip("/")).is_file():
+                self._serve_file(http_common.WEB_STATIC_DIR / self.path.lstrip("/"))
+            else:
+                super().do_GET()
             return
         if self.path == "/config.js":
             ws_port  = int(os.getenv("WS_PORT",  "8765"))
@@ -483,7 +612,41 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             self._json(load_notif_settings())
             return
 
+        bare, _, query = self.path.partition("?")
+        # The new frontend was at /new/ while it was being built: same page, at /.
+        if bare == "/new" or bare.startswith("/new/"):
+            self.send_response(301)
+            self.send_header("Location", (bare[len("/new"):] or "/") + (f"?{query}" if query else ""))
+            self.end_headers()
+            return
+
+        # Signed out, the new frontend opens only its sign-in page and the files
+        # that page needs; any other page sends you there, and back after.
+        if _web_built() and not self.path.startswith("/api/") and not _auth_ok(self):
+            if _web_is_open(self.path):
+                self._serve_web()
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/login?next=" + urllib.parse.quote(self.path, safe="/"))
+                self.end_headers()
+            return
+
         if not self._check_auth():
+            return
+
+        # The previous interface (/old/) is gone: a bookmark lands on the page that replaced it.
+        if bare == "/old" or bare.startswith("/old/"):
+            rel = bare[len("/old"):].lstrip("/")
+            rel = "" if rel in ("index.html", "style.css") or rel.startswith("app-") else rel
+            self.send_response(301)
+            self.send_header("Location", "/" + rel + (f"?{query}" if query else ""))
+            self.end_headers()
+            return
+
+        # The new frontend's own pages and files come first, ahead of the
+        # Spoolman UI proxy's catch-all below (which would take /spools).
+        if _web_built() and bare != "/" and not bare.startswith("/api/") and _web_target(bare):
+            self._serve_web()
             return
 
         # Spoolman — either proxy through our server or redirect directly to it.
@@ -546,7 +709,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
                     "server_settings": _server_settings_readonly(),
                 })
         elif self.path == "/api/update-status":
-            self._json({"update": update_check.status()})
+            self._json(update_check.footer_notices())
         elif self.path == "/api/api-tokens":
             if self._require("apitokens.manage"):
                 self._json({"tokens": api_tokens.list_tokens(), "max": api_tokens.MAX_TOKENS})
@@ -573,7 +736,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             visible = self._visible_printer_ids()
             self._json([p.to_dict() for p in state.printers.values() if p.id in visible])
         elif self.path == "/api/history":
-            self._json(load_history())
+            self._json(self._visible_history(load_history()))
         elif self.path == "/api/queue":
             self._handle_queue_list()
         elif self.path.startswith("/api/queue/") and self.path.split("?")[0].endswith("/thumbnail"):
@@ -629,6 +792,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
         elif self.path.startswith("/api/spoolman"):
             self._proxy_spoolman("GET", self.path[len("/api/spoolman"):], None)
         elif (
+            # Every page of the new frontend is a prerendered file, served above;
+            # any other page is still Spoolman's, as before.
             proxy_spoolman_enabled()
             and "text/html" in self.headers.get("Accept", "")
             and self.path not in ("/", "")
@@ -637,26 +802,20 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
             # Spoolman SPA sub-route (e.g. /spools after client-side navigation + refresh)
             self._proxy_spoolman_ui("GET", "/")
         elif self.path.split("?")[0] in ("/", "/index.html"):
-            # index.html itself must never be cached: it's the only thing that
-            # names which ?v= of each script/stylesheet to load, so a stale
-            # cached copy of it keeps a browser/PWA on old JS forever even
-            # after every versioned asset underneath has already updated.
-            index_file = Path(__file__).parent / "public" / "index.html"
-            data = index_file.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(data)
+            if _web_built():
+                self._serve_web()
+            else:
+                self._serve_not_built()
+        elif _web_built() and not Path(self.path.split("?")[0]).suffix:
+            self._serve_web()           # one of the app's own routes, on reload
+        elif not _web_built() and not Path(self.path.split("?")[0]).suffix:
+            self._serve_not_built()
         else:
-            # Other root/directory paths fall through via super(). Static assets
-            # not in public/ are proxied to Spoolman when enabled (handles
-            # favicon, kofi logo, etc. rendered without /spoolman/ prefix).
+            # Other paths with a file name: the changelog, or Spoolman's static assets
+            # when it is proxied (favicon, kofi logo and so on, rendered without /spoolman/).
             path_part = self.path.lstrip("/").split("?")[0] or "index.html"
-            local = Path(__file__).parent / "public" / path_part
-            if local.is_file():
-                super().do_GET()
+            if path_part == "changelog.json":
+                self._serve_file(persistence.CHANGELOG_FILE)     # the footer's "what's new"
             elif proxy_spoolman_enabled() and Path(path_part).suffix:
                 self._proxy_spoolman_ui("GET", self.path.split("?")[0])
             else:
@@ -881,6 +1040,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
 
     def _json(self, data, code: int = 200):
         log.debug("[HTTP] %s %s -> %s", self.command, self.path.split("?")[0], code)
+        self._record_server_error(code)
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")

@@ -1,0 +1,54 @@
+name: Attach the built web/ to a release
+
+# Docker builds web/ in its own stage, but ./setup.sh installs from a checkout
+# and should not need Node. So each published release carries the SvelteKit
+# build as spooler-web.tar.gz (the contents of web/build) and its checksum;
+# scripts/install-web.sh fetches the one for the tag it is on.
+on:
+  release:
+    types: [published]
+  # For a release published before this workflow existed, or to rebuild one.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag, for example v2.4.2"
+        required: true
+
+permissions:
+  contents: write    # upload release assets
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    env:
+      # Passed through the environment and quoted below, never pasted into a script.
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web/
+        working-directory: web
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
+
+      - name: Pack the build and its checksum
+        run: |
+          tar -C web/build -czf spooler-web.tar.gz .
+          sha256sum spooler-web.tar.gz > spooler-web.tar.gz.sha256
+          cat spooler-web.tar.gz.sha256
+
+      - name: Attach both to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" spooler-web.tar.gz spooler-web.tar.gz.sha256 --clobber

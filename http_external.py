@@ -17,12 +17,13 @@ import ledger
 import re
 import state
 import stats
+import users
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from features import is_enabled, requires_feature
-from persistence import load_history, snapshot_path, update_history_entry
+from persistence import get_history_entry, load_history, snapshot_path, update_history_entry
 from spoolman import get_spool_index
 
 log = logging.getLogger(__name__)
@@ -76,7 +77,8 @@ class ExternalRoutesMixin(HandlerBase):
     def _handle_create_api_token(self):
         try:
             body = json.loads(self._read_body() or b"{}")
-            key, record = api_tokens.create(str(body.get("name", "")), str(body.get("scope", "read")))
+            key, record = api_tokens.create(str(body.get("name", "")), str(body.get("scope", "read")),
+                                            printers=self._token_printer_scope())
         except ValueError as e:
             self._json({"error": str(e)}, 400)
             return
@@ -88,18 +90,24 @@ class ExternalRoutesMixin(HandlerBase):
     def _apply_reference(self, entry_id: str, body) -> tuple:
         """Shared by the browser and the external API: set one print's
         reference number. Returns (status, payload)."""
+        entry = get_history_entry(entry_id) if entry_id else None
+        if entry is None:
+            return 404, {"error": "No such print"}
         if not isinstance(body, dict) or set(body) - {"reference"}:
             return 400, {"error": "Only 'reference' can be changed"}
         try:
             fields = {"reference": stats.clean_reference(body.get("reference"))}
         except ValueError as e:
             return 400, {"error": str(e)}
-        if not entry_id or not update_history_entry(entry_id, fields):
+        if not update_history_entry(entry_id, fields):
             return 404, {"error": "No such print"}
         loop = http_common.ws_loop()
         if loop is not None:
             asyncio.run_coroutine_threadsafe(
-                state.broadcast_to_browsers({"type": "history_update", "id": entry_id, "fields": fields}),
+                state.broadcast_to_browsers({
+                    "type": "history_update", "id": entry_id,
+                    "printer_id": entry.get("printer_id"), "fields": fields,
+                }),
                 loop,
             )
         return 200, {"ok": True, **fields}
@@ -108,6 +116,10 @@ class ExternalRoutesMixin(HandlerBase):
     def _handle_history_update(self):
         """Edit the user-owned fields of one print. Only `reference` for now."""
         entry_id = urllib.parse.unquote(self.path[len("/api/history/"):].split("?")[0])
+        entry = get_history_entry(entry_id)
+        if entry is None or (entry.get("printer_id") and not self._can_see_printer(entry["printer_id"])):
+            self._json({"error": "No such print"}, 404)
+            return
         try:
             body = json.loads(self._read_body() or b"{}")
         except Exception:
@@ -122,6 +134,32 @@ class ExternalRoutesMixin(HandlerBase):
         index = get_spool_index() if entry.get("spools") and is_enabled("spoolman") else None
         include = (query.get("include") or [""])[0].split(",")
         return stats.public_entry(entry, spool_index=index, include_raw="raw" in include)
+
+    def _external_printer_ids(self, owner: dict) -> set | None:
+        """The printer ids a key may see, or None when it is unrestricted: a
+        key made before keys recorded a printer set, or by a user who sees
+        every printer (including ones added later)."""
+        scope = owner.get("printers")
+        if scope is None or scope == users.ALL_PRINTERS:
+            return None
+        if not isinstance(scope, (list, tuple)):
+            log.warning("API key %s has a malformed printer set; it sees no printer",
+                        owner.get("id", "?"))
+            return set()
+        return {str(p) for p in scope}
+
+    def _external_history(self, owner: dict) -> list:
+        """The finished prints a key may see. A print with no printer id stays
+        visible, the way the browser's visibility filter keeps it."""
+        history = load_history()
+        ids = self._external_printer_ids(owner)
+        if ids is None:
+            return history
+        return [e for e in history if not e.get("printer_id") or e["printer_id"] in ids]
+
+    def _external_can_see_entry(self, owner: dict, entry: dict) -> bool:
+        ids = self._external_printer_ids(owner)
+        return ids is None or not entry.get("printer_id") or entry["printer_id"] in ids
 
     def _octoprint_auth(self) -> dict | None:
         """The upload key a slicer sent (X-Api-Key, or Authorization: Bearer),
@@ -276,6 +314,10 @@ class ExternalRoutesMixin(HandlerBase):
             changes = self._external_body()
             if changes is None:
                 return
+            entry = get_history_entry(m.group(1))
+            if entry is None or not self._external_can_see_entry(owner, entry):
+                self._json({"error": "No such print"}, 404)
+                return
             code, payload = self._apply_reference(m.group(1), changes)
             self._json(payload, code)
             return
@@ -301,7 +343,7 @@ class ExternalRoutesMixin(HandlerBase):
                 self._json({"error": "order must be asc or desc"}, 400)
                 return
             try:
-                rows = stats.query_history(load_history(), one("from"), one("to"), one("printer"),
+                rows = stats.query_history(self._external_history(owner), one("from"), one("to"), one("printer"),
                                            one("q"), one("reference"), result, one("ended_after"),
                                            oldest_first=(order == "asc"))
             except ValueError as e:
@@ -312,11 +354,18 @@ class ExternalRoutesMixin(HandlerBase):
                         "items": [self._external_entry(e, q) for e in page]})
         elif path == f"{base}/printers":
             items = []
+            visible = self._external_printer_ids(owner)
             for p in state.printers.values():
+                if visible is not None and p.id not in visible:
+                    continue
                 d = p.to_dict()
                 items.append({
                     "id": p.id, "name": p.name, "type": p.printer_type,
                     "connected": p.connected, "state": d.get("state"),
+                    "offline_reason": d.get("offline_reason"),
+                    "offline_since": d.get("offline_since"),
+                    "gcode_pauses": d.get("gcode_pauses") or [],
+                    "gcode_layers": d.get("gcode_layers"),
                     "trays": [{
                         "tray_id": t.get("tray_id"),
                         "spool_id": t.get("spool_id"),
@@ -334,10 +383,10 @@ class ExternalRoutesMixin(HandlerBase):
                 })
             self._json({"items": items})
         elif path == f"{base}/stats":
-            self._json(stats.compute_stats(load_history(), one("from"), one("to"), one("printer")))
+            self._json(stats.compute_stats(self._external_history(owner), one("from"), one("to"), one("printer")))
         elif m:
             entry = next((e for e in load_history() if e.get("id") == m.group(1)), None)
-            if entry is None:
+            if entry is None or not self._external_can_see_entry(owner, entry):
                 self._json({"error": "No such print"}, 404)
             elif not m.group(2):
                 self._json(self._external_entry(entry, q))
@@ -363,12 +412,12 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("statistics")
     def _handle_stats(self):
         lo, hi, printer = self._stats_params()
-        self._json(stats.compute_stats(load_history(), lo, hi, printer))
+        self._json(stats.compute_stats(self._visible_history(load_history()), lo, hi, printer))
 
     @requires_feature("statistics")
     def _handle_history_csv(self):
         lo, hi, printer = self._stats_params()
-        data = stats.history_csv(load_history(), lo, hi, printer)
+        data = stats.history_csv(self._visible_history(load_history()), lo, hi, printer)
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-history.csv"')
@@ -380,7 +429,10 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("print_snapshot")
     def _handle_snapshot(self):
         entry_id = urllib.parse.unquote(self.path[len("/api/snapshot/"):].split("?")[0])
-        path = snapshot_path(entry_id)
+        entry = get_history_entry(entry_id)
+        visible = entry is not None and not (
+            entry.get("printer_id") and not self._can_see_printer(entry["printer_id"]))
+        path = snapshot_path(entry_id) if visible else None
         try:
             data = path.read_bytes() if path else None
         except OSError:

@@ -31,6 +31,14 @@ def test_append_history_roundtrips_a_single_entry():
     assert history[0]["filename"] == "a.gcode"
 
 
+def test_get_history_entry_returns_one_entry_or_none():
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode"})
+    persistence.append_history({"id": "b" * 32, "filename": "b.gcode"})
+
+    assert persistence.get_history_entry("b" * 32)["filename"] == "b.gcode"
+    assert persistence.get_history_entry("c" * 32) is None
+
+
 def test_append_history_trims_to_max_entries(monkeypatch):
     monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 5)
     for i in range(8):

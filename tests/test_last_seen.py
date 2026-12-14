@@ -3,11 +3,7 @@ compares it against the server's clock, not its own."""
 
 import asyncio
 import json
-import re
-import shutil
-import subprocess
 import time
-from pathlib import Path
 
 import pytest
 
@@ -133,62 +129,3 @@ def test_migration_is_a_noop_when_every_entry_has_an_id():
     before = persistence.HISTORY_FILE.read_text()
     persistence.migrate_history_ids()
     assert persistence.HISTORY_FILE.read_text() == before
-
-
-# ── the browser's clock (runs the real frontend code under node) ────────────
-
-PUBLIC = Path(__file__).resolve().parent.parent / "public"
-
-
-class _AppJs:
-    """The frontend is split over public/app-*.js; the blocks tested here are found in the whole."""
-    @staticmethod
-    def read_text():
-        return "\n".join(p.read_text() for p in sorted(PUBLIC.glob("app-*.js")))
-
-
-APP_JS = _AppJs()
-
-
-def _run_node(script: str) -> str:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
-    src = APP_JS.read_text()
-    block = re.search(r"// clock-sync:begin(.*?)// clock-sync:end", src, re.S).group(1)
-    prelude = "function isActivelyPrinting(p){return p.printing===true}\n"
-    out = subprocess.run([node, "-e", prelude + block + script], capture_output=True, text=True, timeout=20)
-    assert out.returncode == 0, out.stderr
-    return out.stdout.strip()
-
-
-def test_browser_clock_ahead_of_the_server_does_not_make_fresh_data_look_stale():
-    out = _run_node("""
-      const realNow = Date.now;
-      const T = 1760000000;                       // the server's "now"
-      Date.now = () => (T + 3600) * 1000;         // browser clock is an hour AHEAD
-      _noteServerTime(T);
-      const p = {connected: true, last_seen: T - 5, printing: true};
-      console.log(JSON.stringify([isStale(p), formatAgo(p.last_seen)]));
-    """)
-    assert out == '[false,"5s ago"]'
-
-
-def test_browser_clock_behind_the_server_still_flags_old_data():
-    out = _run_node("""
-      const T = 1760000000;
-      Date.now = () => (T - 7200) * 1000;         // browser clock two hours BEHIND
-      _noteServerTime(T);
-      const p = {connected: true, last_seen: T - 200, printing: false};
-      console.log(JSON.stringify([isStale(p), formatAgo(p.last_seen)]));
-    """)
-    assert out == '[true,"3m ago"]'
-
-
-def test_without_a_server_time_the_browser_clock_is_used_as_before():
-    out = _run_node("""
-      Date.now = () => 1760000100 * 1000;
-      _noteServerTime(undefined); _noteServerTime("nope");
-      console.log(JSON.stringify([isStale({connected: true, last_seen: 1760000000, printing: true}), formatAgo(1760000090)]));
-    """)
-    assert out == '[true,"10s ago"]'

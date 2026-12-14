@@ -7,6 +7,8 @@ abstract methods raising NotImplementedError never matters here.
 """
 
 import asyncio
+import errno
+import socket
 import time
 
 import pytest
@@ -15,7 +17,7 @@ import gcode
 import persistence
 import printers.base as base_mod
 from printaccount import PrintAccounting
-from printers.base import PrinterConnection, classify_display_state, classify_print_transition
+from printers.base import PrinterConnection, classify_display_state, classify_offline_reason, classify_print_transition
 
 
 # ── classify_print_transition (pure function) ───────────────────────────────
@@ -81,6 +83,37 @@ def test_classify_display_state_logs_unknown_code_only_once(capsys):
     assert out.count("99") == 1
 
 
+# ── classify_offline_reason (pure function) ──────────────────────────────────
+
+class _AuthError(Exception):
+    rc = 5
+
+
+@pytest.mark.parametrize("exc,expected", [
+    (ConnectionRefusedError("refused"), "refused"),
+    (TimeoutError("slow"), "timeout"),
+    (OSError(errno.EHOSTUNREACH, "no route"), "unreachable"),
+    (OSError(errno.ENETUNREACH, "no network"), "unreachable"),
+    (socket.gaierror(-2, "name or service not known"), "unreachable"),
+    (_AuthError("bad user name or password"), "auth"),
+    (RuntimeError("something broke"), "error"),
+])
+def test_classify_offline_reason(exc, expected):
+    """A code, never the message: the message can carry the address, and the
+    state is what the browser and the external API see."""
+    assert classify_offline_reason(exc) == expected
+
+
+@pytest.mark.parametrize("connack_rc", [4, 5])
+def test_classify_offline_reason_from_paho_auth_errors(connack_rc):
+    """paho-mqtt 2.x turns CONNACK 4/5 into ReasonCode values 134/135, not 4/5;
+    the check must follow the library, not the old raw numbers."""
+    from paho.mqtt.client import convert_connack_rc_to_reason_code
+    from aiomqtt.exceptions import MqttConnectError
+    assert classify_offline_reason(
+        MqttConnectError(convert_connack_rc_to_reason_code(connack_rc))) == "auth"
+
+
 # ── _check_print_transition (integration of the above into PrinterConnection) ─
 
 @pytest.fixture
@@ -126,6 +159,80 @@ async def test_complete_to_printing_resets_snapshot_regression(printer):
 
     assert printer._acct.print_id != old_id
     assert printer._acct.snapshot_mm == 0.0 and printer._acct.per_spool == {}
+
+
+@pytest.mark.asyncio
+async def test_print_started_carries_the_print_and_job_ids(printer, monkeypatch):
+    events = []
+    monkeypatch.setattr(base_mod.state, "publish", lambda event, **kw: events.append((event, kw)))
+    printer._pending_job_id = "job-1"
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    _, payload = next(e for e in events if e[0] == "print_started")
+    assert payload["data"]["print_id"] == printer._acct.print_id
+    assert payload["data"]["job_id"] == "job-1"
+    assert printer._pending_job_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_direct_print_started_has_no_job_id(printer, monkeypatch):
+    events = []
+    monkeypatch.setattr(base_mod.state, "publish", lambda event, **kw: events.append((event, kw)))
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    _, payload = next(e for e in events if e[0] == "print_started")
+    assert payload["data"]["job_id"] is None
+
+
+def test_print_complete_carries_the_print_and_job_ids(printer, monkeypatch):
+    import features
+    events = []
+    monkeypatch.setattr(base_mod.state, "publish", lambda event, **kw: events.append((event, kw)))
+    monkeypatch.setattr(base_mod.notifylib, "key_wanted", lambda key: True)
+    monkeypatch.setattr(features, "is_enabled", lambda key: True)
+    printer._acct = PrintAccounting(filename="a.gcode", job_id="job-1")
+    print_id = printer._acct.print_id
+    printer._notif_state["in_print"] = True
+    printer.status = {"PrintInfo": {"Status": 9, "Filename": "a.gcode"}}
+
+    printer._check_notifications()
+
+    _, payload = next(e for e in events if e[0] == "print_complete")
+    assert payload["data"]["print_id"] == print_id
+    assert payload["data"]["job_id"] == "job-1"
+
+
+@pytest.mark.asyncio
+async def test_an_orphaned_print_ended_carries_the_saved_ids(printer, monkeypatch):
+    events = []
+
+    async def capture(event, **kw):
+        events.append((event, kw))
+
+    monkeypatch.setattr(base_mod.state, "publish_now", capture)
+    saved = PrintAccounting(job_id="job-1")
+    await printer._queue_print_ended(9, saved)
+
+    _, payload = next(e for e in events if e[0] == "print_ended")
+    assert payload["data"]["print_id"] == saved.print_id
+    assert payload["data"]["job_id"] == "job-1"
+
+
+@pytest.mark.asyncio
+async def test_history_entry_carries_the_queue_job_id(printer):
+    printer._pending_job_id = "job-1"
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    print_id = printer._acct.print_id
+
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["id"] == print_id
+    assert entry["queue_job_id"] == "job-1"
 
 
 @pytest.mark.asyncio
@@ -263,6 +370,71 @@ async def test_pause_from_spooler_is_attributed_correctly(printer):
 
     assert printer.state_reason["kind"] == "pause"
     assert printer.state_reason["initiated_by"] == "spooler"
+
+
+@pytest.mark.asyncio
+async def test_a_pause_at_a_planned_layer_is_attributed_to_the_gcode(printer, monkeypatch):
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {
+        "pauses": [{"layer": 26, "z": "5.2", "pct": 29.0}]})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
+    await printer._check_print_transition()
+    _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=26)
+    await printer._check_print_transition()
+
+    assert printer.state_reason["kind"] == "pause"
+    assert printer.state_reason["initiated_by"] == "gcode"
+    assert printer._current_print_pauses[-1]["initiated_by"] == "gcode"
+
+
+@pytest.mark.asyncio
+async def test_a_pause_is_upgraded_when_the_planned_layer_arrives(printer, monkeypatch):
+    """The printer reports the layer it is leaving on the frame that first says
+    "pausing"; the planned layer shows up one frame later. Upgrade the unknown
+    attribution then, with an exact match (no ±1 guessing)."""
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
+    await printer._check_print_transition()
+    _set_status(printer, 5, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
+    await printer._check_print_transition()
+    assert printer.state_reason["initiated_by"] == "unknown"
+
+    _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=26)
+    await printer._check_print_transition()
+    assert printer.state_reason["initiated_by"] == "gcode"
+    assert printer._current_print_pauses[-1]["initiated_by"] == "gcode"
+
+
+@pytest.mark.asyncio
+async def test_a_pause_at_another_layer_stays_unknown(printer, monkeypatch):
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
+    await printer._check_print_transition()
+    _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=27)
+    await printer._check_print_transition()
+    assert printer.state_reason["initiated_by"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_spooler_pause_wins_over_a_planned_layer(printer, monkeypatch):
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
+    await printer._check_print_transition()
+    printer.mark_spooler_command()
+    _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=26)
+    await printer._check_print_transition()
+    assert printer.state_reason["initiated_by"] == "spooler"
+
+
+@pytest.mark.asyncio
+async def test_a_printer_hint_wins_over_a_planned_layer(printer, monkeypatch):
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(printer, "_protocol_reason_hint",
+                        lambda: {"code": 42, "category": "sensor"})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
+    await printer._check_print_transition()
+    _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=26)
+    await printer._check_print_transition()
+    assert printer.state_reason["initiated_by"] == "printer"
 
 
 @pytest.mark.asyncio
@@ -450,11 +622,81 @@ async def test_the_queue_job_on_the_printer_follows_the_print(printer, end_code,
 async def test_a_print_that_ended_while_spooler_was_off_still_finishes_the_queue_job(printer):
     from printaccount import save_active
     job_queue = _queue_job_printing_on("pid1")
-    save_active("pid1", PrintAccounting(filename="a.gcode", started_at=time.time() - 600))
+    save_active("pid1", PrintAccounting(filename="a.gcode", started_at=time.time() - 600, job_id="q1"))
     printer._last_print_status = None        # Spooler just started
     _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode")
     await printer._check_print_transition()   # publish_now inside: no drain needed
-    assert job_queue._load()[0]["status"] == "done"
+    job = job_queue._load()[0]
+    assert job["status"] == "done"
+    # The entry the orphan path wrote is the one the job points at.
+    entry = persistence.load_history()[0]
+    assert entry["queue_job_id"] == "q1" and job["history_id"] == entry["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_print_that_ended_while_spooler_was_off_gets_a_history_entry(printer):
+    from printaccount import save_active
+    import service
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600, job_id="job-7",
+                            owner="alice")
+    saved.observe(250)
+    save_active("pid1", saved)
+    printer._last_print_status = None        # Spooler just started
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=300)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["id"] == saved.print_id
+    assert entry["printer_id"] == "pid1"
+    assert entry["filename"] == "a.gcode"
+    assert entry["queue_job_id"] == "job-7"
+    assert entry["owner"] == "alice"
+    assert entry["end_state"] == "complete"
+    assert entry["filament_mm"] == 400.0
+    assert entry["print_time_s"] == 300
+    assert entry["started_at"] is not None
+    assert entry["recovered"] is True
+    assert entry["timestamp"] == time.strftime(
+        "%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at + 300))
+    # The print counts toward the printer's service hours like a live one.
+    assert service.print_hours("pid1") == round(300 / 3600, 1)
+
+    # The next poll sees the same end status: the saved session is gone, so no second entry.
+    await printer._check_print_transition()
+    assert len(persistence.load_history()) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_already_written_entry_is_not_appended_again(printer):
+    from printaccount import save_active
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600)
+    saved.observe(250)
+    save_active("pid1", saved)
+    persistence.append_history({"id": saved.print_id, "filename": "a.gcode", "filament_mm": 250.0})
+    printer._last_print_status = None
+    _set_status(printer, 9, TotalExtrusion=400, Filename="a.gcode", PrintTime=300)
+    await printer._check_print_transition()
+
+    # A crash between the append and clear_active() leaves this exact state; the
+    # retry must not write the print twice.
+    assert len(persistence.load_history()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_print_that_ended_before_another_started_still_gets_an_entry(printer):
+    from printaccount import save_active
+    saved = PrintAccounting(filename="old.gcode", started_at=time.time() - 900, job_id="job-9")
+    saved.observe(120)
+    save_active("pid1", saved)
+    printer._last_print_status = None        # Spooler just started
+    _set_status(printer, 2, Filename="new.gcode")   # a different print is already running
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["id"] == saved.print_id and entry["filename"] == "old.gcode"
+    assert entry["queue_job_id"] == "job-9" and entry["filament_mm"] == 120.0
+    assert printer._acct is not None and printer._acct.filename == "new.gcode"
+    assert printer._acct.print_id != saved.print_id
 
 
 # ── machinery edges: progress clamp, control stubs, teardown ─────────────────

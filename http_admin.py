@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import auth
-from auth import current_user
+from auth import current_user, has_permission
 from backup import (
     BACKUP_DIR, RestoreError, create_backup_zip, list_auto_backups, restore_from_zip,
 )
@@ -270,7 +270,9 @@ class AdminMixin(HandlerBase):
     @requires_feature("report_problem")
     def _handle_diagnostics(self):
         qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        data = diagnostics.build_report(qs.get("printer", [""])[0]).encode("utf-8")
+        data = diagnostics.build_report(qs.get("printer", [""])[0],
+                                        self._visible_printer_ids(),
+                                        include_logs=has_permission(self, "maintenance")).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-diagnostics.txt"')
@@ -325,6 +327,7 @@ class AdminMixin(HandlerBase):
                 return
             if start_after:
                 printer._pending_owner = current_user(self)   # attribute the print in history
+                printer._pending_job_id = None                 # a direct upload, not a queue job
             fut = asyncio.run_coroutine_threadsafe(
                 printer.upload_file(local_path, name, start_after), loop)
             ok = fut.result(timeout=uploads.forward_timeout(local_path.stat().st_size) + 30)

@@ -20,7 +20,7 @@ they asked to be told.
 
 From outside
 ------------
-Someone without a login can ask too, from the request page (public/ask.html)
+Someone without a login can ask too, from the request page (web/static/ask.html)
 or a web shop, through the external API with a key of the scope "requests"
 (http_external.py). They give a name and, if they like, an e-mail address,
 and get a link with the request's token: GET /api/public/requests/<token>

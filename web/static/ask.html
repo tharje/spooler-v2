@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Ask for a print</title>
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%2316181f'/%3E%3Cg transform='translate(256,256)' fill='none' stroke='%23ff6b2b' stroke-width='30' stroke-linecap='round'%3E%3Ccircle r='180'/%3E%3Ccircle r='72'/%3E%3Cline y1='-180' y2='-72'/%3E%3Cline y1='72' y2='180'/%3E%3Cline x1='-180' x2='-72'/%3E%3Cline x1='72' x2='180'/%3E%3C/g%3E%3C/svg%3E">
+<!--
+  Ask for a print, and follow it, without logging in to Spooler.
+
+  Spooler serves this page at /ask. It can also be put on any other web server: fill in
+  SPOOLER_URL and API_KEY below (Settings -> API access in Spooler downloads it filled in).
+  The key needs the scope "requests": it can only ask for prints and follow them, nothing
+  else in Spooler.
+
+  Without a key filled in, the page takes it from its address once, /ask#key=<key>, and
+  remembers it on this device.
+
+  A request is followed at ?r=<token>; the page also remembers the requests sent from
+  this device.
+
+  This is ONE file on purpose: no build, no other file. Keep it that way, and keep the two
+  constants below exactly as they are: Settings finds them by their text.
+-->
+<script>
+const SPOOLER_URL = "";   // e.g. "https://spooler.example.com"; empty: the server this page came from
+const API_KEY = "";       // a key with the scope "requests"
+</script>
+<script>
+// Light or dark as the browser or system says, or as chosen in Spooler (localStorage "theme"),
+// before the first paint so the page never flashes the other mode.
+(() => {
+  let chosen = null;
+  try { chosen = localStorage.getItem("theme"); } catch (_) { /* storage may be blocked */ }
+  const media = matchMedia("(prefers-color-scheme: dark)");
+  const apply = () => document.documentElement.classList.toggle("dark", chosen === "dark" || (chosen !== "light" && media.matches));
+  apply();
+  media.addEventListener("change", apply);
+})();
+</script>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  --radius: .75rem;
+  --background: oklch(.985 0 0); --foreground: oklch(.21 .006 286); --card: oklch(1 0 0);
+  --primary: oklch(.64 .2 41); --primary-foreground: oklch(.99 0 0);
+  /* Orange as a button fill or as link text needs to be darker (light) than the brand orange to reach 4.5:1. */
+  --action: oklch(.53 .18 41); --action-foreground: oklch(.99 0 0); --link: oklch(.5 .17 41);
+  --muted: oklch(.955 .002 286); --muted-foreground: oklch(.5 .015 286);
+  --border: oklch(.21 .006 286 / 12%); --input: oklch(.21 .006 286 / 16%); --ring: oklch(.64 .2 41);
+  --warning: oklch(.56 .14 65); --danger: oklch(.55 .2 27); --success: oklch(.52 .12 160); --info: oklch(.52 .13 240);
+}
+.dark {
+  --background: oklch(.145 0 0); --foreground: oklch(.97 0 0); --card: oklch(.19 .004 286);
+  --primary: oklch(.68 .2 41);
+  --action: oklch(.68 .2 41); --action-foreground: oklch(.17 0 0); --link: oklch(.76 .15 45);
+  --muted: oklch(.26 .006 286); --muted-foreground: oklch(.68 .012 286);
+  --border: oklch(1 0 0 / 10%); --input: oklch(1 0 0 / 14%); --ring: oklch(.68 .2 41);
+  --warning: oklch(.86 .15 85); --danger: oklch(.8 .11 22); --success: oklch(.84 .13 165); --info: oklch(.82 .1 230);
+}
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+body { margin: 0; background: var(--background); color: var(--foreground);
+  font: 14px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1, h2, h3, p { margin: 0; }
+a { color: var(--link); overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+.top { display: flex; align-items: center; gap: 10px; max-width: 640px; margin: 0 auto; padding: 14px 16px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+.brand img { width: 24px; height: 24px; border-radius: 6px; }
+main { max-width: 640px; margin: 0 auto; padding: 8px 16px 40px; }
+.stack > * + * { margin-top: 12px; }
+.mt4 { margin-top: 4px; } .mt6 { margin-top: 6px; } .mt12 { margin-top: 12px; } .mt18 { margin-top: 18px; }
+.mb4 { margin-bottom: 4px; } .mb10 { margin-bottom: 10px; } .center { text-align: center; } .h15 { font-size: 15px; margin-bottom: 4px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+.card.pad { padding: 20px; }
+.muted { color: var(--muted-foreground); }
+.sm { font-size: 13px; } .xs { font-size: 12px; }
+h1.title { font-size: 24px; font-weight: 600; letter-spacing: -.01em; line-height: 1.2; margin-bottom: 14px; }
+h1:focus { outline: none; }
+.label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
+.label small { color: var(--muted-foreground); font-weight: 400; }
+input, textarea { width: 100%; font: inherit; color: inherit; background: transparent; border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px); padding: 7px 10px; min-height: 36px; }
+.dark input, .dark textarea { background: oklch(1 0 0 / 4%); }
+input.big { min-height: 48px; font-size: 16px; }
+input[type=file] { padding: 6px 8px; }
+textarea { resize: vertical; min-height: 72px; }
+input:focus-visible, textarea:focus-visible, .btn:focus-visible, .pick button:focus-visible, .qty button:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: none; border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 35%, transparent); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font: inherit; font-weight: 500;
+  border-radius: calc(var(--radius) - 2px); padding: 0 16px; min-height: 44px; font-size: 15px; border: 1px solid transparent;
+  cursor: pointer; background: var(--action); color: var(--action-foreground); }
+.btn.outline { background: transparent; border-color: var(--input); color: var(--foreground); }
+.btn.sm { min-height: 36px; font-size: 14px; }
+.btn:disabled { opacity: .6; cursor: default; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > .grow { flex: 1; }
+.stepper { display: flex; gap: 6px; margin-bottom: 14px; }
+.stepper b { flex: 1; height: 4px; border-radius: 99px; background: var(--muted); }
+.stepper b.on { background: var(--primary); }
+.pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.pick button { font: inherit; border: 1px solid var(--input); background: transparent; color: inherit; border-radius: 999px;
+  padding: 6px 14px; min-height: 36px; cursor: pointer; }
+.pick button[aria-pressed=true] { border-color: var(--primary); background: color-mix(in oklch, var(--primary) 14%, transparent); font-weight: 500; }
+.swatch { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--input); display: inline-block; vertical-align: -1px; margin-right: 6px; background: var(--sw, transparent); }
+.qty { display: inline-flex; align-items: center; border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); }
+.qty button { font: inherit; background: none; border: 0; color: inherit; width: 44px; min-height: 40px; cursor: pointer; font-size: 18px; }
+.qty b { min-width: 36px; text-align: center; }
+.files { margin-top: 6px; }
+.summary { background: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-block; border: 1px solid var(--border); background: var(--muted); border-radius: 999px; padding: 1px 10px; font-size: 12px; }
+.badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 500;
+  background: var(--muted); color: var(--muted-foreground); white-space: nowrap; }
+.badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.badge.info { background: color-mix(in oklch, var(--info) 15%, transparent); color: var(--info); }
+.badge.success { background: color-mix(in oklch, var(--success) 15%, transparent); color: var(--success); }
+.badge.danger { background: color-mix(in oklch, var(--danger) 15%, transparent); color: var(--danger); }
+.status { font-size: 13px; color: var(--muted-foreground); min-height: 18px; }
+.status.err { color: var(--danger); }
+.notice { border: 1px solid color-mix(in oklch, var(--warning) 40%, transparent); background: color-mix(in oklch, var(--warning) 12%, transparent);
+  border-radius: var(--radius); padding: 12px 14px; }
+.problem { color: var(--danger); }
+.mine h2 { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.mine a.item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border);
+  color: var(--foreground); text-decoration: none; overflow-wrap: anywhere; }
+.mine a.item:first-of-type { border-top: 0; }
+.mine a.item:hover span.t { text-decoration: underline; }
+.hero .big { font-size: 26px; font-weight: 600; letter-spacing: -.01em; margin: 6px 0 2px; }
+.pbar { height: 6px; border-radius: 99px; background: var(--muted); overflow: hidden; margin: 10px 0 4px; }
+.pbar b { display: block; height: 100%; background: var(--primary); width: var(--w); }
+.track { display: flex; margin: 16px 0 8px; }
+.track .n { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; position: relative; font-size: 11px; color: var(--muted-foreground); text-align: center; }
+.track .n::before { content: ""; position: absolute; top: 7px; left: -50%; width: 100%; height: 2px; background: var(--border); }
+.track .n:first-child::before { display: none; }
+.track .n i { width: 16px; height: 16px; border-radius: 50%; background: var(--card); border: 2px solid var(--input); position: relative; z-index: 1; }
+.track .n.past::before, .track .n.now::before { background: var(--success); }
+.track .n.past i { background: var(--success); border-color: var(--success); }
+.track .n.now i { background: var(--primary); border-color: var(--primary); box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary) 25%, transparent); }
+.track .n.now, .track .n.past { color: var(--foreground); }
+.track.bad .n.now i { background: var(--danger); border-color: var(--danger); box-shadow: none; }
+.track.bad .n.now::before { background: var(--danger); }
+.reply { border-left: 3px solid var(--primary); padding: 2px 0 2px 12px; color: var(--muted-foreground); font-style: italic; white-space: pre-wrap; }
+.note { white-space: pre-wrap; }
+details summary { cursor: pointer; font-weight: 500; list-style: none; display: flex; align-items: center; gap: 6px; border-radius: 6px; }
+details summary::-webkit-details-marker { display: none; }
+details summary::before { content: "›"; display: inline-block; transition: transform .15s; }
+details[open] summary::before { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { details summary::before { transition: none; } }
+</style>
+</head>
+<body>
+<div class="top"><div class="brand" id="brand"></div></div>
+<main id="app"></main>
+<noscript><main><p>This page needs JavaScript.</p></main></noscript>
+<script>
+"use strict";
+
+// <helpers>
+// The pure parts: no page, no network. tests/test_ask_page.py runs them under node.
+const STAGES = [["new", "Waiting"], ["approved", "Approved"], ["queued", "In the queue"], ["printing", "Printing"], ["done", "Done"]];
+const STAGE_TEXT = { new: "Waiting to be looked at", approved: "Approved, waiting to be put in the queue",
+  queued: "In the print queue", printing: "Printing now", done: "Done", declined: "Declined" };
+const STAGE_SHORT = { new: "Waiting", approved: "Approved", queued: "In the queue", printing: "Printing now", done: "Done", declined: "Declined" };
+const stageIndex = s => STAGES.findIndex(x => x[0] === s);
+const stageText = s => STAGE_TEXT[s] || String(s);
+const stageShort = s => STAGE_SHORT[s] || String(s);
+// "Needed by" is a day: the end of it where the person is, not where the server is.
+function neededByEpoch(day) {
+  if (!day) return null;
+  return Math.round(new Date(day + "T23:59").getTime() / 1000);
+}
+// What the server is sent: only what was filled in, trimmed.
+function requestBody(f) {
+  const body = {};
+  for (const k of ["title", "link", "name", "email", "colour", "material", "quantity", "needed_by", "note"]) {
+    const v = String(f[k] ?? "").trim();
+    if (v) body[k] = v;
+  }
+  return body;
+}
+// A link from outside is only a link when it is http or https (never javascript:).
+function safeLink(u) {
+  u = String(u || "").trim();
+  return /^https?:\/\//i.test(u) ? u : "";
+}
+// </helpers>
+
+const BASE = (SPOOLER_URL || location.origin).replace(/\/+$/, "");
+const MINE_KEY = "spooler.askRequests";
+const KEY_KEY = "spooler.askKey";
+const LOGO = "data:image/svg+xml," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#16181f"/>' +
+  '<g transform="translate(256,256)" fill="none" stroke="#ff6b2b" stroke-width="30" stroke-linecap="round"><circle r="180"/><circle r="72"/>' +
+  '<line y1="-180" y2="-72"/><line y1="72" y2="180"/><line x1="-180" x2="-72"/><line x1="72" x2="180"/></g></svg>');
+
+// Everything people typed (titles, notes, names, replies) only ever becomes text: elements are built
+// here and their text is set, never parsed as HTML.
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) {
+    if (c == null || c === false) continue;
+    e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+const bold = text => h("b", null, text);
+
+function apiKey() {
+  const m = location.hash.match(/key=([^&]+)/);
+  if (m) {
+    try { localStorage.setItem(KEY_KEY, decodeURIComponent(m[1])); } catch (_) { /* storage may be blocked */ }
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  let stored = "";
+  try { stored = localStorage.getItem(KEY_KEY) || ""; } catch (_) { /* storage may be blocked */ }
+  return API_KEY || stored;
+}
+function mine() { try { return JSON.parse(localStorage.getItem(MINE_KEY)) || []; } catch (_) { return []; } }
+function remember(token, title) {
+  const list = mine().filter(r => r.token !== token);
+  list.unshift({ token, title, at: Date.now() });
+  try { localStorage.setItem(MINE_KEY, JSON.stringify(list.slice(0, 30))); } catch (_) { /* storage may be blocked */ }
+}
+function when(sec, withTime = true) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  return d.toLocaleString([], withTime ? { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }
+                                       : { weekday: "short", day: "numeric", month: "short" });
+}
+async function call(method, path, body, raw) {
+  const headers = { Authorization: "Bearer " + apiKey() };
+  if (raw) headers["Content-Type"] = "application/octet-stream";
+  else if (body) headers["Content-Type"] = "application/json";
+  const r = await fetch(BASE + path, { method, headers, body: raw ? body : body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Something went wrong (HTTP ${r.status})`);
+  return d;
+}
+async function fetchRequest(token) {
+  const r = await fetch(`${BASE}/api/public/requests/${encodeURIComponent(token)}`);
+  const d = await r.json().catch(() => ({}));
+  if (d.error) throw new Error(d.error);
+  if (!r.ok) throw new Error(`Something went wrong (HTTP ${r.status})`);
+  return d;
+}
+const roleOf = s => ({ printing: "info", done: "success", declined: "danger" }[s] || "");
+const badge = s => h("span", { class: "badge " + roleOf(s) }, stageShort(s));
+const app = document.getElementById("app");
+document.getElementById("brand").append(h("img", { src: LOGO, alt: "" }), "Spooler");
+
+// ── Following one request ───────────────────────────────────────────────────
+function estimate(r) {
+  const e = r.estimate;
+  if (r.stage === "printing") return e && e.end ? h("p", null, "Printing now, done about ", bold(when(e.end))) : null;
+  if (r.stage === "queued") {
+    if (e && e.start && e.end) return h("p", null, "Should be printed ", bold(when(e.start)), ", done about ", bold(when(e.end)));
+    if (e && e.start) return h("p", null, "Should start about ", bold(when(e.start)));
+    return h("p", { class: "muted" }, "No time estimate yet");
+  }
+  return null;
+}
+function track(stage) {
+  if (stage === "declined") {
+    return h("div", { class: "track bad" }, h("div", { class: "n past" }, h("i"), "Waiting"), h("div", { class: "n now" }, h("i"), "Declined"));
+  }
+  const at = stageIndex(stage);
+  return h("div", { class: "track" }, STAGES.map(([, label], i) => h("div", { class: "n" + (i < at ? " past" : i === at ? " now" : "") }, h("i"), label)));
+}
+function followCard(r) {
+  const link = safeLink(r.link);
+  const chips = [r.colour, r.material, r.quantity > 1 ? `×${r.quantity}` : ""].filter(Boolean);
+  return [
+    h("div", { class: "card pad hero" },
+      h("div", { class: "muted sm" }, r.title),
+      h("div", { class: "big" }, stageShort(r.stage)),
+      h("div", { class: "muted sm" }, stageText(r.stage)),
+      track(r.stage),
+      estimate(r),
+      r.needed_by ? h("p", { class: "muted sm" }, "Needed by ", when(r.needed_by, false)) : null,
+      r.reply ? h("p", { class: "reply" }, `“${r.reply}”`) : null,
+      r.problem ? h("p", { class: "problem" }, r.problem) : null),
+    h("details", { class: "card" },
+      h("summary", null, "Details of your request"),
+      h("div", { class: "stack mt12" },
+        h("p", { class: "muted sm" }, [r.name, `asked ${when(Date.parse(r.created_at) / 1000)}`].filter(Boolean).join(" · ")),
+        chips.length ? h("div", { class: "chips" }, chips.map(c => h("span", { class: "chip" }, c))) : null,
+        r.note ? h("p", { class: "note sm" }, r.note) : null,
+        link ? h("p", { class: "sm" }, h("a", { href: link, target: "_blank", rel: "noopener noreferrer" }, link)) : null,
+        r.files && r.files.length ? h("p", { class: "muted sm" }, "Files: " + r.files.join(", ")) : null)),
+    keepCard(),
+    h("p", { class: "center" }, h("a", { class: "sm", href: "?" }, "Ask for something else")),
+  ];
+}
+function keepCard() {
+  const input = h("input", { readonly: true, value: location.href, "aria-label": "Link to this request" });
+  const copy = h("button", { class: "btn outline sm", type: "button", onclick() {
+    input.select();
+    navigator.clipboard?.writeText(input.value).then(() => { copy.textContent = "Copied"; }, () => {});
+  } }, "Copy");
+  return h("div", { class: "card" },
+    h("h2", { class: "h15" }, "Keep this link"),
+    h("p", { class: "muted sm mb10" }, "It's the only way back to this request: bookmark it, or copy it somewhere."),
+    h("div", { class: "row" }, h("div", { class: "grow" }, input), copy));
+}
+async function showFollow(token) {
+  try {
+    const r = await fetchRequest(token);
+    document.title = `${r.title} – ${stageText(r.stage)}`;
+    app.replaceChildren(h("div", { class: "stack" }, followCard(r)));
+    remember(token, r.title);
+  } catch (e) {
+    app.replaceChildren(h("div", { class: "card stack" },
+      h("p", { class: "problem" }, e.message === "No such request" ? "This request doesn't exist (any more)." : e.message),
+      h("a", { href: "?" }, "Ask for something else")));
+  }
+}
+
+// ── Asking: one question at a time ──────────────────────────────────────────
+const COLOURS = [["Black", "#222"], ["White", "#f4f4f4"], ["Grey", "#888"], ["Red", "#d33"], ["Blue", "#36c"], ["Any colour", ""]];
+const MATERIALS = ["PLA", "PETG", "ABS", "Not sure"];
+const field = (label, input, optional) => h("div", null,
+  h("label", { class: "label" }, label, optional ? h("small", null, " (optional)") : null, input));
+
+// One group of choices where at most one is on, and "Other" shows a text box.
+function picker(options, onChange, otherLabel) {
+  let value = "";
+  const buttons = [];
+  const other = h("input", { type: "text", maxlength: 60, placeholder: otherLabel, "aria-label": otherLabel, hidden: true, oninput() { onChange(other.value); value = other.value; } });
+  const set = (btn, v, isOther) => {
+    for (const b of buttons) b.setAttribute("aria-pressed", String(b === btn && btn.getAttribute("aria-pressed") !== "true"));
+    const on = btn.getAttribute("aria-pressed") === "true";
+    other.hidden = !(isOther && on);
+    value = on ? (isOther ? other.value : v) : "";
+    onChange(value);
+    if (isOther && on) other.focus();
+  };
+  for (const [label, v, sw] of options) {
+    const dot = sw ? h("span", { class: "swatch" }) : null;
+    dot?.style.setProperty("--sw", sw);
+    const b = h("button", { type: "button", "aria-pressed": "false", onclick: () => set(b, v, false) }, dot, label);
+    buttons.push(b);
+  }
+  const ob = h("button", { type: "button", "aria-pressed": "false", onclick: () => set(ob, "", true) }, "Other");
+  buttons.push(ob);
+  return h("div", { class: "stack" }, h("div", { class: "pick" }, buttons), other);
+}
+
+function askForm(onSent) {
+  const f = { quantity: 1, colour: "", material: "" };
+  let step = 1;
+  const title = h("input", { class: "big", name: "title", "aria-label": "What would you like printed?", maxlength: 120, required: true, placeholder: "e.g. A hook for the bike shed" });
+  const link = h("input", { name: "link", type: "url", maxlength: 500, placeholder: "https://" });
+  const name = h("input", { name: "name", maxlength: 80, required: true, autocomplete: "name" });
+  const email = h("input", { name: "email", type: "email", maxlength: 120, autocomplete: "email" });
+  const note = h("textarea", { name: "note", maxlength: 2000, rows: 3, placeholder: "Size, who it's for …" });
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const needed = h("input", { name: "needed_by", type: "date", min: today });
+  const fileList = h("p", { class: "muted sm files" });
+  const files = h("input", { name: "files", type: "file", multiple: true, accept: ".stl,.3mf,.step,.stp,.obj,.zip,.png,.jpg,.jpeg,.webp",
+    onchange() { fileList.textContent = files.files.length ? [...files.files].map(x => x.name).join(", ") : ""; } });
+  const qtyOut = h("b", { "aria-live": "polite" }, "1");
+  const qtyBtn = (label, aria, d) => h("button", { type: "button", "aria-label": aria, onclick() {
+    f.quantity = Math.min(100, Math.max(1, f.quantity + d)); qtyOut.textContent = String(f.quantity); } }, label);
+  const summary = h("div", { class: "card summary", hidden: true });
+  const status = h("div", { class: "status", role: "status", "aria-live": "polite" });
+  const heading = h("h1", { class: "title", tabindex: "-1" });
+  const stepper = h("div", { class: "stepper", "aria-hidden": "true" }, h("b"), h("b"), h("b"));
+  const count = h("p", { class: "muted xs mb4" });
+  const pages = [
+    ["What would you like printed?", h("div", { class: "stack" }, field("", title), field("A link to the model", link, true),
+      h("p", { class: "muted sm" }, "Printables, MakerWorld, Thingiverse … or add files on the last step."))],
+    ["How should it look?", h("div", { class: "stack" },
+      h("div", null, h("span", { class: "label" }, "Colour"), picker(COLOURS.map(([l, sw]) => [l, l, sw]), v => { f.colour = v; }, "Which colour?")),
+      h("div", null, h("span", { class: "label" }, "Material ", h("small", null, "(don't know? leave it)")),
+        picker(MATERIALS.map(m => [m, m === "Not sure" ? "" : m]), v => { f.material = v; }, "Which material?")),
+      h("div", null, h("span", { class: "label" }, "How many"), h("div", { class: "qty" }, qtyBtn("−", "One fewer", -1), qtyOut, qtyBtn("+", "One more", 1))),
+      field("Needed by", needed, true))],
+    ["Who is asking?", h("div", { class: "stack" }, field("Your name", name), field("E-mail", email, true),
+      field("Anything else?", note, true), field("Model files or pictures", files, true), fileList, summary)],
+  ];
+  const panes = pages.map(([, body]) => h("div", { hidden: true }, body));
+  const back = h("button", { class: "btn outline", type: "button", onclick: () => go(step - 1) }, "Back");
+  const next = h("button", { class: "btn grow", type: "submit" });
+  const form = h("form", { novalidate: true }, stepper, count, heading, ...panes, h("div", { class: "row mt18" }, back, next), status);
+
+  function go(n, moveFocus = true) {
+    step = n;
+    pages.forEach((p, i) => { panes[i].hidden = i !== n - 1; });
+    [...stepper.children].forEach((b, i) => b.classList.toggle("on", i < n));
+    heading.textContent = pages[n - 1][0];
+    count.textContent = `Step ${n} of 3`;
+    back.hidden = n === 1;
+    next.textContent = n < 3 ? "Next" : "Send request";
+    if (n === 3) {
+      const bits = [f.colour, f.material, f.quantity > 1 ? `×${f.quantity}` : ""].filter(Boolean);
+      summary.hidden = false;
+      summary.replaceChildren(h("b", null, title.value.trim()), bits.length ? h("div", { class: "chips mt6" }, bits.map(b => h("span", { class: "chip" }, b))) : null);
+    }
+    status.textContent = "";
+    if (moveFocus) heading.focus({ preventScroll: true });   // a screen reader hears the new question; not on first load
+  }
+  function valid() {
+    // type=url accepts javascript: and the like; the server only takes http(s), so say so here, not on the last step.
+    link.setCustomValidity(link.value.trim() && !safeLink(link.value) ? "The link must start with http:// or https://" : "");
+    for (const el of panes[step - 1].querySelectorAll("input,textarea")) {
+      if (!el.checkValidity()) { el.reportValidity(); return false; }
+    }
+    return true;
+  }
+  form.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    if (!valid()) return;
+    if (step < 3) return go(step + 1);
+    const body = requestBody({ title: title.value, link: link.value, name: name.value, email: email.value, colour: f.colour,
+      material: f.material, quantity: f.quantity, needed_by: needed.value, note: note.value });
+    if (body.needed_by) body.needed_by = neededByEpoch(body.needed_by);
+    const list = [...files.files];
+    next.disabled = back.disabled = true;
+    status.className = "status";
+    status.textContent = "Sending…";
+    try {
+      const d = await call("POST", "/api/external/v1/requests", body);
+      remember(d.token, body.title);
+      for (const [n, file] of list.entries()) {
+        status.textContent = `Sending file ${n + 1} of ${list.length}…`;
+        await call("POST", `/api/external/v1/requests/${encodeURIComponent(d.token)}/files?name=${encodeURIComponent(file.name)}`, file, true);
+      }
+      onSent(d.token);
+    } catch (e) {
+      status.className = "status err";
+      status.textContent = e.message;
+      next.disabled = back.disabled = false;
+    }
+  });
+  go(1, false);
+  return h("div", { class: "card pad" }, form);
+}
+
+// "Sent from this device": the requests remembered here, each with its own live status.
+function minePanel() {
+  const list = mine();
+  if (!list.length) return null;
+  const box = h("div", { class: "card mine" }, h("h2", null, "Sent from this device"));
+  for (const r of list) {
+    const state = h("span", null);
+    box.append(h("a", { class: "item", href: `?r=${encodeURIComponent(r.token)}` }, h("span", { class: "t" }, r.title), state));
+    fetchRequest(r.token).then(d => state.replaceWith(badge(d.stage)), () => state.replaceWith(h("span", { class: "badge" }, "Gone")));
+  }
+  return box;
+}
+
+function showAsk() {
+  document.title = "Ask for a print";
+  const noKey = !apiKey();
+  app.replaceChildren(h("div", { class: "stack" },
+    noKey ? h("div", { class: "notice" }, h("b", null, "This page isn't set up yet."),
+      h("p", { class: "sm mt4" }, "It needs the link with its key from whoever runs the printers."))
+          : askForm(token => { location.href = `?r=${encodeURIComponent(token)}`; }),
+    minePanel()));
+}
+
+const token = new URLSearchParams(location.search).get("r");
+if (token) {
+  showFollow(token);
+  setInterval(() => showFollow(token), 60000);
+} else {
+  showAsk();
+}
+</script>
+</body>
+</html>

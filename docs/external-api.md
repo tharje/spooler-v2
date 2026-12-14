@@ -35,6 +35,12 @@ and create a new one. **Revoking** (Settings → API access → Revoke) takes ef
 
 A key opens this API and nothing else in Spooler (not the web interface, not the printers). Give every program its own key.
 
+**Which printers a key can see.** A key is limited to the printers of the user who created it, frozen when the key is made.
+A user who sees every printer gets a key for every printer, including ones added later; for anyone else the key sees only
+the printers that existed and their role (or their own printer setting) allowed at that moment. Changing the role or
+adding a printer later does not widen an existing key — create a new one. Keys made before Spooler recorded this keep the full access they had; recreate them to
+restrict them.
+
 **Lock-out.** Ten wrong keys within five minutes from one address block that address for a while (HTTP `429`).
 
 ## Conventions
@@ -124,6 +130,9 @@ Fields of an item:
 | `has_picture`, `picture_url` | bool, string or null | whether a picture exists, and where to fetch it |
 | `raw` | object | only with `include=raw` |
 
+`initiated_by` is `spooler` (started from Spooler), `printer` (the printer reported a cause), `gcode` (a pause the
+file planned) or `unknown`.
+
 ### `GET /history/{id}`
 
 One print, same shape as an item above (also accepts `include=raw`). `404` if there is no such print.
@@ -176,13 +185,21 @@ chosen from the length of the period; `series` has one entry per bucket includin
 ### `GET /printers`
 
 Your printers: `id`, `name`, `type` (`cc1`, `cc2`, `prusa`, `moonraker`), `connected` and `state`. No addresses or
-access codes. The `id` matches `printer_id` on the prints. `trays` lists the Spoolman spools linked to the printer's
-Canvas slots (empty for printers without slots or links).
+access codes. While a printer is disconnected, `offline_reason` says why as a short code — `refused`, `timeout`,
+`unreachable`, `auth`, `silent` (no status for the protocol's liveness window) or `error` — and `offline_since` is the
+POSIX time the outage began; both are `null` while `connected` is true (and before the first attempt). The `id` matches
+`printer_id` on the prints. `gcode_pauses` are the slicer's pauses for the file on the
+bed (`layer` is 0-based, `z` the height, `pct` the slicer's own time position in percent, or `null` when the file has
+no usable time map) and `gcode_layers` the file's layer total, so a client can place the marks on a progress bar; both
+are empty/`null` when Spooler never saw the file (a slicer-direct print). `trays` lists the
+Spoolman spools linked to the printer's Canvas slots (empty for printers without slots or links).
 
 ```json
 {
   "items": [{
     "id": "42b27b5a…", "name": "CC2", "type": "cc2", "connected": true, "state": "idle",
+    "offline_reason": null, "offline_since": null,
+    "gcode_pauses": [{"layer": 26, "z": "5.2", "pct": 29.0}], "gcode_layers": 40,
     "trays": [{
       "tray_id": 0, "spool_id": 12, "name": "Elegoo PETG Pro", "material": "PETG", "vendor": "Elegoo",
       "color_hex": "#FF0000", "remaining_g": 412.0, "total_g": 1000.0, "remaining_pct": 41,

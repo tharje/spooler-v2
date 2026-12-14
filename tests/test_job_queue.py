@@ -3,6 +3,7 @@ idle printer, and confirm_plate_cleared's upload+start."""
 
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -551,6 +552,34 @@ def test_confirm_plate_cleared_leaves_job_assigned_when_start_fails(tmp_path):
         run(job_queue.confirm_plate_cleared("p1"))
     job = job_queue.list_jobs()[0]
     assert job["status"] == "assigned" and job["error"]
+    assert printer._pending_job_id is None and printer._pending_owner is None
+
+
+def test_confirm_clears_the_pending_ids_on_an_unexpected_error(tmp_path):
+    printer = FakePrinter("p1")
+    state.printers["p1"] = printer
+    job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
+    job_queue.assign_ready_jobs()
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    printer.upload_file = boom
+    with pytest.raises(RuntimeError):
+        run(job_queue.confirm_plate_cleared("p1"))
+    assert printer._pending_job_id is None and printer._pending_owner is None
+
+
+def test_expire_clears_the_pending_ids_of_a_print_that_never_started(tmp_path):
+    _printing_on_p1(tmp_path)
+    printer = state.printers["p1"]
+    job = job_queue.list_jobs()[0]
+    assert printer._pending_job_id == job["id"]
+
+    job_queue.expire_unstarted(now=time.time() + job_queue.START_TIMEOUT_S + 1)
+
+    assert job_queue.list_jobs()[0]["status"] == "error"
+    assert printer._pending_job_id is None and printer._pending_owner is None
 
 
 def test_queued_file_keeps_its_print_info_for_the_start_dialog(tmp_path):
@@ -652,34 +681,6 @@ def test_queue_upload_route_takes_its_query():
     h._json = lambda body, code=200: calls.append((code, body))
     h.do_POST()
     assert calls == ["print.queue", "upload"]
-
-
-def _run_queue_js(script: str, fn_name: str = "_jobAddedText") -> str:
-    """Run one function from public/app-queue.js under node."""
-    import re
-    import shutil
-    import subprocess
-    from pathlib import Path
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
-    src = (Path(__file__).resolve().parent.parent / "public" / "app-queue.js").read_text()
-    fn = re.search(rf"function {fn_name}\(.*?\n\}}\n", src, re.S).group(0)
-    out = subprocess.run([node, "-e", fn + script], capture_output=True, text=True, timeout=20)
-    assert out.returncode == 0, out.stderr
-    return out.stdout.strip()
-
-
-def test_queue_list_shows_who_added_the_job():
-    out = _run_queue_js("""
-      console.log(JSON.stringify([
-        _jobAddedText({owner: "anna", added_at: "2026-11-16T20:23:00"}).startsWith("Added by anna · "),
-        _jobAddedText({owner: "anna", added_at: "garbage"}),
-        _jobAddedText({owner: null, added_at: "2026-11-16T20:23:00"}).startsWith("Added "),
-        _jobAddedText({owner: null, added_at: ""}),
-      ]));
-    """)
-    assert out == '[true,"Added by anna",true,""]'
 
 
 def test_jobs_keep_their_owner_in_the_list(tmp_path):
@@ -997,83 +998,3 @@ def test_loaded_spools_uses_the_slots_or_else_the_spools_location(monkeypatch):
     monkeypatch.setattr(state, "tray_map", {"b": {"0": 6, "1": None}})
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("a"))] == [5]
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("b"))] == [6]
-
-
-# ── when the jobs should be done (queueSchedule in app-queue.js) ─────────────
-
-def _schedule(jobs, printers, now=0):
-    import json
-    out = _run_queue_js(f"""
-      const r = queueSchedule({json.dumps(jobs)}, {json.dumps(printers)}, {now});
-      console.log(JSON.stringify(r));""", "queueSchedule")
-    return json.loads(out)
-
-
-def _qjob(id, secs, status="queued", printer_type="cc1", printer_id=None, assigned=None, quantity=1):
-    return {"id": id, "status": status, "printer_type": printer_type, "printer_id": printer_id,
-            "assigned_printer_id": assigned, "quantity": quantity, "print_info": {"print_time": secs}}
-
-
-def test_the_schedule_runs_the_queue_after_the_print_on_now():
-    printers = {"cc1": {"id": "cc1", "printer_type": "cc1", "state": "printing", "time_remaining": 600}}
-    jobs = [_qjob("p", 3600, "printing", assigned="cc1"), _qjob("a", 1000), _qjob("b", 2000, quantity=2)]
-    r = _schedule(jobs, printers)
-    assert r["jobs"]["p"]["end"] == 600_000
-    assert r["jobs"]["a"]["end"] == 1_600_000 and r["jobs"]["b"]["end"] == 5_600_000
-    assert r["printers"]["cc1"] == {"count": 2, "secs": 5000, "end": 5_600_000, "unsure": False}
-
-
-def test_a_job_any_printer_can_take_goes_to_the_one_free_first():
-    printers = {"x": {"id": "x", "printer_type": "cc1", "state": "printing", "time_remaining": 3000},
-                "y": {"id": "y", "printer_type": "cc1", "state": "idle"},
-                "z": {"id": "z", "printer_type": "cc2", "state": "idle"},
-                "off": {"id": "off", "printer_type": "cc1", "state": "offline", "connected": False}}
-    jobs = [_qjob("a", 1000), _qjob("b", 1000), _qjob("c", 1000, printer_id="off"), _qjob("d", 500, printer_type="cc2")]
-    r = _schedule(jobs, printers)
-    assert r["jobs"]["a"] == {"printer": "y", "end": 1_000_000}
-    assert r["jobs"]["b"] == {"printer": "y", "end": 2_000_000}       # y is still free before x
-    assert "c" not in r["jobs"]                                         # its printer is offline
-    assert r["jobs"]["d"] == {"printer": "z", "end": 500_000}
-
-
-def test_a_job_without_a_print_time_makes_the_rest_unsure():
-    printers = {"cc1": {"id": "cc1", "printer_type": "cc1", "state": "idle"}}
-    r = _schedule([_qjob("a", 0), _qjob("b", 100)], printers)
-    assert r["jobs"]["a"]["end"] is None and r["jobs"]["b"]["end"] is None
-    assert r["printers"]["cc1"]["unsure"] is True and r["printers"]["cc1"]["secs"] == 100
-
-
-# ── the filament and printer filters (queueFiltered in app-queue.js) ─────────
-
-def test_the_queue_filters_by_filament_printer_and_project():
-    import json
-    import re
-    import shutil
-    import subprocess
-    from pathlib import Path
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
-    src = (Path(__file__).resolve().parent.parent / "public" / "app-queue.js").read_text()
-    fns = "".join(re.search(rf"function {n}\(.*?\n\}}\n", src, re.S).group(0)
-                  for n in ("_usedTools", "_jobMaterials", "_jobForPrinter", "queueFiltered"))
-    jobs = [
-        {"id": "a", "status": "queued", "material": "petg", "printer_type": "cc1", "printer_id": None,
-         "assigned_printer_id": None, "project": "Garmin"},
-        {"id": "b", "status": "queued", "material": None, "printer_type": None, "printer_id": "cc2",
-         "assigned_printer_id": None, "print_info": {"color_map": [{"name": "PLA", "g": 5}, {"name": "TPU", "g": 0}]}},
-        {"id": "c", "status": "printing", "material": None, "gcode_filament_type": "PETG", "printer_type": "cc1",
-         "printer_id": None, "assigned_printer_id": "cc1"},
-        {"id": "d", "status": "done", "material": "PLA", "printer_type": None, "printer_id": None,
-         "assigned_printer_id": "cc2"},
-    ]
-    script = fns + f"""
-      const printers = {{cc1: {{id: "cc1", printer_type: "cc1"}}, cc2: {{id: "cc2", printer_type: "cc2"}}}};
-      const jobs = {json.dumps(jobs)};
-      const ids = (...a) => queueFiltered(jobs, ...a).map(j => j.id).join("");
-      console.log(JSON.stringify([ids(null, "PETG", ""), ids(null, "PLA", ""), ids(null, "TPU", ""),
-        ids(null, "", "cc1"), ids(null, "", "cc2"), ids("Garmin", "PETG", "cc1"), ids(null, "PLA", "cc1")]));"""
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
-    assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == ["ac", "bd", "", "ac", "bd", "a", ""]
-

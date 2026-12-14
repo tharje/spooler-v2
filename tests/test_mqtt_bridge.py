@@ -1493,6 +1493,19 @@ async def test_flipping_the_notification_feature_reannounces_the_sensor(broker, 
     assert json.loads(cfg.payload)["device_class"] == "enum"
 
 
+def test_every_discovered_entity_in_a_domain_has_a_unique_name(monkeypatch):
+    """HA derives the entity id from the name, so two entities of one domain
+    with the same name become `_2` twins — the two "Filament used" sensors did.
+    A fresh install must never get that pair."""
+    d = _register_printer(monkeypatch, canvas_info=CANVAS_INFO).to_dict()
+    names = {}
+    for topic, raw in mqtt_bridge._discovery_messages("p1", d):
+        domain = topic.split("/")[1]
+        names.setdefault(domain, []).append(json.loads(raw)["name"])
+    for domain, found in names.items():
+        assert len(found) == len(set(found)), f"{domain} has duplicate names: {found}"
+
+
 def test_discovery_config_is_ha_quality():
     """Units, device classes, state classes and icons: HA should render every
     entity as a first-class citizen — duration switchable in more-info,
@@ -1511,6 +1524,8 @@ def test_discovery_config_is_ha_quality():
     assert fg["device_class"] == "weight" and fg["state_class"] == "total_increasing"
     fm = payloads["sensor/filament_mm"]
     assert fm["state_class"] == "total_increasing" and fm["icon"] == "mdi:tape-measure"
+    # the two filament sensors must not share a name (HA appends _2 to the second)
+    assert fm["name"] == "Filament used (mm)" and fg["name"] == "Filament used"
     assert payloads["sensor/time_remaining"]["icon"] == "mdi:timer"
     assert payloads["sensor/speed_factor"]["icon"] == "mdi:speedometer"
     assert payloads["sensor/firmware_version"]["icon"] == "mdi:chip"

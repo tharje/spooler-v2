@@ -10,7 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "docker-tags.sh"
-IMG = "ghcr.io/tharje/spooler-v2"
+IMG = "ghcr.io/spooler-v2/spooler-v2"
+OLD_IMG = "ghcr.io/tharje/spooler-v2"
 pytestmark = pytest.mark.skipif(not shutil.which("bash"), reason="bash is not installed")
 
 
@@ -66,7 +67,7 @@ def test_the_workflow_uses_the_script_and_triggers_on_tags_and_main_only():
 
 
 def test_changelog_top_entry_is_what_the_tag_check_reads():
-    top = json.loads((ROOT / "public" / "changelog.json").read_text())[0]["version"]
+    top = json.loads((ROOT / "changelog.json").read_text())[0]["version"]
     assert isinstance(top, str) and top
 
 
@@ -75,7 +76,7 @@ def test_current_changelog_version_is_a_valid_tag():
     v<top changelog version> passes the check and a pre-release never gets :latest."""
     import json
     from pathlib import Path
-    top = json.loads((Path(__file__).resolve().parent.parent / "public" / "changelog.json").read_text())[0]["version"]
+    top = json.loads((Path(__file__).resolve().parent.parent / "changelog.json").read_text())[0]["version"]
     code, out, err = tags(f"refs/tags/v{top}", f"v{top}", top)
     assert code == 0, err
     if "-" in top:
@@ -90,3 +91,18 @@ def test_publishing_waits_for_the_image_smoke_test():
     assert "scripts/docker-smoke-test.sh" in wf
     assert "needs: [test, smoke]" in wf
     assert (ROOT / "scripts" / "docker-smoke-test.sh").exists()
+
+
+def test_the_old_image_keeps_getting_releases_built_as_the_old_image():
+    """#214: installs on ghcr.io/tharje/spooler-v2 keep updating for the transition, and an
+    image published there says it is the old one, so it shows the "Spooler has moved" notice."""
+    wf = (ROOT / ".github" / "workflows" / "docker.yml").read_text()
+    assert OLD_IMG in wf
+    assert "OLD_IMAGE_TOKEN" in wf
+    assert "SPOOLER_IMAGE=" + OLD_IMG in wf
+
+
+def test_the_old_image_is_published_only_from_the_real_repository():
+    """A fork has no token for the old image; it must not try, or fail, to publish there."""
+    wf = (ROOT / ".github" / "workflows" / "docker.yml").read_text()
+    assert "github.repository == 'spooler-v2/spooler-v2'" in wf

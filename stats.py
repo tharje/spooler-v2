@@ -257,7 +257,8 @@ CATEGORY_LABELS = {
     "system": "System error", "filament_feed": "Filament feed problem", "filament_tangle": "Filament tangled",
     "user": "Stopped by the user", "unknown": "Cause not known",
 }
-INITIATOR_LABELS = {"spooler": "Spooler", "printer": "The printer itself", "unknown": "Printer screen, app or unknown"}
+INITIATOR_LABELS = {"spooler": "Spooler", "printer": "The printer itself", "gcode": "Planned in the g-code",
+                    "unknown": "Printer screen, app or unknown"}
 
 
 def _label(table: dict, value):
