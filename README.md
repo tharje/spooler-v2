@@ -20,7 +20,7 @@ Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** print
 - **Every printer on one screen** – live camera, progress, layer, time left, temperatures and the filament used so far, with pause, resume, stop, speed and light
 - **A print queue** – line up g-code files for a printer or a printer type, see when each will be done, and start the next one when the plate is clear. A list or a kanban board
 - **Print requests** – family and friends ask for a print with a link or a model file, from inside Spooler or from a public request page, and follow it until it is printed
-- **Straight from the slicer** – OrcaSlicer, Elegoo Slicer, PrusaSlicer, Bambu Studio and Cura can send files directly into the queue
+- **Straight from the slicer** – OrcaSlicer, Elegoo Slicer, PrusaSlicer, and Cura through its OctoPrint plugin, can send files directly into the queue
 - **Filament that adds up** – Canvas slots and single spools linked to [Spoolman](https://github.com/Donkie/Spoolman), with the grams each print used deducted from the right spool, and a warning when the loaded filament doesn't match the job
 - **History and statistics** – every print with the picture taken when it ended, success rate, print time and filament per day, printer and material, CSV export
 - **Notifications** – browser push, ntfy, Telegram, Discord or a webhook, optionally with a camera picture
@@ -266,7 +266,7 @@ Switch it on under Settings → **Features** → *Print queue*, then open **Queu
 
 ## Upload from slicer
 
-Off by default (Settings → **Features** → *Upload from slicer*). Send files from OrcaSlicer, Elegoo Slicer, PrusaSlicer, Bambu Studio or Cura straight into the queue:
+Off by default (Settings → **Features** → *Upload from slicer*). Send files from OrcaSlicer, Elegoo Slicer, PrusaSlicer, or Cura (through its OctoPrint connection plugin) straight into the queue:
 
 1. Create an API key with the scope **Upload to the queue** under Settings → **API access**.
 2. In the slicer, add Spooler as a physical printer with Host Type **Octo/Klipper** (OctoPrint), the URL `http://<spooler>:8080/octoprint` and that API key.

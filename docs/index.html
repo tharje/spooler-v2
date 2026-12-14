@@ -4,15 +4,94 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Spooler – self-hosted dashboard for Elegoo Centauri Carbon (CC1 &amp; CC2)</title>
-<meta name="description" content="Monitor several Elegoo Centauri Carbon printers from one browser tab or your phone: live camera, notifications with pictures, Spoolman filament tracking, print history and service reminders. Free, open source, runs on your own server.">
+<title>Spooler – self-hosted Elegoo Centauri Carbon dashboard</title>
+<meta name="description" content="Run your Elegoo Centauri Carbon (CC1 &amp; CC2) printers from one tab: live camera, print queue, Spoolman filament tracking, notifications. Free, open source.">
 <link rel="canonical" href="https://spooler-v2.github.io/spooler-v2/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Spooler – self-hosted dashboard for Elegoo Centauri Carbon">
+<meta property="og:title" content="Spooler – self-hosted Elegoo Centauri Carbon dashboard">
 <meta property="og:description" content="Several printers in one tab, live camera, notifications with pictures, Spoolman filament tracking. Free and open source.">
 <meta property="og:url" content="https://spooler-v2.github.io/spooler-v2/">
 <meta property="og:image" content="https://spooler-v2.github.io/spooler-v2/images/dashboard.png">
 <meta name="twitter:card" content="summary_large_image">
+<!-- Structured data for search engines. The FAQ mirrors the Questions section below: change both together. -->
+<script type="application/ld+json">
+[
+ {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Spooler",
+  "description": "Self-hosted dashboard and print queue for Elegoo Centauri Carbon (CC1 and CC2) 3D printers, with live camera, Spoolman filament tracking, print requests and notifications.",
+  "url": "https://spooler-v2.github.io/spooler-v2/",
+  "image": "https://spooler-v2.github.io/spooler-v2/images/dashboard.png",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Linux, Docker",
+  "offers": {
+   "@type": "Offer",
+   "price": "0",
+   "priceCurrency": "USD"
+  },
+  "isAccessibleForFree": true,
+  "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+  "sameAs": [
+   "https://github.com/spooler-v2/spooler-v2"
+  ]
+ },
+ {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+   {
+    "@type": "Question",
+    "name": "Does it need internet or an account?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "No. Everything runs on your own network. Internet is only used for optional things you switch on yourself, such as push or Telegram notifications."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Does it replace Spoolman?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "No, it works with it. Spoolman keeps your spool inventory, and Spooler tells it how much each print used. The Docker setup starts both."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Can I use it on my phone?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Yes. Open it in the phone's browser and choose Add to Home Screen. Use HTTPS (port 8443, or Tailscale serve) for the full app experience."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Is it safe to leave on?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "It is password protected, supports HTTPS and uses scoped API keys. Do not expose it directly to the internet; use a VPN such as Tailscale for access from outside your home."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Is it affiliated with ELEGOO?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "No. Spooler is an independent project. ELEGOO and Centauri Carbon are trademarks of their respective owners."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Something does not work. What do I do?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Use Report bug in the footer of Spooler; it prepares a GitHub issue with your printer model and firmware and leaves out addresses and secrets."
+    }
+   }
+  ]
+ }
+]
+</script>
 <style>
   /* Colours taken from Spooler's own interface (public/style.css) */
   :root {
@@ -84,7 +163,7 @@
 
   <div class="hero">
     <h1>A self-hosted dashboard for your Elegoo Centauri Carbon printers</h1>
-    <p class="lead">See all your Centauri Carbon (CC1 and CC2) printers in one browser tab or on your phone. Live camera, a print queue, print requests from family and friends, filament tracking with Spoolman, notifications with a picture and a history of every print. Free, open source, and nothing leaves your network.</p>
+    <p class="lead">See all your Centauri Carbon (CC1 and CC2) printers in one browser tab or on your phone. Live camera, a print queue for one printer or a small print farm, print requests from family and friends, filament tracking with Spoolman, notifications with a picture and a history of every print. Free, open source, and nothing leaves your network.</p>
     <a class="btn primary" href="#install">Install in two commands</a>
     <a class="btn ghost" href="demo/">Try the demo</a>
     <a class="btn ghost" href="https://github.com/spooler-v2/spooler-v2">View on GitHub</a>
@@ -109,7 +188,7 @@
     <div class="grid">
       <div class="card"><h3>Live status and camera</h3><p>Idle, preparing, printing, paused, done, failed, with the cause and error code when a print stops. MJPEG camera behind login.</p></div>
       <div class="card"><h3>Progress and control</h3><p>Layer count, percentage, time left. Pause, resume, stop, print speed and the light. Upload and start files from the browser.</p></div>
-      <div class="card"><h3>Print queue</h3><p>Queue files for a printer type or one printer, next job at the top, and change the order with ▲▼. Each job shows the slicer's preview picture, print time and filament. A job waits for a free printer and starts only when you say the plate is clear, with the filament slot and bed levelling picked in the start dialog. It then shows as printing, and done, error or stopped when the print is over. A short note says what to remember about a job, projects get their own colour to filter by, and a reference number (an order number, say) follows the job into the print history. A job warns when the spool in its printer is the wrong material or too light for it, and asks before it starts with the wrong material. Slicers can send files straight into the queue's Inbox. Each job says when it should be done, and a finished one can be marked OK or failed or printed again with one tap. The board view shows it all as columns: drag a job onto a printer to start it.</p></div>
+      <div class="card"><h3>Print queue</h3><p>Queue files for a printer type or one printer, next job at the top, and change the order with ▲▼. Each job shows the slicer's preview picture, print time and filament. A job waits for a free printer and starts only when you say the plate is clear, with the filament slot and bed levelling picked in the start dialog. It then shows as printing, and done, error or stopped when the print is over. A short note says what to remember about a job, projects get their own colour to filter by, and a reference number (an order number, say) follows the job into the print history. A job warns when the spool in its printer is the wrong material or too light for it, and asks before it starts with the wrong material. Slicers that can send to OctoPrint (OrcaSlicer, Elegoo Slicer, PrusaSlicer, and Cura through its OctoPrint plugin) can send files straight into the queue's Inbox. Each job says when it should be done, and a finished one can be marked OK or failed or printed again with one tap. The board view shows it all as columns: drag a job onto a printer to start it.</p></div>
       <div class="card"><h3>Print requests</h3><p>Family and friends ask for a print with a link, model files or pictures, inside Spooler or on a public request page without a login. Requests land in the queue's Inbox, where you approve or decline them and add the g-code, and they can follow their request until it is printed.</p></div>
       <div class="card"><h3>Filament tracking</h3><p>Live grams per print, Canvas slots linked to Spoolman, a retry queue if Spoolman is unreachable, and low spool warnings. A printer that reports no extrusion is booked with the slicer's estimate.</p></div>
       <div class="card"><h3>History and statistics</h3><p>Every print with the picture taken when it ended, per period and printer, reference numbers and CSV export.</p></div>
