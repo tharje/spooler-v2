@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, isStale, model, needsMidPrintChoice, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
+import { ago, cameraSrc, doneAt, duration, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, type LastPrintEntry } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -110,7 +110,13 @@ describe('doneAt', () => {
 
 describe('model and camera', () => {
 	it('names the machine and its firmware', () => {
-		expect(model(printer())).toBe('Centauri Carbon 2 · fw V1.1.25');
+		expect(model(printer())).toBe('Centauri Carbon 2');   // the firmware only shows untested
+		expect(model(printer({ attrs: { Model: 'Centauri Carbon 2' } }))).toBe('Centauri Carbon 2');
+		expect(fullName(printer())).toBe('Elegoo Centauri Carbon 2');
+		expect(fullName(printer({ attrs: {} }))).toBe('CC2');   // no vendor on a bare type fallback
+		expect(fullName(printer({ attrs: { Model: 'Voron 2.4' }, printer_type: 'moonraker' }))).toBe('Voron 2.4');
+		expect(shortName(printer())).toBe('CC2');
+		expect(shortName(printer({ attrs: { Model: 'Voron 2.4' }, printer_type: 'moonraker' }))).toBe('Voron 2.4');
 		expect(model(printer({ attrs: {}, firmware_version: null }))).toBe('CC2');
 	});
 
@@ -138,6 +144,20 @@ describe('filament and speed', () => {
 		expect(speed(printer({ printer_type: 'cc2', status: { SpeedFactor: 130 } }))).toBe(130);
 		expect(speed(printer({ printer_type: 'cc1', status: { PrintInfo: { PrintSpeedPct: 50 } } }))).toBe(50);
 		expect(speed(printer({ status: {} }))).toBe(100);
+	});
+
+	it('applies the speed factor to the move speed the printer reports', () => {
+		// The firmware's PrintSpeed is the move's feed before the factor: 80 mm/s at 160 % is 128.
+		expect(effectiveSpeed(printer({ printer_type: 'cc2', status: { PrintSpeed: 80, SpeedFactor: 160 } }))).toBe(128);
+		expect(effectiveSpeed(printer({ printer_type: 'cc2', status: { PrintSpeed: 80, SpeedFactor: 75 } }))).toBe(60);
+		expect(effectiveSpeed(printer({ printer_type: 'cc2', status: { SpeedFactor: 100 } }))).toBeNull();
+	});
+
+	it('sends a speed only for a stop the user moved to', () => {
+		// A click on the thumb commits the stop it already showed; a keyboard step has no start.
+		expect(speedPicked(1, 1)).toBe(false);
+		expect(speedPicked(1, 2)).toBe(true);
+		expect(speedPicked(null, 1)).toBe(true);
 	});
 });
 
@@ -285,5 +305,62 @@ describe('stale data', () => {
 	});
 	it('says how long ago in s, m and h', () => {
 		expect([ago(5), ago(200), ago(7200), ago(-4)]).toEqual(['5s ago', '3m ago', '2h ago', '0s ago']);
+	});
+});
+
+describe('lastPrint', () => {
+	// The idle card shows the newest finished print for its printer, in the running card's slots.
+	const now = new Date(2026, 11, 14, 15, 30);
+	const entry = (over: Partial<LastPrintEntry> = {}): LastPrintEntry => ({
+		printer_id: 'cc2-1',
+		filename: 'dragon.gcode',
+		timestamp: '2026-12-14T09:40:00',
+		end_state: 'complete',
+		print_time_s: 5400,
+		current_layer: 120,
+		total_layers: 120,
+		filament_g: 42.25,
+		...over
+	});
+
+	it('is null when the printer has no history', () => {
+		expect(lastPrint([], 'cc2-1', now)).toBeNull();
+		expect(lastPrint([entry({ printer_id: 'other' })], 'cc2-1', now)).toBeNull();
+	});
+
+	it('takes the newest entry for its own printer (history is newest first)', () => {
+		const older = entry({ filename: 'older.gcode', timestamp: '2026-12-13T10:00:00' });
+		const other = entry({ printer_id: 'p2', filename: 'elsewhere.gcode' });
+		expect(lastPrint([entry(), older, other], 'cc2-1', now)?.filename).toBe('dragon.gcode');
+	});
+
+	it('fills the three slots and the filament row', () => {
+		// The time is local, so it is built the same way the card does (as doneAt's test).
+		const time = new Date(2026, 11, 14, 9, 40).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		expect(lastPrint([entry()], 'cc2-1', now)).toEqual({
+			filename: 'dragon.gcode',
+			result: 'Completed',
+			when: time,
+			elapsed: '1h 30m',
+			layers: '120 / 120',
+			filament: '42.3 g'
+		});
+	});
+
+	it('shows the day rather than the time for an older print', () => {
+		const day = new Date(2026, 11, 2).toLocaleDateString([], { month: 'short', day: 'numeric' });
+		expect(lastPrint([entry({ timestamp: '2026-12-02T21:40:00' })], 'cc2-1', now)?.when).toBe(day);
+	});
+
+	it('names a cancelled or failed finish, and falls back to completed for old entries', () => {
+		expect(lastPrint([entry({ end_state: 'cancelled' })], 'cc2-1', now)?.result).toBe('Cancelled');
+		expect(lastPrint([entry({ end_state: 'error' })], 'cc2-1', now)?.result).toBe('Error');
+		expect(lastPrint([entry({ end_state: null, completed: true })], 'cc2-1', now)?.result).toBe('Completed');
+		expect(lastPrint([entry({ end_state: null, completed: false })], 'cc2-1', now)?.result).toBe('');
+	});
+
+	it('leaves slots empty instead of inventing zeros', () => {
+		const bare = lastPrint([entry({ print_time_s: 0, current_layer: null, total_layers: null, filament_g: 0, timestamp: undefined })], 'cc2-1', now);
+		expect(bare).toMatchObject({ elapsed: null, layers: null, filament: null, when: null, filename: 'dragon.gcode' });
 	});
 });

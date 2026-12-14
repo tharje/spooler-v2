@@ -10,7 +10,9 @@
 	import FileBrowser from '#lib/spooler/FileBrowser.svelte';
 	import PrintOptions from '#lib/spooler/PrintOptions.svelte';
 	import AddPrinterDialog from '#lib/spooler/AddPrinterDialog.svelte';
+	import { gridMin } from '#lib/spooler/printer-layout.js';
 	import { live } from '#lib/spooler/live.svelte.js';
+	import { history } from '#lib/spooler/history.svelte.js';
 	import { queueCounts } from '#lib/spooler/nav.svelte.js';
 	import { requests } from '#lib/spooler/requests.svelte.js';
 	import { inboxCount } from '#lib/spooler/requests.js';
@@ -37,24 +39,36 @@
 		const t = setInterval(() => (now = new Date()), 10_000);
 		return () => clearInterval(t);
 	});
+	// The printer cards show the last finished print while idle; one fetch, kept
+	// current by the live history messages (see history.svelte.ts).
+	onMount(() => {
+		if (!history.loaded) history.load();
+	});
 	const today = $derived(now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }));
 	const clock = $derived(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
 	const loginUrl = `${resolve('/login')}?next=${encodeURIComponent(resolve('/'))}`;
+
+	// Fewer, roomier cards rather than squeezed ones: the grid's smallest column follows the count.
+	// auto-fit (not auto-fill) lets a lone card fill the row.
+	const gridCols = $derived(
+		gridMin(printers.length) === 420
+			? 'grid-cols-[repeat(auto-fit,minmax(min(100%,420px),1fr))]'
+			: 'grid-cols-[repeat(auto-fit,minmax(min(100%,560px),1fr))]'
+	);
 </script>
 
-<header class="mb-4 flex items-center gap-3 md:mb-6">
-				<div class="min-w-0">
+<header class="mb-4 flex flex-wrap items-end gap-3 md:mb-6">
+				<div class="min-w-0 flex-1">
 					<h1 class="text-xl font-semibold tracking-tight md:text-2xl">Printers</h1>
-					<p class="text-muted-foreground truncate text-sm first-letter:uppercase">
+					<p class="text-muted-foreground text-sm first-letter:uppercase">
 						{today} · <time class="tabular-nums">{clock}</time>{#if !printers.length} · {live.connected ? 'no printers yet' : 'connecting…'}{/if}
 					</p>
 				</div>
-				<div class="flex-1"></div>
-				<div class="flex items-center gap-2 md:gap-3">
+				<div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end md:gap-3">
 					{#if !live.connected}
 						<Badge variant="outline" class="hidden gap-1.5 border-warning/40 text-warning md:flex"><WifiOff class="size-3.5" />Reconnecting</Badge>
 					{/if}
-					{#if canManage}
+					{#if printers.length === 0 && canManage}
 						<Button variant="outline" disabled={live.scanning} onclick={() => (live.addPrinter = { scan: true })} aria-label="Discover"><Search /><span class="hidden sm:inline">{live.scanning ? 'Scanning…' : 'Discover'}</span></Button>
 						<Button onclick={() => (live.addPrinter = {})} aria-label="Add printer"><Plus /><span class="hidden sm:inline">Add printer</span></Button>
 					{/if}
@@ -81,10 +95,24 @@
 				{/each}
 			</div>
 
-			<!-- As many columns as fit, each card at least 340 px wide: three on a common laptop screen. -->
-			<div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,340px),1fr))] gap-4">
-				{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
-			</div>
+			<!-- As many columns as fit, each card at least 560 px (420 with four or more printers),
+			     so cards are roomy instead of squeezed. -->
+			{#if printers.length}
+				<div class="grid items-start gap-4 {gridCols}">
+					{#each printers as p (p.id)}<PrinterCard {p} spools={live.spools} />{/each}
+				</div>
+			{:else if live.connected}
+				<Card.Root class="border border-dashed bg-transparent ring-0">
+					<Card.Content class="items-center gap-1.5 py-10 text-center">
+						<Printer class="text-muted-foreground size-8" />
+						<div class="font-medium">No printers yet</div>
+						<p class="text-muted-foreground max-w-md text-sm">
+							{#if canManage}Use Discover or Add printer above, or add{:else}Add{/if} one in
+							<a class="whitespace-nowrap underline underline-offset-2 hover:no-underline" href={resolve('/settings/printers')}>Settings → Printers</a>.
+						</p>
+					</Card.Content>
+				</Card.Root>
+			{/if}
 
 
 <SpoolPicker />
