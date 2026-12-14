@@ -110,11 +110,14 @@ MARKER_NAME = ".spooler-plugin"
 
 
 def _without_path(message: str, path: Path) -> str:
-    """Replace a plugin's absolute path with its directory name.
+    """Replace a plugin's absolute path (and its resolved form) with its name.
 
     Records and the diagnostics report are pasted into public issues, and an
-    absolute path can carry a user name."""
-    return message.replace(str(path), path.name)
+    absolute path can carry a user name. A symlinked plugins directory appears
+    both ways depending on who resolved it."""
+    for raw in {str(path), str(path.resolve())}:
+        message = message.replace(raw, path.name)
+    return message
 
 
 def _register(handlers: list, handler) -> Callable[[], None]:
@@ -145,9 +148,12 @@ class LoadedPlugin:
     core: Core | None = None
     state: PluginState = PluginState.INSTALLED
     handlers: dict[str, list] = field(default_factory=dict)
-    failures: int = 0
+    #: Consecutive failures per handler (a handler's success clears only its own),
+    #: so one always-failing handler is not hidden by another that succeeds.
+    failures: dict[object, int] = field(default_factory=dict)
     tasks: set[asyncio.Future | concurrent.futures.Future] = field(default_factory=set)
     error: str | None = None
+    error_key: object | None = None
     suspended_reason: str | None = None
     last_printer_change: dict[str, float] = field(default_factory=dict)
 
@@ -228,11 +234,13 @@ class PluginHost:
         duplicate id, a broken requirement), so it has no `LoadedPlugin`.
         A `started` plugin's `error` is None: a failure that the next call
         cleared is not its state."""
-        known = {p.manifest.directory for p in self.plugins.values()}
+        plugins = list(self.plugins.values())
+        errors = list(self.errors)
+        known = {p.manifest.directory for p in plugins}
         refused = [
             {"id": None, "directory": path.name, "state": "refused",
              "error": _without_path(message, path)}
-            for path, message in self.errors if path not in known
+            for path, message in errors if path not in known
         ]
         return {
             "plugins": [
@@ -246,7 +254,7 @@ class PluginHost:
                     "error": _without_path(p.error, p.manifest.directory) if p.error else None,
                     "suspended_reason": p.suspended_reason,
                 }
-                for p in self.plugins.values()
+                for p in plugins
             ],
             "refused": refused,
         }
@@ -395,7 +403,7 @@ class PluginHost:
                 loop.run_in_executor(PLUGIN_EXECUTOR, fn, *args), timeout)
         except TimeoutError:
             if plugin is not None and self._failed(
-                    plugin, f"{getattr(fn, '__name__', fn)} timed out after {timeout:g}s"):
+                    plugin, f"{getattr(fn, '__name__', fn)} timed out after {timeout:g}s", fn):
                 await self._disable(plugin, "a start step timed out")
             raise
 
@@ -510,26 +518,29 @@ class PluginHost:
                 if asyncio.iscoroutine(result):
                     await asyncio.wait_for(result, timeout)
         except TimeoutError:
-            if self._failed(loaded, f"a handler timed out after {timeout:g}s"):
+            if self._failed(loaded, f"a handler timed out after {timeout:g}s", handler):
                 await self._disable(loaded, "repeated timeouts")
             raise
         except Exception as e:
-            if self._failed(loaded, f"{type(e).__name__}: {e}"):
+            if self._failed(loaded, f"{type(e).__name__}: {e}", handler):
                 await self._disable(loaded, "repeated failures")
             raise
         else:
-            loaded.failures = 0
-            # A successful call clears a stale failure, but never the reason a
-            # plugin was disabled: the stop handler may well succeed after it.
-            if loaded.state in (STARTED, LOADED):
+            # A handler's own success clears its failures (and the error it set);
+            # another handler's run does not hide a broken one.
+            loaded.failures.pop(handler, None)
+            if loaded.error_key is handler:
                 loaded.error = None
+                loaded.error_key = None
 
-    def _failed(self, loaded: LoadedPlugin, reason: str) -> bool:
-        """Count a failure; True when the plugin should be disabled now."""
-        loaded.failures += 1
+    def _failed(self, loaded: LoadedPlugin, reason: str, key: object) -> bool:
+        """Count one handler's failure; True when the plugin should be disabled now."""
+        count = loaded.failures.get(key, 0) + 1
+        loaded.failures[key] = count
         loaded.error = reason
-        log.warning("[Plugins] %s: %s (%d/%d)", loaded.id, reason, loaded.failures, self.failure_limit)
-        return loaded.failures >= self.failure_limit and loaded.state in (STARTED, LOADED)
+        loaded.error_key = key
+        log.warning("[Plugins] %s: %s (%d/%d)", loaded.id, reason, count, self.failure_limit)
+        return count >= self.failure_limit and loaded.state in (STARTED, LOADED)
 
     async def _disable(self, loaded: LoadedPlugin, reason: str) -> None:
         """The breaker's path: stop delivery and tasks, then tell the plugin once.
@@ -541,15 +552,16 @@ class PluginHost:
         loaded.state = DISABLED
         if loaded.core is not None:
             loaded.core._suspended = True
+        failures = max(loaded.failures.values(), default=0)
         detail = loaded.error or reason
-        if loaded.failures:
-            message = (f"{loaded.id}: disabled after {loaded.failures} consecutive failures: {detail}")
+        if failures:
+            message = (f"{loaded.id}: disabled after {failures} consecutive failures: {detail}")
         else:
             message = f"{loaded.id}: disabled: {detail}"
         diagnostics.record(
             "plugin", "disabled", _without_path(message, loaded.manifest.directory))
         log.warning("[Plugins] %s disabled after %d consecutive failures (%s)",
-                    loaded.id, loaded.failures, reason)
+                    loaded.id, failures, reason)
         await self._run_control(loaded, "lifecycle:stop", {"reason": reason},
                                 timeout=self.short_timeout)
         self._cancel_tasks(loaded)
@@ -766,7 +778,12 @@ class PrintsAPI:
                 if asyncio.iscoroutine(result):
                     result.close()
             except Exception as e:
-                host._failed(loaded, f"{type(e).__name__}: {e}")
+                host._failed(loaded, f"{type(e).__name__}: {e}", handler)
+            else:
+                loaded.failures.pop(handler, None)
+                if loaded.error_key is handler:
+                    loaded.error = None
+                    loaded.error_key = None
 
         return prints.subscribe(adapter)
 

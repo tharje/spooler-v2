@@ -8,6 +8,7 @@ recorded.
 import asyncio
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 
@@ -172,6 +173,20 @@ async def test_a_failed_load_is_a_record_and_a_status_entry(plugins_root):
     assert "boom at import" in record["message"]
 
 
+async def test_a_plugin_error_never_carries_the_users_home(plugins_root):
+    secret = Path.home() / "private" / "orders.gcode"
+    make_plugin(plugins_root, entry=(
+        "def setup(core):\n"
+        f"    raise FileNotFoundError(2, 'No such file', {str(secret)!r})\n"))
+    h = make_host(plugins_root)
+
+    await h.load_all()
+
+    record = diagnostics.recent_records()[-1]
+    assert str(Path.home()) not in record["message"]
+    assert "<home>" in record["message"]
+
+
 async def test_the_breaker_is_a_record_and_a_disabled_status(plugins_root):
     entry = """
         def boom(payload):
@@ -228,12 +243,9 @@ async def test_a_cycle_leaves_every_plugin_it_breaks_visible(plugins_root):
 
     assert await h.load_all() == []
 
-    refused = {entry["directory"] for entry in h.status()["refused"]}
-    assert refused == {"alpha", "beta"}
-    recorded = [r["message"] for r in diagnostics.recent_records()
-                if r["subsystem"] == "plugin"]
-    assert any("alpha" in message for message in recorded)
-    assert any("beta" in message for message in recorded)
+    refused = {entry["directory"]: entry["error"] for entry in h.status()["refused"]}
+    assert set(refused) == {"alpha", "beta"}
+    assert "cycle" in refused["beta"] and "cannot start" in refused["alpha"]
 
 
 async def test_a_dependent_of_a_missing_plugin_is_visible_too(plugins_root):
@@ -297,6 +309,34 @@ async def test_a_running_plugin_does_not_keep_a_transient_failure(plugins_root):
 
     await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert h.status()["plugins"][0]["error"] is None
+
+
+async def test_one_handlers_success_does_not_hide_another_that_always_fails(plugins_root):
+    """The breaker counts per handler: a healthy event must not reset a broken one."""
+    entry = """
+        def fine(payload):
+            pass
+
+        def broken(payload):
+            raise RuntimeError("never works")
+
+        def setup(core):
+            core.on("event:print_started", fine)
+            core.on("event:print_paused", broken)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root, failure_limit=2)
+    await h.load_all()
+
+    for _ in range(2):
+        await h.dispatch("event:print_started", {"printer_id": "p1"})
+        await h.dispatch("event:print_paused", {"printer_id": "p1"})
+
+    assert h.plugins["example"].state == host_mod.DISABLED
+    assert "never works" in (h.status()["plugins"][0]["error"] or "")
+    disabled = [r for r in diagnostics.recent_records()
+                if r["subsystem"] == "plugin" and r["code"] == "disabled"]
+    assert len(disabled) == 1 and "never works" in disabled[0]["message"]
 
 
 async def test_a_lifecycle_failure_records_the_disable_once(plugins_root):
@@ -388,7 +428,7 @@ async def test_a_slow_sync_handler_does_not_delay_another_plugin(plugins_root):
     await h.dispatch("event:print_started", {"printer_id": "p1"})
     assert h.plugins["fast"].module.handled == [True]
     assert h.plugins["slow"].module.handled == []
-    assert h.plugins["slow"].failures == 1                # the timeout is counted
+    assert list(h.plugins["slow"].failures.values()) == [1]   # the timeout is counted
     assert time.monotonic() - started < 0.5
 
 
@@ -406,7 +446,7 @@ async def test_an_async_handler_gets_the_same_deadline(plugins_root):
     h = make_host(plugins_root, short_timeout=0.05)
     await h.load_all()
     await h.dispatch("event:print_started", {"printer_id": "p1"})
-    assert h.plugins["example"].failures == 1
+    assert h.plugins["example"].failures == {h.plugins["example"].module.slow: 1}
 
 
 # ── core reads, capabilities, activation ────────────────────────────────────

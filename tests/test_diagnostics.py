@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 
 import diagnostics
 import features
@@ -115,3 +116,12 @@ def test_plugin_status_is_redacted(monkeypatch):
     report = diagnostics.build_report(plugins=status)
 
     assert "10.0.0.5" not in report and "<ip>" in report
+
+
+def test_a_home_or_data_path_is_redacted(monkeypatch, tmp_path):
+    monkeypatch.setattr(diagnostics.persistence, "DATA_DIR", tmp_path)
+
+    out = diagnostics.redact(f"{Path.home()}/notes.gcode {tmp_path}/secret.db", [])
+
+    assert str(Path.home()) not in out and str(tmp_path) not in out
+    assert "<home>" in out and "<data>" in out

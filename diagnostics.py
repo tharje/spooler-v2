@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 
 import state
 from features import _auth_on, describe_all
@@ -96,6 +97,14 @@ def _known_secrets() -> list:
 def redact(text: str, secrets: list | None = None) -> str:
     for s in (secrets if secrets is not None else _known_secrets()):
         text = text.replace(s, "<redacted>")
+    # An absolute path in free text (a plugin error, a log line) can carry a user
+    # name; the data directory is the instance's own location.
+    data_dir = str(persistence.DATA_DIR)
+    if len(data_dir) > 2:
+        text = text.replace(data_dir, "<data>")
+    home = str(Path.home())
+    if len(home) > 2:
+        text = text.replace(home, "<home>")
     text = _COOKIE.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", text)
     text = _MAC.sub("<mac>", text)
     text = _IPV4.sub("<ip>", text)
@@ -150,13 +159,18 @@ def clear_records() -> None:
 
 
 def _record_lines(printer_ids: set[str] | None = None,
-                  labels: dict[str, str] | None = None) -> list[str]:
+                  labels: dict[str, str] | None = None,
+                  include_plugins: bool = True) -> list[str]:
     """One line per record; `printer_ids` follows the report's printer filter
     (global records with no printer stay). With `labels`, a printer id is
     shown as its report-local name (`printer_1`), never raw, and records for
-    printers outside the labels are left out. None = every printer, raw id."""
+    printers outside the labels are left out. None = every printer, raw id.
+    `include_plugins=False` leaves out plugin records: their messages can name
+    files or printers the caller may not see."""
     lines = []
     for r in recent_records():
+        if not include_plugins and r["subsystem"] == "plugin":
+            continue
         pid = r["printer_id"]
         if printer_ids is not None and pid is not None and pid not in printer_ids:
             continue
@@ -189,7 +203,8 @@ def printer_summary(p) -> dict:
 def build_report(printer_id: str | None = None,
                  visible_printer_ids: set[str] | None = None,
                  include_logs: bool = True,
-                 plugins: dict | None = None) -> str:
+                 plugins: dict | None = None,
+                 include_plugin_records: bool = True) -> str:
     """printer_id None/"" = all printers, "none" = no printer, otherwise
     only the printer with that id.
 
@@ -207,7 +222,9 @@ def build_report(printer_id: str | None = None,
     The diagnostics module does not import the host; the caller passes it, so
     this stays a formatter. None leaves the section out. The section is current
     state (what is loaded and why not), not printer-scoped; the records below
-    are the history of what happened."""
+    are the history of what happened. `include_plugin_records=False` hides
+    plugin records too: both can carry a handler's free text (a file name, a
+    printer it saw), so the HTTP handler passes both only for `maintenance`."""
     secrets = _known_secrets()
     features = {f["key"]: f["enabled"] for f in describe_all()}
     allowed = None if visible_printer_ids is None else set(visible_printer_ids)
@@ -281,7 +298,7 @@ def build_report(printer_id: str | None = None,
         json.dumps(raw_status, indent=2),
         "",
         "== Recent records (newest last) ==",
-        "\n".join(_record_lines(record_ids, labels)) or "(none)",
+        "\n".join(_record_lines(record_ids, labels, include_plugins=include_plugin_records)) or "(none)",
         "",
         *log_section,
         "",
