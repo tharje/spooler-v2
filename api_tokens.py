@@ -4,11 +4,17 @@ API keys for other programs that talk to Spooler's external API
 only reach that API, never the rest of Spooler, and is stored only as a hash,
 so a copy of the data folder doesn't reveal working keys. The key itself is
 shown exactly once, when it is created.
+
+A key grants scopes, and a scope is a permission key (`users.PERMISSIONS`), the
+same vocabulary a role uses (#185). The four names a key can still be made with
+are aliases for sets of them; a key made before 3.0 stores the name and is read
+expanded, one made since stores the keys.
 """
 
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import threading
 import time
@@ -16,11 +22,21 @@ import time
 import persistence
 from persistence import _atomic_write
 
-SCOPES = ("read", "write", "upload", "requests")   # write = read + change reference numbers; upload = only send files to the queue;
-#                                                  requests = only ask for prints and follow them (for a public page or a web shop)
+#: The names a key can be created with, and the permission keys each one grants.
+#: `write` keeps `print.request` because the 2.x API promised a write key could
+#: ask for prints ("scope `requests` or `write`") and #186 keeps that surface.
+ALIASES: dict[str, tuple[str, ...]] = {
+    "read": ("view",),
+    "write": ("view", "history.edit", "print.request"),
+    "upload": ("print.queue",),
+    "requests": ("print.request",),
+}
+SCOPES = tuple(ALIASES)
 MAX_TOKENS = 20
 MAX_NAME_LEN = 60
 KEY_PREFIX = "spl_"
+
+_log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _last_used_flush: dict = {}       # token id -> monotonic time of the last write to disk
@@ -70,13 +86,13 @@ def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
     name = " ".join((name or "").split())[:MAX_NAME_LEN]
     if not name:
         raise ValueError("Give the key a name, e.g. the program that will use it.")
-    if scope not in SCOPES:
-        raise ValueError("Scope must be 'read', 'write' or 'upload'.")
+    if scope not in ALIASES:
+        raise ValueError(f"Scope must be one of: {', '.join(ALIASES)}.")
     key = KEY_PREFIX + secrets.token_urlsafe(32)
     record = {
         "id": secrets.token_hex(4),
         "name": name,
-        "scope": scope,
+        "scopes": list(ALIASES[scope]),
         "hash": _hash(key),
         "hint": key[:len(KEY_PREFIX) + 4] + "…",
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -93,9 +109,41 @@ def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
     return key, _public(record)
 
 
+def scopes_of(record: dict) -> tuple[str, ...]:
+    """The permission keys a key grants: the set it stores, or the name it was
+    made with expanded. A key from before 3.0 is read, never rewritten."""
+    stored = record.get("scopes")
+    if isinstance(stored, (list, tuple)):
+        return tuple(str(s) for s in stored)
+    name = record.get("scope")
+    if name in ALIASES:
+        return ALIASES[name]
+    _log.warning("API key %s has an unknown scope %r; it opens nothing",
+                 record.get("id", "?"), name)
+    return ()
+
+
+def has_scope(record: dict, scope: str) -> bool:
+    """Whether a key (its public record) grants one permission key."""
+    return scope in scopes_of(record)
+
+
+def _scope_name(scopes: tuple[str, ...]) -> str:
+    """The name to show for a key's scopes: the alias when they are exactly one
+    of the four, otherwise the keys themselves."""
+    for name, expanded in ALIASES.items():
+        if set(scopes) == set(expanded):
+            return name
+    return ", ".join(scopes)
+
+
 def _public(record: dict) -> dict:
-    return {k: record.get(k) for k in
-            ("id", "name", "scope", "printers", "hint", "created", "last_used")}
+    scopes = scopes_of(record)
+    out = {k: record.get(k) for k in
+           ("id", "name", "printers", "hint", "created", "last_used")}
+    out["scope"] = _scope_name(scopes)
+    out["scopes"] = list(scopes)
+    return out
 
 
 def list_tokens() -> list:

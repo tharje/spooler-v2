@@ -130,7 +130,7 @@
 					<KeyRound class="text-muted-foreground size-4 shrink-0" />
 					<div class="min-w-0 flex-1">
 						<div class="text-sm font-medium">{t.name}</div>
-						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? 'Read only'} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}</div>
+						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? t.scope} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}</div>
 					</div>
 					<Button size="sm" variant="secondary" onclick={() => revoke(t)}>Revoke</Button>
 				</div>

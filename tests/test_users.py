@@ -197,3 +197,31 @@ def test_can_cancel_job_rules():
     assert users.can_cancel_job("kid", None) is False
     assert users.can_cancel_job("boss", "kid") is True
     assert users.can_cancel_job("gran", "gran") is False
+
+
+def test_the_operator_labels_prints_a_viewer_does_not():
+    users.ensure_initialised()
+    users.create_user("kid", "secret1", "operator")
+    users.create_user("grandma", "secret1", "viewer")
+    assert "history.edit" in users.PERMISSION_KEYS
+    assert users.has_permission("kid", "history.edit")
+    assert not users.has_permission("grandma", "history.edit")
+
+
+def test_an_older_install_keeps_its_operators_labelling_prints(tmp_path):
+    # An operator role saved before history.edit existed gets it once.
+    (tmp_path / "users.json").write_text(json.dumps({
+        "users": {}, "printers_manage_split": True, "family_role_added": True,
+        "roles": {"operator": {"permissions": ["view", "print.queue", "print.start",
+                                               "job.cancel_own", "printer.control"],
+                               "printers": "*", "builtin": True, "protected": False}}}))
+    users.ensure_initialised()
+    operator = next(r for r in users.list_roles() if r["name"] == "operator")
+    assert "history.edit" in operator["permissions"]
+
+    # Once migrated it is the admin's to edit: a removed permission stays removed.
+    users.update_role("operator", permissions=[p for p in operator["permissions"]
+                                               if p != "history.edit"])
+    users.ensure_initialised()
+    operator = next(r for r in users.list_roles() if r["name"] == "operator")
+    assert "history.edit" not in operator["permissions"]

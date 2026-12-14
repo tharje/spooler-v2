@@ -405,3 +405,85 @@ def test_list_and_single_have_the_same_shape(history):
     listed = jcall("GET", "/api/external/v1/history", key)[1]["items"][0]
     single = jcall("GET", f"/api/external/v1/history/{listed['id']}", key)[1]
     assert listed == single
+
+
+# ── scopes are the permission keys (#185) ───────────────────────────────────
+
+A_KEY = "spl_" + "k" * 43
+
+
+def _stored_key(tmp_path, **record):
+    """Write one key record straight into api_tokens.json: a key made before
+    3.0 (scope name only) or one with a custom scope set."""
+    base = {"id": "custom", "name": "custom", "hash": api_tokens._hash(A_KEY),
+            "hint": "spl_kkkk…", "created": "2026-12-14T10:00:00", "last_used": None}
+    base.update(record)
+    (tmp_path / "api_tokens.json").write_text(json.dumps([base]))
+    return A_KEY
+
+
+def test_a_key_made_before_scopes_expands_on_read_and_is_not_rewritten(tmp_path):
+    _stored_key(tmp_path, scope="write")
+    before = (tmp_path / "api_tokens.json").read_text()
+
+    token = api_tokens.list_tokens()[0]
+
+    assert token["scopes"] == ["view", "history.edit", "print.request"]
+    assert token["scope"] == "write"
+    assert (tmp_path / "api_tokens.json").read_text() == before
+
+
+def test_a_new_key_stores_the_permission_keys(tmp_path):
+    _, rec = api_tokens.create("writer", "write")
+
+    stored = json.loads((tmp_path / "api_tokens.json").read_text())[0]
+    assert stored["scopes"] == ["view", "history.edit", "print.request"]
+    assert "scope" not in stored                    # the name is derived for display
+    assert rec["scope"] == "write" and rec["scopes"] == stored["scopes"]
+
+
+def test_an_unknown_stored_scope_opens_nothing(history, tmp_path):
+    enable()
+    key = _stored_key(tmp_path, scope="superuser")
+
+    assert api_tokens.list_tokens()[0]["scopes"] == []
+    assert jcall("GET", "/api/external/v1/history", key)[0] == 403
+    assert jcall("PATCH", f"/api/external/v1/history/{A}", key, {"reference": "9"})[0] == 403
+
+
+def test_a_key_with_only_history_edit_changes_the_reference_but_cannot_read(history, tmp_path):
+    enable()
+    key = _stored_key(tmp_path, scopes=["history.edit"])
+
+    assert jcall("PATCH", f"/api/external/v1/history/{A}", key, {"reference": "9"})[0] == 200
+    assert persistence.get_history_entry(A)["reference"] == "9"
+    assert jcall("GET", "/api/external/v1/history", key)[0] == 403
+    assert jcall("GET", "/api/external/v1", key)[0] == 403
+
+
+def test_a_key_with_only_view_reads_but_cannot_change(history, tmp_path):
+    enable()
+    key = _stored_key(tmp_path, scopes=["view"])
+
+    assert jcall("GET", "/api/external/v1/history", key)[0] == 200
+    assert jcall("PATCH", f"/api/external/v1/history/{A}", key, {"reference": "9"})[0] == 403
+
+
+def test_the_key_scope_still_reads_as_the_name_it_was_made_with(history):
+    enable()
+    key, _ = api_tokens.create("dashboard", "read")
+    assert jcall("GET", "/api/external/v1", key)[1]["scope"] == "read"
+
+
+def test_a_one_job_key_keeps_its_message_on_every_method(history):
+    enable()
+    asker, _ = api_tokens.create("asker", "requests")
+    slicer, _ = api_tokens.create("slicer", "upload")
+    cases = ((asker, "This key can only ask for prints"),
+             (slicer, "This key can only send files to the queue"))
+    for key, message in cases:
+        for method, path, body in (("GET", "/api/external/v1/history", None),
+                                   ("POST", "/api/external/v1/history", None),
+                                   ("PATCH", f"/api/external/v1/history/{A}", {"reference": "9"})):
+            status, data = jcall(method, path, key, body)
+            assert (status, data["error"]) == (403, message), (method, path)

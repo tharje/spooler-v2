@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QueueJob } from './types';
 import {
+	canEditLabels,
 	addedText,
 	boardColumns,
 	canWriteNote,
@@ -150,6 +151,21 @@ describe('when the labels follow the print', () => {
 		expect(labelsFollowPrint(job({ id: 'q', status: 'queued' }))).toBe(false);
 		expect(labelsFollowPrint(job({ id: 'p', status: 'printing' }))).toBe(false);
 		expect(labelsFollowPrint(job({ id: 'c', status: 'cancelled' }))).toBe(false);
+	});
+});
+
+describe('who may edit a card’s labels', () => {
+	const printing = job({ id: 'p', status: 'printing', assigned_printer_id: 'p1', print_id: 'x1' });
+	const queued = job({ id: 'q', status: 'queued', owner: 'anna' });
+	it('lets history.edit once the print owns the labels, even if not the owner', () =>
+		expect(canEditLabels(printing, 'bob', ['history.edit'], true)).toBe(true));
+	it('refuses a user without history.edit', () =>
+		expect(canEditLabels(printing, 'bob', ['view'], true)).toBe(false));
+	it('refuses when the printer is hidden from them', () =>
+		expect(canEditLabels(printing, 'bob', ['history.edit'], false)).toBe(false));
+	it('keeps the queue’s own rule before the print starts', () => {
+		expect(canEditLabels(queued, 'anna', ['job.cancel_own'], true)).toBe(true);
+		expect(canEditLabels(queued, 'bob', ['history.edit'], true)).toBe(false);
 	});
 });
 

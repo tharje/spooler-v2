@@ -849,7 +849,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Simp
                 self._handle_roles_update(urllib.parse.unquote(self.path[len("/api/roles/"):]))
             return
         if self.path.startswith("/api/history/"):
-            self._handle_history_update()
+            if self._require("history.edit"):
+                self._handle_history_update()
             return
         if self.path.startswith("/api/queue/"):
             self._handle_queue_update()

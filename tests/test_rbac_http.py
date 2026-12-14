@@ -402,19 +402,39 @@ def test_a_mixed_patch_before_the_link_is_also_a_400(people, monkeypatch):
     assert status == 400 and wrote == []
 
 
-def test_a_linked_jobs_labels_need_the_print_side_feature(people, monkeypatch):
+def test_a_linked_jobs_labels_need_history_edit(people, monkeypatch):
     import features
     import prints
     monkeypatch.setattr(features, "is_enabled", lambda *_: True)
-    monkeypatch.setattr(http_admin, "is_enabled", lambda key: key != "statistics")
     monkeypatch.setattr(job_queue, "get_job", lambda jid: _linked_job())
     monkeypatch.setattr(prints, "get", lambda pid: {"print_id": pid, "printer_id": "p1"})
     edited = []
     monkeypatch.setattr(prints, "edit", lambda pid, fields: edited.append((pid, fields)))
 
-    status, data = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "x"})
+    status, data = _call("PATCH", "/api/queue/job1", people["gran"], {"note": "x"})
 
-    assert status == 403 and data["need"] == "statistics" and edited == []
+    assert status == 403 and data["need"] == "history.edit" and edited == []
+
+
+def test_an_operator_edits_a_linked_jobs_labels_without_the_statistics_feature(
+        people, monkeypatch):
+    """`history.edit` replaces the statistics gate on the print side (#185)."""
+    import features
+    import prints
+    job_queue_off = {"statistics"}
+
+    def enabled(key):
+        return key not in job_queue_off
+    monkeypatch.setattr(features, "is_enabled", enabled)
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _linked_job())
+    monkeypatch.setattr(prints, "get", lambda pid: {"print_id": pid, "printer_id": "p1"})
+    edited = []
+    monkeypatch.setattr(prints, "edit",
+                        lambda pid, fields: edited.append((pid, fields)) or {"print_id": pid})
+
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"note": "x"})
+
+    assert status == 200 and edited == [("h1", {"note": "x"})]
 
 
 def test_a_linked_job_on_a_hidden_printer_is_404(two_printers, monkeypatch):
@@ -434,8 +454,8 @@ def test_a_linked_job_on_a_hidden_printer_is_404(two_printers, monkeypatch):
 
 
 def test_a_viewer_cannot_edit_a_print_through_the_card(people, monkeypatch, tmp_path):
-    """Until #185 has `history.edit`, the queue's owner/cancel/manage rule stays
-    in force on the print side too."""
+    """Once linked, the print side's `history.edit` decides (#185); a viewer
+    has only `view`."""
     import persistence
     import features
     import prints
@@ -510,7 +530,7 @@ def two_printers(monkeypatch):
 
 
 def _restricted_user():
-    users.create_role("shopa", ["view", "print.start"], printers=["p1"])
+    users.create_role("shopa", ["view", "print.start", "history.edit"], printers=["p1"])
     users.create_user("worker", "secret1", "shopa")
     return _session("worker")
 
@@ -804,3 +824,31 @@ def test_queue_picture_needs_a_login_and_serves_the_png(people, tmp_path):
     assert _raw_call("GET", "/api/queue/..%2F..%2Fetc/thumbnail", people["gran"])[0] == 404
     features.set_enabled("job_queue", False)
     assert _raw_call("GET", f"/api/queue/{job_id}/thumbnail", people["gran"])[0] == 403
+
+
+# ── the reference edit is a permission, not the statistics feature (#185) ───
+
+def test_the_reference_edit_needs_history_edit_not_the_statistics_feature(people, monkeypatch):
+    import persistence
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: False)       # statistics off
+    persistence.append_history({"id": "r1", "filename": "a.gcode", "end_state": "complete",
+                                "timestamp": "2026-12-09T10:00:00"})
+
+    status, data = _call("PATCH", "/api/history/r1", people["kid"], {"reference": " 42 "})
+
+    assert status == 200 and data["reference"] == "42"
+    assert persistence.get_history_entry("r1")["reference"] == "42"
+
+
+def test_a_viewer_cannot_change_a_reference(people, monkeypatch):
+    import persistence
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    persistence.append_history({"id": "r2", "filename": "a.gcode", "end_state": "complete",
+                                "timestamp": "2026-12-09T10:00:00", "reference": "1"})
+
+    status, data = _call("PATCH", "/api/history/r2", people["gran"], {"reference": "2"})
+
+    assert status == 403 and data["need"] == "history.edit"
+    assert persistence.get_history_entry("r2")["reference"] == "1"

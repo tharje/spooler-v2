@@ -37,7 +37,7 @@ SPOOL = {"id": (int, NULL), "g": (N, NULL), "name": (S, NULL), "material": (S, N
 PAUSE = {"since": (S, NULL), "until": (S, NULL), "duration_s": (N, NULL), "category": (S, NULL),
          "category_label": (S, NULL), "initiated_by": (S, NULL), "initiated_by_label": (S, NULL)}
 LIST = {"total": int, "limit": int, "offset": int, "items": list}
-INDEX = {"name": S, "version": int, "scope": S, "endpoints": list}
+INDEX = {"name": S, "version": int, "scope": S, "scopes": list, "endpoints": list}
 STATS = {"prints": int, "results": dict, "success_rate": (N, NULL), "hours": N, "grams": N, "layers": int,
          "avg_print_s": (N, NULL), "by_material": dict, "by_printer": dict, "failure_reasons": dict, "bucket": S,
          "series": list, "from": (S, NULL), "to": (S, NULL)}
@@ -124,7 +124,9 @@ def test_index(api):
     s, d = jcall("GET", B1, api.read)
     conforms(d, INDEX, "GET /")
     assert s == 200 and d["version"] == 1 and d["scope"] == "read"
-    assert jcall("GET", B1, api.write)[1]["scope"] == "write"
+    assert d["scopes"] == ["view"]
+    write = jcall("GET", B1, api.write)[1]
+    assert write["scope"] == "write" and set(write["scopes"]) == {"view", "history.edit", "print.request"}
     assert all(isinstance(e, str) for e in d["endpoints"])
 
 
