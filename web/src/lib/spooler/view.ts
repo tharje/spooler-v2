@@ -227,13 +227,18 @@ export function slots(p: Printer): SlotView[] {
 		const ask = p.tray_choices?.[String(id)];
 		const asking = ask?.length ? { name: 'Which spool?', empty: false, ask } : {};
 		const loaded = tray?.status === 1 || tray?.status === 2;
-		if (spool) {
+		// The printer says the slot is empty: a stored link (bookkeeping for the deduction)
+		// is not proof that a spool is there, and the last record can outlive the spool.
+		const empty = !!p.canvas && tray?.status === 0;
+		if (spool && !empty) {
 			return {
 				n: id + 1,
-				material: spool.material ?? '?',
+				// The printer's record is the truth about what is in the slot; the link adds the
+				// spool's name and remaining weight, and stands in while the printer is offline.
+				material: tray?.material || spool.material || '?',
 				grams: spool.remaining_g != null ? Math.round(spool.remaining_g) : null,
 				pct: spool.remaining_pct ?? 0,
-				color: hex(spool.color_hex),
+				color: hex(tray?.color) || hex(spool.color_hex),
 				name: spool.name ?? '',
 				active: id === active,
 				empty: false,
@@ -242,14 +247,14 @@ export function slots(p: Printer): SlotView[] {
 		}
 		return {
 			n: id + 1,
-			material: tray?.material ?? '',
+			material: empty ? '' : tray?.material ?? '',
 			grams: null,
 			pct: 0,
-			color: hex(tray?.color),
+			color: empty ? null : hex(tray?.color),
 			// Without a Canvas report (offline) we can't tell empty from not linked.
-			name: loaded ? 'No spool linked' : tray?.material ? 'Not linked' : p.canvas ? 'Empty' : 'Not linked',
+			name: empty ? 'Empty' : loaded ? 'No spool linked' : tray?.material ? 'Not linked' : p.canvas ? 'Empty' : 'Not linked',
 			active: id === active,
-			empty: !!p.canvas && !tray?.material,
+			empty: empty || (!!p.canvas && !tray?.material),
 			...(loaded ? { unlinked: true } : {}),
 			...asking
 		};
