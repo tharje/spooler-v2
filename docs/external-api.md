@@ -35,6 +35,12 @@ and create a new one. **Revoking** (Settings → API access → Revoke) takes ef
 
 A key opens this API and nothing else in Spooler (not the web interface, not the printers). Give every program its own key.
 
+**Which printers a key can see.** A key is limited to the printers of the user who created it, frozen when the key is made.
+A user who sees every printer gets a key for every printer, including ones added later; for anyone else the key sees only
+the printers that existed and their role (or their own printer setting) allowed at that moment. Changing the role or
+adding a printer later does not widen an existing key — create a new one. Keys made before Spooler recorded this keep the full access they had; recreate them to
+restrict them.
+
 **Lock-out.** Ten wrong keys within five minutes from one address block that address for a while (HTTP `429`).
 
 ## Conventions

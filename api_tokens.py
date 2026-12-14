@@ -52,8 +52,21 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def create(name: str, scope: str) -> tuple[str, dict]:
-    """Make a key. Returns (the key, shown once, and its public record)."""
+def _printer_scope(value):
+    """Normalise the printer set frozen onto a key: "*" or a list of ids."""
+    if value == "*":
+        return "*"
+    if isinstance(value, (list, tuple)):
+        return [str(p) for p in value]
+    raise ValueError('printers must be "*" or a list of printer ids.')
+
+
+def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
+    """Make a key. Returns (the key, shown once, and its public record).
+
+    `printers` is the set of printers the key may see: "*" for all of them, a
+    list of ids for a restricted creator, or None to leave the key
+    unrestricted (the behaviour of keys made before the field existed)."""
     name = " ".join((name or "").split())[:MAX_NAME_LEN]
     if not name:
         raise ValueError("Give the key a name, e.g. the program that will use it.")
@@ -69,6 +82,8 @@ def create(name: str, scope: str) -> tuple[str, dict]:
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "last_used": None,
     }
+    if printers is not None:
+        record["printers"] = _printer_scope(printers)
     with _lock:
         tokens = _load()
         if len(tokens) >= MAX_TOKENS:
@@ -79,7 +94,8 @@ def create(name: str, scope: str) -> tuple[str, dict]:
 
 
 def _public(record: dict) -> dict:
-    return {k: record.get(k) for k in ("id", "name", "scope", "hint", "created", "last_used")}
+    return {k: record.get(k) for k in
+            ("id", "name", "scope", "printers", "hint", "created", "last_used")}
 
 
 def list_tokens() -> list:
