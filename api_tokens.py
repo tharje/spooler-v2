@@ -16,8 +16,26 @@ import time
 import persistence
 from persistence import _atomic_write
 
-SCOPES = ("read", "write", "upload", "requests")   # write = read + change reference numbers; upload = only send files to the queue;
-#                                                  requests = only ask for prints and follow them (for a public page or a web shop)
+SCOPES = ("read", "write", "upload", "requests", "print.start")
+# write = read + change reference numbers; upload = only send files to the queue;
+# requests = only ask for prints and follow them (for a public page or a web shop);
+# print.start = upload, and also send a file straight to its printer and start it (#145)
+
+# What each scope may do, in the permission names of #185 (`upload` is `print.queue` there).
+_GRANTS = {
+    "upload":      frozenset({"print.queue"}),
+    "print.start": frozenset({"print.queue", "print.start"}),
+}
+
+
+def grants(scope: str) -> frozenset:
+    """The #185 permissions a scope grants (print.queue, print.start), or none."""
+    return _GRANTS.get(scope or "", frozenset())
+
+
+def allows(record: dict, permission: str) -> bool:
+    """Whether a key's scope grants one #185 permission (print.queue, print.start)."""
+    return permission in grants(record.get("scope") or "")
 MAX_TOKENS = 20
 MAX_NAME_LEN = 60
 KEY_PREFIX = "spl_"
@@ -71,7 +89,7 @@ def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
     if not name:
         raise ValueError("Give the key a name, e.g. the program that will use it.")
     if scope not in SCOPES:
-        raise ValueError("Scope must be 'read', 'write' or 'upload'.")
+        raise ValueError("Scope must be one of: " + ", ".join(SCOPES) + ".")
     key = KEY_PREFIX + secrets.token_urlsafe(32)
     record = {
         "id": secrets.token_hex(4),

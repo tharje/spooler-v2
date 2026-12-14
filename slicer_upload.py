@@ -22,6 +22,8 @@ import re
 import uuid
 from pathlib import Path
 
+import uploads
+
 PREFIX = "/octoprint"
 # What OctoPrint answers on /api/version; slicers check that "text" starts with "OctoPrint".
 VERSION = {"api": "0.1", "server": "1.10.0", "text": "OctoPrint 1.10.0 (Spooler)"}
@@ -146,3 +148,32 @@ def project_and_name(filename: str, path_field: str = "") -> tuple[str | None, s
 
 def is_true(value) -> bool:
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def read_upload(handler) -> tuple[dict, str, Path]:
+    """The slicer's multipart upload on `handler`: (fields, filename, part),
+    where part is the file, saved under uploads/ for the caller to move or
+    delete. The whole body is read first, even one that is then refused:
+    answering while the slicer is still sending makes it report a broken
+    connection instead of the reason. Raises uploads.UploadError (the body;
+    a "too large" one leaves the connection unusable) or MultipartError."""
+    length = int(handler.headers.get("Content-Length", 0) or 0)
+    try:
+        body = uploads.save_stream(handler.rfile, length, "slicer-body")
+    except uploads.UploadError:
+        handler.close_connection = True
+        raise
+    try:
+        fields, found = split_multipart(body, boundary_of(handler.headers.get("Content-Type", "")),
+                                        uploads.UPLOAD_DIR)
+    finally:
+        body.unlink(missing_ok=True)
+    if found is None:
+        raise MultipartError("No file in the upload")
+    filename, part = found
+    return fields, filename, part
+
+
+def refused_status(error: Exception) -> int:
+    """The HTTP status for an upload read_upload refused."""
+    return 413 if "too large" in str(error) else 400
