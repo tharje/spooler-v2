@@ -8,12 +8,14 @@ name: Build a beta or dev image
 #
 # workflow_dispatch is only offered once this file is on the default branch
 # (main). After that: Actions -> "Build a beta or dev image" -> Run workflow.
+# A `refs/pull/<n>/head` build publishes an official :beta, so build a pull
+# request only after someone with write access has read it.
 
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Branch, tag, SHA or refs/pull/<n>/head to build"
+        description: "Branch, tag, SHA or refs/pull/<n>/head to build (a PR only after someone has read it)"
         required: true
         default: dev
       channel:
@@ -24,11 +26,6 @@ on:
         options:
           - beta
           - dev
-      old_image:
-        description: "Also push a pinned <channel>-<sha> tag to the transition image"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -117,47 +114,5 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           labels: org.opencontainers.image.revision=${{ steps.tags.outputs.sha }}
           build-args: SPOOLER_IMAGE=${{ steps.tags.outputs.image }}
-          cache-from: type=gha,scope=beta
-          cache-to: type=gha,mode=max,scope=beta
-
-  # Optional: a pinned tag on the three-month transition image. It never
-  # moves that image's :beta, which stays on real releases.
-  push-old-image:
-    needs: build
-    if: ${{ inputs.old_image && github.repository == 'spooler-v2/spooler-v2' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-
-      - uses: docker/setup-buildx-action@v3
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: tharje
-          password: ${{ secrets.OLD_IMAGE_TOKEN }}
-
-      - name: Work out the pinned tag
-        id: tags
-        env:
-          CHANNEL: ${{ inputs.channel }}
-        run: |
-          short="$(git rev-parse --short=7 HEAD)"
-          image="ghcr.io/tharje/spooler-v2"
-          tags="$image:$CHANNEL-$short"
-          echo "Publishing $tags"
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.tags.outputs.tags }}
-          build-args: SPOOLER_IMAGE=ghcr.io/tharje/spooler-v2
           cache-from: type=gha,scope=beta
           cache-to: type=gha,mode=max,scope=beta

@@ -32,7 +32,8 @@ needs on top of it.
 - **Review findings.** Fix a hard finding (a documented-standard breach or a definite defect) immediately, before pushing the fix. Keep a debatable finding out of the change and open a separate ticket for a later review and fix. This applies to every review, including the maintainer's.
 - Commit message: one sentence about what changes for the user. The changelog is written when a release is cut, not per PR; the PR description says what changes for the user.
 - Releases are cut by the maintainer; agents open PRs and stop there. A beta or dev image is not a release: a maintainer can build one from any ref with the
-  **Build a beta or dev image** workflow (Actions, `workflow_dispatch`); it never moves `:latest`, and a tagged release still does.
+  **Build a beta or dev image** workflow (Actions, `workflow_dispatch`); it never moves `:latest`, and a tagged release still does. Build a pull request's
+  ref only after someone with write access has read it: the result carries the official channel tag.
 - Never force-push `dev`, `main`, or a branch someone else has committed to or is reviewing; merge `dev` in instead.
 
 ## Dependencies
