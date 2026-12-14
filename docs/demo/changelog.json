@@ -1,5 +1,12 @@
 [
   {
+    "version": "2.5.0-beta.2",
+    "date": "2026-12-14",
+    "changes": [
+      "Second beta of 2.5.0, the first from the new home: Spooler now lives at github.com/spooler-v2/spooler-v2 and the image is ghcr.io/spooler-v2/spooler-v2. An install on the old image (ghcr.io/tharje/spooler-v2) keeps getting updates for now and shows where to switch (#214)."
+    ]
+  },
+  {
     "version": "2.5.0-beta.1",
     "date": "2026-12-12",
     "changes": [
