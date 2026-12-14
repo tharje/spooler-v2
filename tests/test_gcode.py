@@ -110,8 +110,8 @@ def test_an_older_cached_parse_is_read_again(tmp_path):
     path.write_bytes(b"; total layer number: 12\n")
     key = f"a.gcode:{gcode.file_sha256(path)}"
     gcode._save_cache({key: {"printer_model": "old"}})                    # no version: an older parser's
-    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": []}
-    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": []}
+    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": [], "time_map": None}
+    assert gcode.meta_for_file(path, "a.gcode") == {"layers": 12, "pauses": [], "time_map": None}
     assert "_v" not in gcode.cached_meta("a.gcode")
 
 
