@@ -554,6 +554,12 @@ class PrinterConnection:
             # layer total as a fallback before the printer reports one.
             "gcode_pauses":       pauses,
             "gcode_layers":       pause_layers,
+            # The time left from the file's own time map at the print's
+            # measured pace (#158), steadier than the printer's time_remaining:
+            # {remaining_s, pace (printer s per slicer s), pause_in_s
+            # {"<0-based layer>": s}}. None without a dense map, before a pace
+            # is measured, or when no print runs; then time_remaining stands.
+            "eta":                self._eta_view(pauses),
             # Canonical numeric state: protocol key differences end here.
             # Consumers (bridge now, future channels) read these keys and
             # own no per-protocol logic; the browser still reads the raw
@@ -820,10 +826,11 @@ class PrinterConnection:
                  f"{prev} s -> {remaining} s ({remaining - prev:+d} s){where}{theirs}")
 
     def _note_eta_shadow(self, pi: dict, active: bool, paused: bool) -> None:
-        """#158 step 1: work out the time left from the file's own time map next
-        to the printer's figure and log both at each quarter of the print, so a
-        few real prints show which one is closer before the card changes. Only
-        for files Spooler parsed with a dense map; looked up once per file."""
+        """#158: work out the time left from the file's own time map (shown on
+        the card through to_dict's "eta") and log it next to the printer's
+        figure at each quarter of the print, so the logs show which one is
+        closer. Only for files Spooler parsed with a dense map; looked up once
+        per file."""
         filename = pi.get("Filename") or ""
         if not active or not filename:
             return
@@ -833,10 +840,26 @@ class PrinterConnection:
             self._eta_shadow = eta.Shadow(tmap) if tmap else None
         if self._eta_shadow is None:
             return
-        line = self._eta_shadow.observe(pi.get("CurrentLayer") or 0, pi.get("PrintTime") or 0,
+        # The printer counts layers from 1, the file's ;LAYER: numbering from 0.
+        layer = max((pi.get("CurrentLayer") or 0) - 1, 0)
+        line = self._eta_shadow.observe(layer, pi.get("PrintTime") or 0,
                                         pi.get("RemainTime") or 0, paused=paused)
         if line:
             log.info(f"[Printer {self.name}] time left for {filename}: {line}")
+
+    def _eta_view(self, pauses: list) -> dict | None:
+        shadow = self._eta_shadow
+        e = shadow.estimate if shadow else None
+        if e is None or not e.ready or e.last is None:
+            return None
+        pause_in = {}
+        for pause in pauses or []:
+            layer = pause.get("layer")
+            if isinstance(layer, int) and 0 <= layer < len(e.starts):
+                t = e.time_until(e.starts[layer])
+                if t is not None:
+                    pause_in[str(layer)] = round(t)
+        return {"remaining_s": round(e.last), "pace": round(e.pace(), 2), "pause_in_s": pause_in}
 
     def _end_eta_shadow(self, filename: str, completed: bool, print_time: float) -> None:
         """Score both figures against the real finish of a completed print."""
@@ -1627,6 +1650,7 @@ class PrinterConnection:
             # transition, so adapters whose counters reset there would otherwise
             # debit the previous print's figure to this one.
             self._reset_per_print_extrusion()
+            self._eta_shadow, self._eta_file = None, None     # a new print measures its own pace
             # The accounting (and its print id) exists before the event, so both
             # carry the same identity the history entry will use.
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),

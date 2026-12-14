@@ -95,15 +95,31 @@ export function duration(seconds: number | null | undefined): string {
  *  "Done tomorrow 08:10" or "Done Dec 9, 08:10", like formatFinishAt() in
  *  the previous interface. Nothing while paused: the estimate only moves on resume. */
 export function doneAt(p: Printer, now = Date.now() / 1000): string | null {
-	if (!isActive(p) || isPaused(p) || !p.time_remaining) return null;
+	const left = timeLeft(p);
+	if (!isActive(p) || isPaused(p) || !left) return null;
 	// server_time is when Spooler built the payload; count from there.
-	const at = new Date(((p.server_time || now) + p.time_remaining) * 1000);
+	const at = new Date(((p.server_time || now) + left) * 1000);
 	const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 	const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 	const ahead = Math.round((day(at) - day(new Date(now * 1000))) / 86_400_000);
 	if (ahead <= 0) return `Done ~${time}`;
 	if (ahead === 1) return `Done tomorrow ${time}`;
 	return `Done ${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+/** The time left: the file's own figure at the print's measured pace (#158)
+ *  when Spooler has one, else the printer's, which can jump by minutes (#154). */
+export function timeLeft(p: Printer): number {
+	return p.eta?.remaining_s ?? p.time_remaining;
+}
+
+/** How the print keeps to the slicer's plan: "on schedule" within 5 %. */
+export function paceText(p: Printer): string | null {
+	const pace = p.eta?.pace;
+	if (pace == null || !Number.isFinite(pace)) return null;
+	const off = Math.round(Math.abs(pace - 1) * 100);
+	if (off < 5) return 'on schedule';
+	return `${off} % ${pace > 1 ? 'behind' : 'ahead'}`;
 }
 
 /** The status badge: the phase while preparing/printing/error, and an error's code. */
@@ -131,8 +147,12 @@ export function pauses(p: Printer) {
 		? timed.filter((x) => (x.pct as number) > progress).sort((a, b) => (a.pct as number) - (b.pct as number))[0]
 		: list.filter((x) => x.layer > p.layer).sort((a, b) => a.layer - b.layer)[0];
 	if (!next) return { ticks, next: null };
-	// The time left, shared out by time position, or else evenly over the layers left.
-	const eta = !(p.time_remaining > 0)
+	// The file's own figure for this pause (#158); else the time left, shared out
+	// by time position, or else evenly over the layers left.
+	const fromFile = p.eta?.pause_in_s?.[String(next.layer)];
+	const eta = fromFile != null
+		? fromFile
+		: !(p.time_remaining > 0)
 		? null
 		: byTime
 			? progress < 100 ? Math.round((p.time_remaining * ((next.pct as number) - progress)) / (100 - progress)) : null

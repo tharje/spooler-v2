@@ -15,12 +15,13 @@ the first layer (bed, purge, slow speeds) and the top layers run slower than
 the middle. A changed speed factor shows up in the pace by itself. While the
 print is paused the figure stands still.
 
-Pure: no printer, no clock. Step 1 of #158 only logs it next to the printer's
-own figure (printers/base.py); nothing shows it yet.
+Pure: no printer, no clock. printers/base.py shows it on the card (to_dict's
+"eta") and logs it next to the printer's own figure.
 """
 
 WINDOW_SHARE = 0.10        # the pace is measured over this share of the file's time ...
 MIN_WINDOW_S = 300         # ... but over at least five minutes of it
+MIN_MEASURED_S = 60        # the figure is shown once a minute of the file is measured
 
 
 class Estimate:
@@ -32,6 +33,7 @@ class Estimate:
         self.window = max(self.total * WINDOW_SHARE, MIN_WINDOW_S)
         self.samples: list[tuple[float, float]] = []    # (file time, printer time) at each layer start
         self.layer: int | None = None
+        self.elapsed = 0.0
         self.last: float | None = None
 
     def update(self, layer: int, elapsed_s: float, paused: bool = False) -> float | None:
@@ -41,12 +43,27 @@ class Estimate:
             return self.last
         if not 0 <= layer < len(self.starts):
             return self.last
+        self.elapsed = float(elapsed_s)
         if self.layer is None or layer > self.layer:
             self.layer = layer
             self.samples.append((self.starts[layer], float(elapsed_s)))
         f1, e1 = self.samples[-1]
         self.last = max(0.0, (self.total - f1) * self.pace() - (elapsed_s - e1))
         return self.last
+
+    @property
+    def ready(self) -> bool:
+        """True once the pace is measured over some printing: before that the
+        figure is the slicer's own schedule and no better than the printer's."""
+        return len(self.samples) >= 2 and self.samples[-1][0] - self.samples[0][0] >= MIN_MEASURED_S
+
+    def time_until(self, file_s: float) -> float | None:
+        """Seconds until the print reaches `file_s` of the file's time (a pause's
+        layer start), at the current pace; None once it is passed."""
+        if not self.samples or file_s <= self.samples[-1][0]:
+            return None
+        f1, e1 = self.samples[-1]
+        return max(0.0, (file_s - f1) * self.pace() - (self.elapsed - e1))
 
     def pace(self) -> float:
         """Printer seconds per file second over the recent window; 1 until the
@@ -59,8 +76,7 @@ class Estimate:
 
 
 class Shadow:
-    """Step 1 of #158: the file's figure next to the printer's, for the log
-    only. observe() returns a line to log at each quarter of the print (by the
+    """The file's figure for one print, next to the printer's. observe() returns a line to log at each quarter of the print (by the
     file's time); summary() scores both against the real finish."""
 
     def __init__(self, time_map: dict):

@@ -137,6 +137,27 @@ def test_a_slow_first_layer_does_not_slow_the_rest():
     assert _run(eta.Estimate(TEN), elapsed) == 400
 
 
+
+def test_the_time_until_a_later_point_in_the_file_follows_the_pace():
+    e = eta.Estimate(TEN)
+    _run(e, [(i, 120 * i) for i in range(6)])
+    e.update(5, 650)
+
+    # Layer 8 starts at 800 s of file time: 300 s of file past layer 5's start,
+    # 360 s at this pace, of which 50 s are already spent in layer 5.
+    assert e.time_until(800) == 310
+    assert e.time_until(500) is None                 # already passed
+
+
+def test_the_estimate_is_not_trusted_before_it_has_measured_a_pace():
+    e = eta.Estimate(TEN)
+    e.update(0, 0)
+    assert not e.ready
+
+    e.update(1, 120)
+    assert e.ready
+
+
 # ── the shadow log (step 1: both figures side by side, nothing shown) ───────
 
 
@@ -194,10 +215,59 @@ async def test_a_print_logs_the_files_figure_next_to_the_printers(tmp_path, monk
         await p._check_print_transition()
 
     await status(0)
-    for layer, elapsed in ((0, 0), (1, 120), (2, 400)):
+    for layer, elapsed in ((1, 0), (2, 120), (3, 400)):           # the printer counts from 1
         await status(13, layer, elapsed, left=600)
-    await status(9, 2, 700)
+
+    shown = p.to_dict()["eta"]
+    # File layer 2 starts at 354 s of 630. The pace window (the last 300 s of
+    # file time) reaches back to layer 1 (114 s, printed at 120 s): 280 s of
+    # printing for 240 s of file, 1.1667. 276 s of file left -> 322 s.
+    assert shown["remaining_s"] == 322
+    assert shown["pace"] == 1.17
+
+    await status(9, 3, 700)
+    assert p.to_dict()["eta"] is None
     await asyncio.sleep(0.05)
 
     assert "time left for orca.gcode: 50 % (layer 2): printer 600 s left, file" in caplog.text
     assert "time left for orca.gcode: finish predicted at 50 %" in caplog.text
+
+
+
+def test_a_file_spooler_never_saw_has_no_eta(monkeypatch):
+    p = PrinterConnection("pid9", "10.0.0.9", "Other")
+    p.status = {"PrintInfo": {"Status": 13, "Filename": "never-seen.gcode", "CurrentLayer": 4,
+                              "PrintTime": 300, "RemainTime": 900}}
+    p._note_eta_shadow(p._decoded_printinfo(), True, False)
+
+    assert p.to_dict()["eta"] is None
+
+
+@pytest.mark.asyncio
+async def test_printing_the_same_file_again_measures_a_new_pace(tmp_path, monkeypatch):
+    f = tmp_path / "orca.gcode"
+    f.write_text(ORCA)
+    gcode.meta_for_file(f, "orca.gcode")
+    monkeypatch.setattr(base, "get_spool_density", lambda pid: 1.24)
+
+    async def quiet(msg):
+        pass
+    monkeypatch.setattr(base.state, "broadcast_to_browsers", quiet)
+    p = PrinterConnection("pid1", "10.0.0.5", "Bench")
+    p.connected = True
+    p._save_print_picture = lambda eid: asyncio.sleep(0)
+    monkeypatch.setattr(state, "printers", {"pid1": p})
+
+    async def status(st, layer=0, elapsed=0):
+        p.status = {"PrintInfo": {"Status": st, "Filename": "orca.gcode", "CurrentLayer": layer,
+                                  "PrintTime": elapsed, "RemainTime": 600}}
+        await p._check_print_transition()
+
+    await status(0)
+    for layer, elapsed in ((1, 0), (2, 500), (3, 1500)):          # a very slow first try
+        await status(13, layer, elapsed)
+    await status(8)                                               # cancelled, printer idle again
+    await status(0)
+    await status(13, 1, 0)                                        # the same file again
+
+    assert p.to_dict()["eta"] is None                             # nothing measured yet
