@@ -50,6 +50,8 @@ export type Printer = {
 	status: {
 		LightStatus?: { SecondLight?: number };
 		SpeedFactor?: number;
+		// The CC2's move speed in mm/s (gcode_move.speed), when the frame carries it.
+		PrintSpeed?: number | null;
 		PrintInfo?: { PrintSpeedPct?: number };
 		FanSpeed?: Record<string, number>;
 		// The raw Canvas report: the print dialog needs canvas_id per tray for slot_map.
@@ -70,7 +72,7 @@ export type Printer = {
 	controls_verified?: boolean;
 	supports_light?: boolean;
 	firmware_version: string | null;
-	attrs: { MachineName?: string; Name?: string };
+	attrs: { MachineName?: string; Model?: string; Name?: string; BrandName?: string };
 	camera_url: string | null;
 	camera_connected: boolean | null;
 	filename: string;

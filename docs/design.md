@@ -70,6 +70,11 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 - **Corners:** `--radius` is 0.75 rem (12 px) for cards and dialogs; buttons and inputs are a step smaller. Swatches and status dots are round.
 - **Spacing:** the Tailwind 4 px scale. Cards have 16 px inside, 12–16 px between cards.
 - **Depth:** borders, not shadows. A dialog dims and blurs what is behind it.
+- **One radius family:** cards are 12 px; blocks and controls inside them are 8 px; pills are only
+  for a state or a badge (status, warning, progress). Circles are for round objects (a reel, the
+  status dot).
+- **An outline or a fill means a control or something to look at.** A pressable surface stays quiet
+  (no border, no fill) until hover; state adds the highlight (the active spool slot, a warning).
 
 ## Components
 
@@ -77,6 +82,9 @@ Filament colours come from the spool and are shown as they are, in a round swatc
 - A new component of our own is only for when nothing shipped fits. Propose it first (what it is for and why no shipped one fits) and build it once it is agreed.
 - Spooler's own components live in `web/src/lib/spooler/`: today the spool reel, the printer picker and the shared confirm dialog, among others.
 - Icons are lucide, 16 px (`size-4`) next to text, in the text's colour.
+- A control keeps its place. A state change may add or hide an action (Pause and Stop appear
+  while printing), but the controls already there do not move — on the printer card the power
+  button stays at the far left, with pause and stop next to it.
 - A destructive action always asks first, with the shared confirm dialog (`ask()`).
 - Results show as a toast (svelte-sonner): short, one line where possible.
 

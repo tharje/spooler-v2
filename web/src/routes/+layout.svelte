@@ -46,9 +46,9 @@
 	{@render children()}
 {:else}
 <div class="flex min-h-dvh">
-	<!-- Wide screens: the sidebar. -->
-	<aside class="bg-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-r px-3 py-4 md:flex">
-		<NavContent />
+	<!-- Tablets: a 72 px icon rail. Wide screens: the full sidebar with labels. -->
+	<aside class="bg-sidebar sticky top-0 hidden h-dvh w-[72px] shrink-0 flex-col overflow-y-auto border-r px-2 py-4 md:flex lg:w-60 lg:px-3">
+		<NavContent rail />
 	</aside>
 
 	<div class="flex min-w-0 flex-1 flex-col">

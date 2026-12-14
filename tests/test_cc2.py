@@ -87,6 +87,19 @@ def test_apply_cc2_status_reads_speed_from_speed_mode(printer, mode, pct):
     assert printer.status["SpeedFactor"] == pct
 
 
+def test_apply_cc2_status_reads_the_move_speed_in_mm_s(printer):
+    # The firmware reports mm/min: 4800 is 80 mm/s, what the printer's display shows.
+    printer._cc2_state["gcode_move"] = {"speed_mode": 1, "speed": 4800}
+    printer._apply_cc2_status()
+    assert printer.status["PrintSpeed"] == 80
+
+
+def test_apply_cc2_status_has_no_move_speed_when_the_frame_omits_it(printer):
+    printer._cc2_state["gcode_move"] = {"speed_mode": 1}
+    printer._apply_cc2_status()
+    assert printer.status["PrintSpeed"] is None
+
+
 @pytest.mark.parametrize("sub_status", [2801, 2802, 2901, 2902])
 def test_leftover_homing_or_leveling_sub_status_is_idle_when_printer_says_idle(printer, sub_status):
     # Seen live 2026-11-12 after a failed leveling (704): status 1 (idle) with

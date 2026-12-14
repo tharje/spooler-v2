@@ -1,6 +1,6 @@
 # The web demo
 
-`https://tharje.github.io/spooler-v2/demo/` is the real Spooler frontend with no server
+`https://spooler-v2.github.io/spooler-v2/demo/` is the real Spooler frontend with no server
 behind it. `demo-shim.js` answers the app's API calls and WebSocket from `demo-data.js`,
 and the pictures are in `data/`. Nothing is sent anywhere and nothing can be changed.
 

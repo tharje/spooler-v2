@@ -1106,6 +1106,9 @@ class CC2Connection(PrinterConnection):
             "TempOfBox":        ztemp.get("temperature", 0),
             "LightStatus":      {"SecondLight": led_on},
             "SpeedFactor":      round(speed_factor * 100),
+            # gcode_move.speed is in mm/min, as the firmware reports it (4800 seen live,
+            # which is 80 mm/s, the figure on the printer's own display).
+            "PrintSpeed":       round(gm["speed"] / 60) if isinstance(gm.get("speed"), (int, float)) else None,
             "FanSpeed":         _fan_percents(s.get("fans", {})),
         }
 

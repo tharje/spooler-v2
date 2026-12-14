@@ -33,7 +33,7 @@ class _Reply:
 
 
 def _release(**over):
-    base = {"tag_name": "v2.4.0", "html_url": "https://github.com/tharje/spooler-v2/releases/tag/v2.4.0",
+    base = {"tag_name": "v2.4.0", "html_url": "https://github.com/spooler-v2/spooler-v2/releases/tag/v2.4.0",
             "body": "Notes", "draft": False, "prerelease": False}
     return {**base, **over}
 

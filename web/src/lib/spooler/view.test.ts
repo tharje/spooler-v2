@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, duration, filament, isActive, isPaused, isPrinting, isStale, model, needsMidPrintChoice, offlineText, pauses, reasonText, singleSpool, slots, speed, stateOf } from './view';
+import { ago, cameraSrc, doneAt, duration, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, type LastPrintEntry } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -110,7 +110,13 @@ describe('doneAt', () => {
 
 describe('model and camera', () => {
 	it('names the machine and its firmware', () => {
-		expect(model(printer())).toBe('Centauri Carbon 2 · fw V1.1.25');
+		expect(model(printer())).toBe('Centauri Carbon 2');   // the firmware only shows untested
+		expect(model(printer({ attrs: { Model: 'Centauri Carbon 2' } }))).toBe('Centauri Carbon 2');
+		expect(fullName(printer())).toBe('Elegoo Centauri Carbon 2');
+		expect(fullName(printer({ attrs: {} }))).toBe('CC2');   // no vendor on a bare type fallback
+		expect(fullName(printer({ attrs: { Model: 'Voron 2.4' }, printer_type: 'moonraker' }))).toBe('Voron 2.4');
+		expect(shortName(printer())).toBe('CC2');
+		expect(shortName(printer({ attrs: { Model: 'Voron 2.4' }, printer_type: 'moonraker' }))).toBe('Voron 2.4');
 		expect(model(printer({ attrs: {}, firmware_version: null }))).toBe('CC2');
 	});
 
@@ -139,6 +145,20 @@ describe('filament and speed', () => {
 		expect(speed(printer({ printer_type: 'cc1', status: { PrintInfo: { PrintSpeedPct: 50 } } }))).toBe(50);
 		expect(speed(printer({ status: {} }))).toBe(100);
 	});
+
+	it('applies the speed factor to the move speed the printer reports', () => {
+		// The firmware's PrintSpeed is the move's feed before the factor: 80 mm/s at 160 % is 128.
+		expect(effectiveSpeed(printer({ printer_type: 'cc2', status: { PrintSpeed: 80, SpeedFactor: 160 } }))).toBe(128);
+		expect(effectiveSpeed(printer({ printer_type: 'cc2', status: { PrintSpeed: 80, SpeedFactor: 75 } }))).toBe(60);
+		expect(effectiveSpeed(printer({ printer_type: 'cc2', status: { SpeedFactor: 100 } }))).toBeNull();
+	});
+
+	it('sends a speed only for a stop the user moved to', () => {
+		// A click on the thumb commits the stop it already showed; a keyboard step has no start.
+		expect(speedPicked(1, 1)).toBe(false);
+		expect(speedPicked(1, 2)).toBe(true);
+		expect(speedPicked(null, 1)).toBe(true);
+	});
 });
 
 describe('Canvas slots', () => {
@@ -155,10 +175,18 @@ describe('Canvas slots', () => {
 	it('joins every slot with its linked spool, and marks the active one', () => {
 		const s = slots(printer({ tray_slots: 4, canvas, tray_spools: linked }));
 		expect(s).toHaveLength(4);
-		expect(s[0]).toMatchObject({ n: 1, material: 'PETG', grams: 291, pct: 29, color: '#603BA0', active: false, empty: false });
+		expect(s[0]).toMatchObject({ n: 1, material: 'PETG', grams: 291, pct: 29, color: '#000000', active: false, empty: false });
 		expect(s[2]).toMatchObject({ n: 3, material: 'PLA', name: 'No spool linked', unlinked: true, active: true, empty: false });
 		expect(s[3]).toMatchObject({ n: 4, name: 'Empty', empty: true, color: null });
 		expect(s[2].color).toBe('#ff0000');
+	});
+
+	it('shows the printer\'s material and color on a linked slot, and the spool\'s when offline', () => {
+		// The linked spool is purple; the printer reports the slot as black (a preset color).
+		// What is in the slot is the printer's record; the link only says which spool it is.
+		expect(slots(printer({ tray_slots: 4, canvas, tray_spools: linked }))[0]).toMatchObject({ material: 'PETG', color: '#000000' });
+		// No Canvas report: the link is what is left, so its own values stand in.
+		expect(slots(printer({ connected: false, tray_slots: 4, canvas: null, tray_spools: linked }))[0]).toMatchObject({ material: 'PETG', color: '#603BA0' });
 	});
 
 	it('keeps the slots from the links while the printer is offline', () => {
@@ -172,17 +200,26 @@ describe('Canvas slots', () => {
 	it('asks on a slot that several spools match, with the slot\'s own color', () => {
 		const s = slots(printer({ tray_slots: 4, canvas, tray_spools: linked, tray_choices: { '0': [8, 12] } }));
 		// The linked spool's grams stay: it may well be one of the candidates.
-		expect(s[0]).toMatchObject({ n: 1, material: 'PETG', grams: 291, color: '#603BA0', name: 'Which spool?', ask: [8, 12] });
+		expect(s[0]).toMatchObject({ n: 1, material: 'PETG', grams: 291, color: '#000000', name: 'Which spool?', ask: [8, 12] });
 		expect(s[2].ask).toBeUndefined();
 	});
 
 	it('flags a loaded slot with no spool linked, but not an empty or unreported one', () => {
 		const unloaded = { ...canvas, trays: canvas.trays.map((t) => (t.id === 2 ? { ...t, status: 0 } : t)) };
 		const s = slots(printer({ tray_slots: 4, canvas: unloaded, tray_spools: linked }));
-		expect(s[2]).toMatchObject({ name: 'Not linked' });
+		expect(s[2]).toMatchObject({ name: 'Empty', empty: true });
 		expect(s[2].unlinked).toBeUndefined();
 		expect(s[1].unlinked).toBeUndefined();
 		expect(s[0].unlinked).toBeUndefined();
+	});
+
+	it('shows an empty slot as empty, even when a spool is still linked', () => {
+		// The printer keeps the last slot record after a spool is pulled; the link is
+		// bookkeeping for the deduction, not proof that the spool is there.
+		const emptied = { ...canvas, trays: canvas.trays.map((t) => (t.id === 0 ? { ...t, status: 0 } : t)) };
+		const s = slots(printer({ tray_slots: 4, canvas: emptied, tray_spools: linked }));
+		expect(s[0]).toMatchObject({ n: 1, material: '', name: 'Empty', empty: true, color: null });
+		expect(s[0].grams).toBeNull();
 	});
 
 	it('shows no slots on a printer without a Canvas', () => {
@@ -268,5 +305,62 @@ describe('stale data', () => {
 	});
 	it('says how long ago in s, m and h', () => {
 		expect([ago(5), ago(200), ago(7200), ago(-4)]).toEqual(['5s ago', '3m ago', '2h ago', '0s ago']);
+	});
+});
+
+describe('lastPrint', () => {
+	// The idle card shows the newest finished print for its printer, in the running card's slots.
+	const now = new Date(2026, 11, 14, 15, 30);
+	const entry = (over: Partial<LastPrintEntry> = {}): LastPrintEntry => ({
+		printer_id: 'cc2-1',
+		filename: 'dragon.gcode',
+		timestamp: '2026-12-14T09:40:00',
+		end_state: 'complete',
+		print_time_s: 5400,
+		current_layer: 120,
+		total_layers: 120,
+		filament_g: 42.25,
+		...over
+	});
+
+	it('is null when the printer has no history', () => {
+		expect(lastPrint([], 'cc2-1', now)).toBeNull();
+		expect(lastPrint([entry({ printer_id: 'other' })], 'cc2-1', now)).toBeNull();
+	});
+
+	it('takes the newest entry for its own printer (history is newest first)', () => {
+		const older = entry({ filename: 'older.gcode', timestamp: '2026-12-13T10:00:00' });
+		const other = entry({ printer_id: 'p2', filename: 'elsewhere.gcode' });
+		expect(lastPrint([entry(), older, other], 'cc2-1', now)?.filename).toBe('dragon.gcode');
+	});
+
+	it('fills the three slots and the filament row', () => {
+		// The time is local, so it is built the same way the card does (as doneAt's test).
+		const time = new Date(2026, 11, 14, 9, 40).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		expect(lastPrint([entry()], 'cc2-1', now)).toEqual({
+			filename: 'dragon.gcode',
+			result: 'Completed',
+			when: time,
+			elapsed: '1h 30m',
+			layers: '120 / 120',
+			filament: '42.3 g'
+		});
+	});
+
+	it('shows the day rather than the time for an older print', () => {
+		const day = new Date(2026, 11, 2).toLocaleDateString([], { month: 'short', day: 'numeric' });
+		expect(lastPrint([entry({ timestamp: '2026-12-02T21:40:00' })], 'cc2-1', now)?.when).toBe(day);
+	});
+
+	it('names a cancelled or failed finish, and falls back to completed for old entries', () => {
+		expect(lastPrint([entry({ end_state: 'cancelled' })], 'cc2-1', now)?.result).toBe('Cancelled');
+		expect(lastPrint([entry({ end_state: 'error' })], 'cc2-1', now)?.result).toBe('Error');
+		expect(lastPrint([entry({ end_state: null, completed: true })], 'cc2-1', now)?.result).toBe('Completed');
+		expect(lastPrint([entry({ end_state: null, completed: false })], 'cc2-1', now)?.result).toBe('');
+	});
+
+	it('leaves slots empty instead of inventing zeros', () => {
+		const bare = lastPrint([entry({ print_time_s: 0, current_layer: null, total_layers: null, filament_g: 0, timestamp: undefined })], 'cc2-1', now);
+		expect(bare).toMatchObject({ elapsed: null, layers: null, filament: null, when: null, filename: 'dragon.gcode' });
 	});
 });
