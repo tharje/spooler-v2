@@ -38,6 +38,7 @@ from backup import (
 from features import FeatureError
 from features import describe_all as describe_all_features, is_enabled, requires_feature, set_enabled
 from pathlib import Path
+from plugins import host as plugin_host
 import me
 import push
 from push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_subscription, save_notif_settings, send_push_all
@@ -272,7 +273,8 @@ class AdminMixin(HandlerBase):
         qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         data = diagnostics.build_report(qs.get("printer", [""])[0],
                                         self._visible_printer_ids(),
-                                        include_logs=has_permission(self, "maintenance")).encode("utf-8")
+                                        include_logs=has_permission(self, "maintenance"),
+                                        plugins=plugin_host.host.status()).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-diagnostics.txt"')

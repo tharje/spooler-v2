@@ -188,7 +188,8 @@ def printer_summary(p) -> dict:
 
 def build_report(printer_id: str | None = None,
                  visible_printer_ids: set[str] | None = None,
-                 include_logs: bool = True) -> str:
+                 include_logs: bool = True,
+                 plugins: dict | None = None) -> str:
     """printer_id None/"" = all printers, "none" = no printer, otherwise
     only the printer with that id.
 
@@ -200,7 +201,11 @@ def build_report(printer_id: str | None = None,
     `include_logs` controls the free-text log tee. The HTTP handler only sets
     it for callers with the `maintenance` permission: a log line cannot be
     attributed to a printer reliably, so a restricted caller gets a note
-    instead of lines that may mention printers it may not see."""
+    instead of lines that may mention printers it may not see.
+
+    `plugins` is the plugin host's status (see `plugins.host.PluginHost.status`).
+    The diagnostics module does not import the host; the caller passes it, so
+    this stays a formatter. None leaves the section out."""
     secrets = _known_secrets()
     features = {f["key"]: f["enabled"] for f in describe_all()}
     allowed = None if visible_printer_ids is None else set(visible_printer_ids)
@@ -259,6 +264,14 @@ def build_report(printer_id: str | None = None,
         "== Features ==",
         json.dumps(features, indent=2),
         "",
+    ]
+    if plugins is not None:
+        parts += [
+            "== Plugins ==",
+            redact(json.dumps(plugins, indent=2, default=str), secrets),
+            "",
+        ]
+    parts += [
         "== Printers (names, IPs and serial numbers omitted) ==",
         json.dumps(printers, indent=2, default=str),
         "",

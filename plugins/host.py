@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 
 import capabilities
+import diagnostics
 import persistence
 import prints
 import state
@@ -192,6 +193,45 @@ class PluginHost:
             await self._load_one(m)
         return [p.id for p in self.plugins.values() if p.state == STARTED]
 
+    def _refuse(self, path: Path, message: str, code: str = "refused") -> None:
+        """Keep a plugin that did not start in `errors` and in the records.
+
+        The failure is an occurrence an operator must see without the log, so it
+        becomes a `plugin/<code>` record. The absolute path is reduced to the
+        directory name: the record list is pasted into public issues, and a
+        path can carry a user name."""
+        self.errors.append((path, message))
+        diagnostics.record("plugin", code, message.replace(str(path), path.name))
+
+    def status(self) -> dict:
+        """What the host knows, for the diagnostics report.
+
+        `plugins` is every plugin that got as far as a load attempt, whatever
+        its state (a disabled or failed one carries the reason in `error`).
+        `refused` is a directory that never became a plugin (a bad manifest, a
+        duplicate id, a broken requirement), so it has no `LoadedPlugin`."""
+        known = {p.manifest.directory for p in self.plugins.values()}
+        refused = [
+            {"directory": path.name, "error": message.replace(str(path), path.name)}
+            for path, message in self.errors if path not in known
+        ]
+        return {
+            "plugins": [
+                {
+                    "id": p.id,
+                    "name": p.manifest.name,
+                    "version": p.manifest.version,
+                    "api_version": p.manifest.api_version,
+                    "state": str(p.state),
+                    "error": p.error.replace(str(p.manifest.directory), p.manifest.directory.name)
+                    if p.error else None,
+                    "suspended_reason": p.suspended_reason,
+                }
+                for p in self.plugins.values()
+            ],
+            "refused": refused,
+        }
+
     def _discover(self) -> list[manifest_mod.Manifest]:
         """Read every manifest (blocking; `load_all` runs this in a thread)."""
         found: list[manifest_mod.Manifest] = []
@@ -202,12 +242,13 @@ class PluginHost:
             try:
                 m = manifest_mod.load(path)
             except manifest_mod.PluginError as e:
-                self.errors.append((path, str(e)))
+                self._refuse(path, str(e))
                 log.warning("[Plugins] %s", e)
                 continue
             if m.id in seen:
-                message = f"plugin id {m.id!r} is also declared by {seen[m.id]}, so {path} is ignored"
-                self.errors.append((path, message))
+                message = (f"plugin id {m.id!r} is also declared by "
+                           f"{seen[m.id].name!r}, so {path.name!r} is ignored")
+                self._refuse(path, message)
                 log.warning("[Plugins] %s", message)
                 continue
             seen[m.id] = path
@@ -230,14 +271,14 @@ class PluginHost:
             for dep in m.plugin_requires:
                 other = by_id.get(dep)
                 if other is None:
-                    self.errors.append((m.directory,
-                                        f"{m.id!r} requires plugin {dep!r}, which is not installed"))
+                    self._refuse(
+                        m.directory, f"{m.id!r} requires plugin {dep!r}, which is not installed")
                     ok = False
                     continue
                 if dep in visiting:
                     cycle = " -> ".join([*trail, m.id, dep])
                     broken.update([m.id, dep])
-                    self.errors.append((m.directory, f"plugin requirement cycle: {cycle}"))
+                    self._refuse(m.directory, f"plugin requirement cycle: {cycle}")
                     ok = False
                     continue
                 visit(other, [*trail, m.id])
@@ -286,11 +327,15 @@ class PluginHost:
         except Exception as e:
             # Before setup: the plugin never ran (failed). In setup/install/
             # upgrade/start: the draft says it is disabled, so drop its work.
+            # `_disable` may already have recorded the terminal state.
+            already_recorded = loaded.state in (DISABLED, FAILED)
             loaded.state = DISABLED if in_lifecycle else FAILED
-            loaded.error = f"{type(e).__name__}: {e}"
+            loaded.error = loaded.error or f"{type(e).__name__}: {e}"
             self._cancel_tasks(loaded)
             self.plugins[m.id] = loaded
-            self.errors.append((m.directory, loaded.error))
+            if not already_recorded:
+                code = "disabled" if loaded.state == DISABLED else "load_failed"
+                self._refuse(m.directory, loaded.error, code)
             log.warning("[Plugins] %s failed to load: %s", m.id, loaded.error)
 
     async def _run_control(self, loaded: LoadedPlugin, name: str, payload: dict,
@@ -308,6 +353,9 @@ class PluginHost:
                 log.warning("[Plugins] %s: %s handler failed: %s: %s",
                             loaded.id, name, type(e).__name__, e)
                 if required:
+                    # Keep the handler's own error for the status; the generic
+                    # "a step failed" alone does not say what went wrong.
+                    loaded.error = f"{name} failed: {type(e).__name__}: {e}"
                     return False
         return True
 
@@ -443,6 +491,10 @@ class PluginHost:
             raise
         else:
             loaded.failures = 0
+            # A successful call clears a stale failure, but never the reason a
+            # plugin was disabled: the stop handler may well succeed after it.
+            if loaded.state in (STARTED, LOADED):
+                loaded.error = None
 
     def _failed(self, loaded: LoadedPlugin, reason: str) -> bool:
         """Count a failure; True when the plugin should be disabled now."""
@@ -461,6 +513,14 @@ class PluginHost:
         loaded.state = DISABLED
         if loaded.core is not None:
             loaded.core._suspended = True
+        detail = loaded.error or reason
+        if loaded.failures:
+            message = (f"{loaded.id}: disabled after {loaded.failures} consecutive failures: {detail}")
+        else:
+            message = f"{loaded.id}: disabled: {detail}"
+        diagnostics.record(
+            "plugin", "disabled",
+            message.replace(str(loaded.manifest.directory), loaded.manifest.directory.name))
         log.warning("[Plugins] %s disabled after %d consecutive failures (%s)",
                     loaded.id, loaded.failures, reason)
         await self._run_control(loaded, "lifecycle:stop", {"reason": reason},

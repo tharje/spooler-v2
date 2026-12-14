@@ -12,6 +12,7 @@ import time
 import pytest
 
 import capabilities
+import diagnostics
 import prints
 import state
 from plugins import host as host_mod
@@ -132,6 +133,88 @@ async def test_a_missing_plugin_dependency_is_refused(plugins_root):
     h = make_host(plugins_root)
     assert await h.load_all() == []
     assert any("not installed" in error for _, error in h.errors)
+
+
+async def test_a_refused_manifest_is_a_record_and_a_status_entry(plugins_root):
+    """A directory that never becomes a plugin is still visible without the log."""
+    (plugins_root / "broken").mkdir()
+    (plugins_root / "broken" / "plugin.toml").write_text('id = "broken"\n')
+    h = make_host(plugins_root)
+
+    await h.load_all()
+
+    refused = h.status()["refused"]
+    assert [entry["directory"] for entry in refused] == ["broken"]
+    assert "has no 'name'" in refused[0]["error"]
+    record = diagnostics.recent_records()[-1]
+    assert (record["subsystem"], record["code"]) == ("plugin", "refused")
+    assert "broken" in record["message"]
+    # The report is pasted into public issues: no local path.
+    assert str(plugins_root) not in record["message"]
+
+
+async def test_a_failed_load_is_a_record_and_a_status_entry(plugins_root):
+    make_plugin(plugins_root, entry="raise RuntimeError('boom at import')\n"
+                                   "\ndef setup(core):\n    pass\n")
+    h = make_host(plugins_root)
+
+    await h.load_all()
+
+    plugin = h.status()["plugins"][0]
+    assert plugin["id"] == "example" and plugin["state"] == "failed"
+    assert "boom at import" in plugin["error"]
+    record = diagnostics.recent_records()[-1]
+    assert (record["subsystem"], record["code"]) == ("plugin", "load_failed")
+    assert "boom at import" in record["message"]
+
+
+async def test_the_breaker_is_a_record_and_a_disabled_status(plugins_root):
+    entry = """
+        def boom(payload):
+            raise RuntimeError("nope")
+
+        def on_stop(payload):
+            pass
+
+        def setup(core):
+            core.on("event:print_started", boom)
+            core.on("lifecycle:stop", on_stop)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root, failure_limit=2)
+    await h.load_all()
+
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
+    await h.dispatch("event:print_started", {"printer_id": "p1"})
+
+    plugin = h.status()["plugins"][0]
+    assert plugin["state"] == "disabled"
+    assert "nope" in (plugin["error"] or "")
+    record = diagnostics.recent_records()[-1]
+    assert (record["subsystem"], record["code"]) == ("plugin", "disabled")
+    assert "nope" in record["message"]
+
+
+async def test_a_failed_start_step_keeps_the_handlers_own_error(plugins_root):
+    """The status says why, not only that a lifecycle step failed."""
+    entry = """
+        def boom(payload):
+            raise RuntimeError("no start")
+
+        def setup(core):
+            core.on("lifecycle:start", boom)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+
+    assert await h.load_all() == []
+
+    plugin = h.status()["plugins"][0]
+    assert plugin["state"] == "disabled"
+    assert "no start" in (plugin["error"] or "")
+    record = diagnostics.recent_records()[-1]
+    assert (record["subsystem"], record["code"]) == ("plugin", "disabled")
+    assert "no start" in record["message"]
 
 
 async def test_install_then_upgrade_follows_the_marker(plugins_root):

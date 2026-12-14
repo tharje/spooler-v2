@@ -26,6 +26,15 @@ that lacks one is reported in the activation report and the plugin degrades.
 An unknown capability, a plugin that is not installed, a cycle, a forbidden
 import or an `api_version` this build does not know refuses the plugin.
 
+## When a plugin does not start
+
+A plugin that is refused or fails never stops the others from loading, and the
+reason is visible without the log: it becomes a `plugin/refused`,
+`plugin/load_failed` or `plugin/disabled` record, and the authenticated
+diagnostics report (Settings → Report problem) has a `Plugins` section with
+each plugin's state and its last error. A removed or renamed plugin id is not
+mistaken for a failure; uninstall is explicit.
+
 ## The core object
 
 ```python

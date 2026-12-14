@@ -348,6 +348,21 @@ def test_admin_diagnostics_cover_all_printers(two_printers):
     assert "Hidden print" in report and "printer_2" in report
 
 
+def test_admin_diagnostics_include_the_plugin_status(two_printers, monkeypatch):
+    from plugins import host as plugin_host
+
+    monkeypatch.setattr(plugin_host.host, "status", lambda: {
+        "plugins": [{"id": "broken", "state": "disabled", "error": "RuntimeError: nope"}],
+        "refused": [],
+    })
+    users.create_user("boss", "secret1", "admin")
+
+    status, report = _diagnostics(_session("boss"))
+
+    assert status == 200
+    assert "== Plugins ==" in report and '"state": "disabled"' in report
+
+
 def _seed_log_line():
     import diagnostics
     diagnostics._buffer.clear()
