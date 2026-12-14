@@ -84,8 +84,8 @@ def fetch_latest(timeout: float = 10.0) -> dict | None:
 
 
 def footer_notices() -> dict:
-    """What the footer asks for: a newer release, and whether this install has to move image."""
-    return {"update": status(), "moved": moved_notice()}
+    """What the footer asks for: the running version, a newer release, and whether this install has to move image."""
+    return {"version": current_version(), "update": status(), "moved": moved_notice()}
 
 
 def check_now() -> None:
