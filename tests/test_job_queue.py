@@ -1078,3 +1078,11 @@ def test_loaded_spools_uses_the_slots_or_else_the_spools_location(monkeypatch):
     monkeypatch.setattr(state, "tray_map", {"b": {"0": 6, "1": None}})
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("a"))] == [5]
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("b"))] == [6]
+
+
+def test_print_labels_reads_the_jobs_copy_in_print_field_names():
+    job = {"reference": "042", "project": "Lego", "note": None, "result": "ok"}
+    assert job_queue.print_labels(job) == {"reference": "042", "project": "Lego",
+                                           "verdict": "ok"}
+    # A hand-edited queue.json cannot hand on a verdict outside ok/failed.
+    assert job_queue.print_labels({"result": "complete"}) == {}
