@@ -199,16 +199,21 @@ def contradicted(pid: str, trays: dict, index: dict, pulled=frozenset()) -> dict
     return out
 
 
+async def _unlink_held(pid: str, trays: dict) -> None:
+    """Unlink each slot, for a caller that holds tray_links.lock."""
+    for tid, tray in trays.items():
+        current = tray_link(pid, tid)
+        await set_tray_link_held(pid, tid, None, release_previous=True)
+        log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: the printer reports "
+                 f"{tray.get('material')} {norm_color(tray.get('color'))}, "
+                 f"so spool {current} was unlinked")
+
+
 async def _drop_contradicted(pid: str, trays: dict, index: dict,
                              pulled=frozenset()) -> None:
     """Unlink the slots whose record the stored spool contradicts, in one lock."""
     async with tray_links.lock:
-        for tid, tray in contradicted(pid, trays, index, pulled).items():
-            current = tray_link(pid, tid)
-            await set_tray_link_held(pid, tid, None, release_previous=True)
-            log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: the printer reports "
-                     f"{tray.get('material')} {norm_color(tray.get('color'))}, "
-                     f"so spool {current} was unlinked")
+        await _unlink_held(pid, contradicted(pid, trays, index, pulled))
 
 
 async def _check_stored(pid: str, linked: dict, index: dict, enabled: bool) -> None:
@@ -226,12 +231,7 @@ async def _check_stored(pid: str, linked: dict, index: dict, enabled: bool) -> N
         if enabled:
             await _apply_held(pid, gone, index, pulled=set())
             return
-        for tid, tray in gone.items():
-            current = tray_link(pid, tid)
-            await set_tray_link_held(pid, tid, None, release_previous=True)
-            log.info(f"[Canvas auto-link] {pid} slot {_slot(tid)}: the printer reports "
-                     f"{tray.get('material')} {norm_color(tray.get('color'))}, "
-                     f"so spool {current} was unlinked")
+        await _unlink_held(pid, gone)
 
 
 async def _checked_index(pid: str, trays: dict, first: bool):
