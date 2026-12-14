@@ -1,0 +1,130 @@
+name: Build a beta or dev image
+
+# A maintainer can build a test image from any branch, tag, PR or SHA without
+# cutting a release: no changelog entry, no dev -> main merge, no v* tag and no
+# GitHub release. This workflow never touches :latest; docker.yml keeps the
+# release tags. `channel` picks the moving tag (:beta or :dev) and every build
+# also gets :<channel>-<sha> so a tester can pin the exact commit.
+#
+# workflow_dispatch is only offered once this file is on the default branch
+# (main). After that: Actions -> "Build a beta or dev image" -> Run workflow.
+# A `refs/pull/<n>/head` build publishes an official :beta, so build a pull
+# request only after someone with write access has read it.
+#
+# A beta built from `v3` keeps its history in DATA_DIR/spooler.db; a tester who
+# goes back to the 2.x `:latest` image needs the README's "Downgrading to 2.x"
+# steps, and should copy the data folder first.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, SHA or refs/pull/<n>/head to build (a PR only after someone has read it)"
+        required: true
+        default: dev
+      channel:
+        description: "Moving tag; :<channel>-<sha> is pushed as well"
+        required: true
+        default: beta
+        type: choice
+        options:
+          - beta
+          - dev
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-${{ inputs.ref }}-${{ inputs.channel }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      # The exact commit these tests ran on; a branch can move between jobs.
+      commit: ${{ steps.pin.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Pin the tested commit
+        id: pin
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Backend tests
+        run: pytest
+
+      - name: Web type check and unit tests
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The same commit the tests ran on, even if the branch moved since.
+          ref: ${{ needs.test.outputs.commit }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Work out the image tags
+        id: tags
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          # The run can be started from main while building another ref, so the
+          # commit is the checked-out one, not GITHUB_SHA.
+          case "$CHANNEL" in
+            beta|dev) ;;
+            *) echo "Unknown channel '$CHANNEL'" >&2; exit 1 ;;
+          esac
+          sha="$(git rev-parse HEAD)"
+          short="$(git rev-parse --short=7 HEAD)"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$image:$CHANNEL,$image:$CHANNEL-$short"
+          echo "Publishing $tags from $sha"
+          {
+            echo "sha=$sha"
+            echo "image=$image"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: org.opencontainers.image.revision=${{ steps.tags.outputs.sha }}
+          build-args: SPOOLER_IMAGE=${{ steps.tags.outputs.image }}
+          cache-from: type=gha,scope=beta
+          cache-to: type=gha,mode=max,scope=beta
