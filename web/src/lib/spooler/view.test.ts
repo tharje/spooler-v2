@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, duration, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, type LastPrintEntry } from './view';
+import { ago, cameraSrc, doneAt, duration, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, swatchInk, type LastPrintEntry } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -362,5 +362,23 @@ describe('lastPrint', () => {
 	it('leaves slots empty instead of inventing zeros', () => {
 		const bare = lastPrint([entry({ print_time_s: 0, current_layer: null, total_layers: null, filament_g: 0, timestamp: undefined })], 'cc2-1', now);
 		expect(bare).toMatchObject({ elapsed: null, layers: null, filament: null, when: null, filename: 'dragon.gcode' });
+	});
+});
+
+describe('text on a filament swatch', () => {
+	it('writes white on a dark colour and black on a light one', () => {
+		expect(swatchInk('000000')).toBe('#fff');
+		expect(swatchInk('#1a1a1a')).toBe('#fff');
+		expect(swatchInk('ffffff')).toBe('#000');
+		expect(swatchInk('#f5d33f')).toBe('#000');
+	});
+	it('goes by luminance, not by hue', () => {
+		expect(swatchInk('#0000ff')).toBe('#fff');
+		expect(swatchInk('#00ff00')).toBe('#000');
+	});
+	it('has no opinion on a missing or malformed colour', () => {
+		expect(swatchInk(null)).toBeNull();
+		expect(swatchInk('')).toBeNull();
+		expect(swatchInk('blue')).toBeNull();
 	});
 });
