@@ -3,7 +3,7 @@
 
 **One browser tab for all your Elegoo Centauri Carbon printers (CC1 and CC2).** Watch every printer live with its camera, queue up the next prints, let family and friends ask for a print, and keep track of every gram of filament with Spoolman. Spooler runs on your own server, needs no cloud account, and installs as an app on your phone.
 
-**[Try the demo](https://tharje.github.io/spooler-v2/demo/)** in your browser: the real Spooler with made-up printers and data, nothing to install.
+**[Try the demo](https://spooler-v2.github.io/spooler-v2/demo/)** in your browser: the real Spooler with made-up printers and data, nothing to install.
 
 Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** printers is also included.
 
@@ -39,7 +39,7 @@ Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** print
 | ![Advanced control panel: live temperatures, tabs for heat, fans, move, calibration and log](docs/images/advanced-control.png) | ![Service logbook: parts per printer counting down to their next service](docs/images/service.png) |
 
 > **Branches**
-> - `main` — latest stable release. This is what the Docker image (`ghcr.io/tharje/spooler-v2:latest`) is built from.
+> - `main` — latest stable release. This is what the Docker image (`ghcr.io/spooler-v2/spooler-v2:latest`) is built from.
 > - `dev` — active development. New features and fixes land here first and are tested before being merged to `main`.
 > - `v3` — the road to Spooler 3.0 (a SQLite store and a plugin system). 2.5 is the last release before it; see [the compatibility notes](docs/frontend-compatibility.md).
 
@@ -48,7 +48,7 @@ Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** print
 **Requires:** [Docker](https://docs.docker.com/get-docker/)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tharje/spooler-v2/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/spooler-v2/spooler-v2/main/docker-compose.yml -o docker-compose.yml
 docker compose up -d
 ```
 
@@ -116,7 +116,7 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 No git clone needed. Just download the compose file and start:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tharje/spooler-v2/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/spooler-v2/spooler-v2/main/docker-compose.yml -o docker-compose.yml
 docker compose up -d
 ```
 
@@ -137,7 +137,7 @@ docker compose down                           # stop (data preserved)
 ### Option B – Python (no Docker)
 
 ```bash
-git clone https://github.com/tharje/spooler-v2.git
+git clone https://github.com/spooler-v2/spooler-v2.git
 cd spooler-v2
 ./setup.sh
 ```

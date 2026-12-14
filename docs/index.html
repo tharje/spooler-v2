@@ -6,12 +6,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spooler – self-hosted dashboard for Elegoo Centauri Carbon (CC1 &amp; CC2)</title>
 <meta name="description" content="Monitor several Elegoo Centauri Carbon printers from one browser tab or your phone: live camera, notifications with pictures, Spoolman filament tracking, print history and service reminders. Free, open source, runs on your own server.">
-<link rel="canonical" href="https://tharje.github.io/spooler-v2/">
+<link rel="canonical" href="https://spooler-v2.github.io/spooler-v2/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Spooler – self-hosted dashboard for Elegoo Centauri Carbon">
 <meta property="og:description" content="Several printers in one tab, live camera, notifications with pictures, Spoolman filament tracking. Free and open source.">
-<meta property="og:url" content="https://tharje.github.io/spooler-v2/">
-<meta property="og:image" content="https://tharje.github.io/spooler-v2/images/dashboard.png">
+<meta property="og:url" content="https://spooler-v2.github.io/spooler-v2/">
+<meta property="og:image" content="https://spooler-v2.github.io/spooler-v2/images/dashboard.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
   /* Colours taken from Spooler's own interface (public/style.css) */
@@ -74,7 +74,7 @@
       <a href="#printers">Printers</a>
       <a href="#help">Contribute</a>
       <a href="#faq">FAQ</a>
-      <a href="https://github.com/tharje/spooler-v2">GitHub</a>
+      <a href="https://github.com/spooler-v2/spooler-v2">GitHub</a>
     </nav>
   </div>
 </header>
@@ -87,7 +87,7 @@
     <p class="lead">See all your Centauri Carbon (CC1 and CC2) printers in one browser tab or on your phone. Live camera, a print queue, print requests from family and friends, filament tracking with Spoolman, notifications with a picture and a history of every print. Free, open source, and nothing leaves your network.</p>
     <a class="btn primary" href="#install">Install in two commands</a>
     <a class="btn ghost" href="demo/">Try the demo</a>
-    <a class="btn ghost" href="https://github.com/tharje/spooler-v2">View on GitHub</a>
+    <a class="btn ghost" href="https://github.com/spooler-v2/spooler-v2">View on GitHub</a>
     <div class="shot">
       <img src="images/dashboard.png" alt="Spooler dashboard with a Centauri Carbon 1 and a Centauri Carbon 2 printing: live camera, progress with the slicer's pause, filament used and the Canvas slots linked to Spoolman spools" width="960">
     </div>
@@ -137,9 +137,9 @@
   <section id="install">
     <h2>Install</h2>
     <p>You need <a href="https://docs.docker.com/get-docker/">Docker</a> on a computer or server on the same network as your printers. A 64-bit OS (amd64 or arm64), about 1 GB RAM and 2 GB free disk is enough; Spooler itself idles around 40 MB.</p>
-<pre>curl -fsSL https://raw.githubusercontent.com/tharje/spooler-v2/main/docker-compose.yml -o docker-compose.yml
+<pre>curl -fsSL https://raw.githubusercontent.com/spooler-v2/spooler-v2/main/docker-compose.yml -o docker-compose.yml
 docker compose up -d</pre>
-    <p>Open <code>http://&lt;server-ip&gt;:8080</code> and create your account. Spooler finds the printers on the network by itself. To update later: <code>docker compose pull &amp;&amp; docker compose up -d</code>. A Python install without Docker is described in the <a href="https://github.com/tharje/spooler-v2#option-b--python-no-docker">README</a>.</p>
+    <p>Open <code>http://&lt;server-ip&gt;:8080</code> and create your account. Spooler finds the printers on the network by itself. To update later: <code>docker compose pull &amp;&amp; docker compose up -d</code>. A Python install without Docker is described in the <a href="https://github.com/spooler-v2/spooler-v2#option-b--python-no-docker">README</a>.</p>
   </section>
 
   <section id="printers">
@@ -160,8 +160,8 @@ docker compose up -d</pre>
     <h2>Help make it better</h2>
     <p>Spooler is built and tested on a few printers, so reports from other printers and firmware versions are the most useful thing you can send. Tell us what works on yours, report a problem with the <strong>Report bug</strong> button inside Spooler, suggest an idea, or send a pull request.</p>
     <p>
-      <a class="btn primary" href="https://github.com/tharje/spooler-v2/issues/new/choose">Report or share a test</a>
-      <a class="btn ghost" href="https://github.com/tharje/spooler-v2/blob/dev/CONTRIBUTING.md">How to contribute</a>
+      <a class="btn primary" href="https://github.com/spooler-v2/spooler-v2/issues/new/choose">Report or share a test</a>
+      <a class="btn ghost" href="https://github.com/spooler-v2/spooler-v2/blob/dev/CONTRIBUTING.md">How to contribute</a>
     </p>
   </section>
 
@@ -180,10 +180,10 @@ docker compose up -d</pre>
 
 <footer>
   <div class="wrap">
-    Spooler is free software under the <a href="https://github.com/tharje/spooler-v2/blob/main/LICENSE">AGPL-3.0</a>.
-    <a href="https://github.com/tharje/spooler-v2">Source</a> ·
-    <a href="https://github.com/tharje/spooler-v2/releases">Releases</a> ·
-    <a href="https://github.com/tharje/spooler-v2/issues">Issues</a><br>
+    Spooler is free software under the <a href="https://github.com/spooler-v2/spooler-v2/blob/main/LICENSE">AGPL-3.0</a>.
+    <a href="https://github.com/spooler-v2/spooler-v2">Source</a> ·
+    <a href="https://github.com/spooler-v2/spooler-v2/releases">Releases</a> ·
+    <a href="https://github.com/spooler-v2/spooler-v2/issues">Issues</a><br>
     Not affiliated with or endorsed by ELEGOO, Prusa Research or the Klipper/Moonraker projects.
   </div>
 </footer>

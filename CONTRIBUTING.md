@@ -11,7 +11,7 @@ Thank you for helping. Bug reports, test results from your own printer, ideas an
 ## Running Spooler for development
 
 ```bash
-git clone https://github.com/tharje/spooler-v2.git
+git clone https://github.com/spooler-v2/spooler-v2.git
 cd spooler-v2
 git checkout dev
 python3 -m venv venv

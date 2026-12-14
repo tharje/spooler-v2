@@ -57,7 +57,7 @@ needs on top of it.
 - `printers/` holds the connection base plus one class per protocol. Printer commands are reverse-engineered: never add one that has not been verified against a real printer, and note the firmware in `printers/tested_firmware.json`.
 - Drivers declare their capabilities from `capabilities.py`; `tests/test_capabilities.py` fails if a driver declares a name the registry does not know.
 - The first entry of `changelog.json` (repo root) is the version. `/api/health`, image tags and the smoke test read it.
-- A 3.x architecture is under discussion in tharje/spooler-v2#163. Add its rules here when they are agreed; until then this section describes `dev`.
+- A 3.x architecture is under discussion in spooler-v2/spooler-v2#163. Add its rules here when they are agreed; until then this section describes `dev`.
 
 ## Backend
 

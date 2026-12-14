@@ -198,7 +198,7 @@
     const short = document.createElement("span");
     short.className = "demo-bar-short";
     short.textContent = "Demo · ";
-    bar.append(long, short, link("About Spooler", own("../")), " · ", link("Install it", "https://github.com/tharje/spooler-v2#quick-start"));
+    bar.append(long, short, link("About Spooler", own("../")), " · ", link("Install it", "https://github.com/spooler-v2/spooler-v2#quick-start"));
     document.body.prepend(bar);
   });
 })();

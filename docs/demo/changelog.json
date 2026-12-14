@@ -1,5 +1,13 @@
 [
   {
+    "version": "2.5.0-beta.1",
+    "date": "2026-12-12",
+    "changes": [
+      "First beta of 2.5.0. The full 2.5.0 notes are below; this build is for testing the new interface and the 2.5 changes.",
+      "Canvas auto-link links the spool a scanned or hand-set Canvas slot matches, and asks when it can't tell (#206)."
+    ]
+  },
+  {
     "version": "2.5.0",
     "date": "2026-12-15",
     "changes": [
