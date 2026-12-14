@@ -527,9 +527,11 @@ class PluginHost:
             raise
         else:
             # A handler's own success clears its failures (and the error it set);
-            # another handler's run does not hide a broken one.
+            # another handler's run does not hide a broken one. Not once the
+            # breaker has disabled the plugin: a call already in flight may
+            # finish then, and the reason must stay on the status.
             loaded.failures.pop(handler, None)
-            if loaded.error_key is handler:
+            if loaded.state in (STARTED, LOADED) and loaded.error_key is handler:
                 loaded.error = None
                 loaded.error_key = None
 
@@ -781,7 +783,7 @@ class PrintsAPI:
                 host._failed(loaded, f"{type(e).__name__}: {e}", handler)
             else:
                 loaded.failures.pop(handler, None)
-                if loaded.error_key is handler:
+                if loaded.state in (STARTED, LOADED) and loaded.error_key is handler:
                     loaded.error = None
                     loaded.error_key = None
 

@@ -358,6 +358,37 @@ async def test_a_lifecycle_failure_records_the_disable_once(plugins_root):
     assert h.status()["plugins"][0]["state"] == "disabled"
 
 
+async def test_a_success_after_the_breaker_keeps_a_disabled_plugins_reason(plugins_root):
+    """A call that was in flight when the breaker tripped may finish; it must
+    not erase the state that the plugin was disabled for."""
+    entry = """
+        import asyncio
+
+        async def handler(payload):
+            if payload.get("fail"):
+                raise RuntimeError("already disabled")
+            await asyncio.sleep(0.2)
+
+        def setup(core):
+            core.on("event:print_started", handler)
+            core.on("event:print_paused", handler)
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root, failure_limit=1)
+    await h.load_all()
+
+    in_flight = asyncio.create_task(
+        h.dispatch("event:print_started", {"printer_id": "p1"}))
+    await asyncio.sleep(0.05)                                  # still running
+    await h.dispatch("event:print_paused", {"printer_id": "p1", "fail": True})
+    assert h.plugins["example"].state == host_mod.DISABLED
+
+    await in_flight
+
+    assert h.plugins["example"].state == host_mod.DISABLED
+    assert "already disabled" in (h.status()["plugins"][0]["error"] or "")
+
+
 async def test_install_then_upgrade_follows_the_marker(plugins_root):
     entry = """
         seen = []
