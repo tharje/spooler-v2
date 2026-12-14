@@ -13,7 +13,7 @@
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { ask } from '#lib/spooler/confirm.svelte.js';
 
-	type Token = { id: string; name: string; scope: string; hint: string; created: string; last_used?: string | null };
+	type Token = { id: string; name: string; scope: string; printers?: string[] | '*' | null; hint: string; created: string; last_used?: string | null };
 	const SCOPES = [
 		['read', 'Read only'],
 		['write', 'Read + change reference numbers'],
@@ -22,6 +22,11 @@
 	] as const;
 	const SCOPE_SHORT: Record<string, string> = { write: 'Read + change references', upload: 'Upload to the queue', requests: 'Ask for prints' };
 	const when = (ts?: string | null) => (ts ? ts.replace('T', ' ').slice(0, 16) : '—');
+	const printerLabel = (t: Token) =>
+		t.printers == null ? 'all printers (made before printer limits)'
+		: t.printers === '*' ? 'all printers'
+		: t.printers.length ? `printers: ${t.printers.map((id) => live.printers[id]?.name ?? id).join(', ')}`
+		: 'no printers';
 
 	let tokens = $state<Token[]>([]);
 	let name = $state('');
@@ -125,7 +130,7 @@
 					<KeyRound class="text-muted-foreground size-4 shrink-0" />
 					<div class="min-w-0 flex-1">
 						<div class="text-sm font-medium">{t.name}</div>
-						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? 'Read only'} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}</div>
+						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? 'Read only'} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}</div>
 					</div>
 					<Button size="sm" variant="secondary" onclick={() => revoke(t)}>Revoke</Button>
 				</div>

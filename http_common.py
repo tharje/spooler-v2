@@ -56,5 +56,8 @@ class HandlerBase(SimpleHTTPRequestHandler):
     def _visible_history(self, history: list) -> list:
         raise NotImplementedError
 
+    def _token_printer_scope(self):
+        raise NotImplementedError
+
     def _external_requests(self, method: str, scope: str, rest: str, read_body) -> None:   # RequestsMixin
         raise NotImplementedError
