@@ -24,6 +24,7 @@ from pathlib import Path
 import capabilities
 
 from . import signals
+from . import ui as ui_mod
 
 
 class FakeHost:
@@ -36,6 +37,7 @@ class FakeHost:
         self.tasks = Tasks()
         self.settings = Settings()
         self.storage = Storage()
+        self.ui = UI()
         self._handlers: dict[str, list] = {}
         self._closed = False
 
@@ -211,6 +213,23 @@ class Settings:
             self._secrets.pop(key, None)
         else:
             self._secrets[key] = value
+
+
+class UI:
+    """In-memory stand-in for `core.ui`, with the contract's slot validation."""
+
+    def __init__(self):
+        self._items: dict[tuple[str, str], ui_mod.UIItem] = {}
+
+    def set(self, slot: str, key: str, item) -> None:
+        ui_mod.validate_key(slot, key)
+        self._items[(slot, key)] = ui_mod.validate_live_item(slot, item)
+
+    def clear(self, slot: str, key: str) -> None:
+        ui_mod.validate_key(slot, key)
+        if slot not in ui_mod.LIVE_SLOTS:
+            raise ui_mod.UIError(f"{slot} only accepts static entries in the manifest")
+        self._items.pop((slot, key), None)
 
 
 class Storage:

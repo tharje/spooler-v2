@@ -1,10 +1,11 @@
 # Writing a plugin
 
 > The plugin contract (issue #144). Settings, secrets and plugin storage (§7)
-> are in `api_version` 1. UI slots and notifications (`[[ui]]`, `[notify]`)
-> are reviewed separately; HTTP routes belong to the transport work (#184), so
-> `core.http` is not here either. A manifest declaring `[[ui]]` or `[notify]`
-> is refused with that reason rather than loaded half-way.
+> and UI slots (§6, contract 1) are in `api_version` 1. Notifications
+> (`[notify]`) are reviewed separately; HTTP routes belong to the transport
+> work (#184), so `core.http` is not here either. A manifest declaring
+> `[[ui]]` entries the core does not know, or `[notify]`, is refused with that
+> reason rather than loaded half-way.
 
 A plugin is a directory under `DATA_DIR/plugins/<id>/` with a `plugin.toml` and a
 Python entry module. Spooler validates the manifest, orders plugins by what they
@@ -263,6 +264,99 @@ the log. Uninstall keeps the data namespace; deleting it is an explicit
 `plugin-data/` and `instance.key` travel in backups; the **Include plugin
 secrets** checkbox (on by default) decides whether the key goes with them.
 Without the key a restore forces every secret to be entered again.
+
+## UI slots (contract 1, #182)
+
+A plugin describes UI items as plain data; the core filters them per user and
+printer and the frontend renders them with Spooler's own components. Six slots
+are in contract 1:
+
+| Slot | Context key | Components | Static / live |
+|---|---|---|---|
+| `settings.plugin` | `"main"` | `kv`, `table`, `button` | live sections (the §7 form is separate) |
+| `nav.page` | `"main"` | `kv`, `table`, `button`, `progress`, `text` | manifest entry + live content |
+| `printer.card.actions` | printer id | `button` | manifest only |
+| `printer.card.status` | printer id | one `badge` or `text` | live |
+| `print.page.facts` | print id | one `kv` | live |
+| `print.page.section` | print id | `kv`, `table`, `button`, `progress`, `text` | live |
+
+Static entries live in `plugin.toml`:
+
+```toml
+[[ui]]
+slot = "nav.page"
+label = "Energy"
+icon = "zap"                  # optional
+permission = "view"
+
+[[ui]]
+slot = "printer.card.actions"
+action = "power_off"          # core.on("action:power_off", ...)
+label = "Power off"
+icon = "power"                # optional
+confirm = "Power off the printer?"   # optional
+when = "idle"                 # any (default) | idle | printing
+permission = "printer.control"
+```
+
+A plugin has at most one `nav.page`; card actions may repeat, with unique
+action keys that do not clash with `[settings.actions.*]`. A `when` predicate
+is evaluated by the core against canonical printer state (`idle` means
+connected with no active print; `printing` includes preparing/paused/pausing;
+offline matches neither).
+
+Live items are set from the plugin while it runs and kept in memory only:
+
+```python
+core.ui.set("printer.card.status", printer_id, {
+    "permission": "view",
+    "components": [{"component": "text", "data": {"text": "Drying, 2 h left",
+                                                    "tone": "info", "icon": "thermometer"}}],
+})
+core.ui.clear("printer.card.status", printer_id)
+```
+
+- `settings.plugin` and `nav.page` use the fixed key `"main"`; `nav.page`
+  needs its manifest entry, and its live permission must match it. The other
+  live slots use the printer id or print id. Keys are 1–128 characters without
+  control characters; a live item has at most 12 components, a manifest has at
+  most 16 card actions, and a live item's button/action key is unique per
+  plugin and context.
+- A live button's `action` may not reuse a `[settings.actions.*]` or static
+  card action key; refused at `core.ui.set`.
+- Components: `text` (`text` <= 200, optional `tone`, `icon`, `href` http(s)
+  or an internal `/...` path); `badge` (`text` <= 48, optional `tone`,
+  `icon`); `kv` (`rows` <= 20 of `{label <= 24, value <= 120}`); `table`
+  (`columns` 1–8 <= 24, `rows` <= 50 matching the columns, cells <= 120);
+  `progress` (`percent` 0–100, optional `label`/`text` <= 40); `button`
+  (`label` <= 24, `action`, optional `icon`, `confirm` <= 120).
+- Tones are `neutral`, `info`, `success`, `warning`, `danger`; icons are a
+  fixed subset (`plugins/ui.py` `ICONS`); permissions are `users.PERMISSION_KEYS`.
+- Items are cleared on stop, suspend, disable and uninstall (and after a
+  failed start); publish them again from `lifecycle:start` / `resume`.
+- `GET /api/ui` returns `{"contract": 1, "slots": [...]}` filtered by the
+  caller's permissions and visible printers; a print slot is hidden when its
+  print's printer is hidden or the print is unknown. Changes are sent to
+  connected browsers as `{"type": "ui_update", "contract": 1, "slots": [...]}`
+  (a full filtered snapshot), never on ordinary status frames.
+- `GET /api/plugins` (permission `settings.manage`) returns
+  `{"plugins": [settings_view, ...], "refused": [{directory, state, error}, ...]}`
+  for the Settings → Plugins page (refused manifests have no settings view).
+- `ui_update` is sent only when the visible items change: an item set/clear,
+  a plugin starting/stopping/suspending/resuming, a printer change that
+  changes visibility or a `when` predicate, or a printer being added/removed.
+
+**Actions.** `POST /api/plugins/<id>/actions/<key>` keeps handling
+`[settings.actions.*]` test actions (`settings.manage`, body
+`{"values": ...}`). A UI button uses the same route with its context:
+`{"printer_id": "..."}` for a card action, `{"print_id": "..."}` for a
+print-page button, or `{}` for a nav/settings button. The core resolves the
+declared card action or the current live button, checks its item permission
+and context visibility, checks `when` for card actions, runs `action:<key>`
+under the action timeout with `{"printer_id": ...}` / `{"print_id": ...}` / `{}`
+as the payload, and returns `{ok, message}` for a toast. A card action whose
+`when` no longer matches returns `{"ok": false, "message": "..."}` without
+running; settings actions are unchanged.
 
 ## Try it
 

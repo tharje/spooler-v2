@@ -633,6 +633,21 @@ class AdminMixin(HandlerBase):
             return None
         return body
 
+    def _handle_ui_get(self):
+        try:
+            self._json(plugin_host.host.ui_snapshot_for_user(current_user(self)))
+        except Exception as e:
+            self._plugin_error(e)
+
+    def _handle_plugin_list(self):
+        try:
+            self._json({
+                "plugins": plugin_host.host.list_settings_views(),
+                "refused": plugin_host.host.refused_plugins(),
+            })
+        except Exception as e:
+            self._plugin_error(e)
+
     def _handle_plugin_settings_get(self, plugin_id: str):
         try:
             self._json(plugin_host.host.settings_view(plugin_id))
@@ -668,9 +683,48 @@ class AdminMixin(HandlerBase):
         if not isinstance(values, dict):
             self._json({"error": 'Expected {"values": {...}}'}, 400)
             return
+        printer_id = body.get("printer_id")
+        print_id = body.get("print_id")
+        for name, value in (("printer_id", printer_id), ("print_id", print_id)):
+            if value is not None and (not isinstance(value, str) or not value):
+                self._json({"error": f"{name} must be a non-empty string"}, 400)
+                return
+        try:
+            resolved = plugin_host.host.resolve_action(
+                plugin_id, action_key, printer_id=printer_id, print_id=print_id)
+        except plugin_host.PluginNotFound:
+            if has_permission(self, "settings.manage"):
+                self._json({"error": "Plugin not found"}, 404)
+            else:
+                self._json({"error": "forbidden", "need": "settings.manage"}, 403)
+            return
+        except plugin_host.ActionNotFound as e:
+            if has_permission(self, "settings.manage"):
+                self._plugin_error(e)
+            else:
+                self._json({"error": "forbidden", "need": "settings.manage"}, 403)
+            return
+        except Exception as e:
+            self._plugin_error(e)
+            return
+        if not self._require(resolved.permission):
+            return
+        context = resolved.context
+        if "printer_id" in context:
+            pid = context["printer_id"]
+            if pid not in state.printers or not self._can_see_printer(pid):
+                self._json({"error": "Printer not found"}, 404)
+                return
+        if "print_id" in context:
+            print_record = prints.get(context["print_id"])
+            if print_record is None or (
+                    print_record.get("printer_id")
+                    and not self._can_see_printer(print_record["printer_id"])):
+                self._json({"error": "Print not found"}, 404)
+                return
 
         async def run():
-            return await plugin_host.host.run_action(plugin_id, action_key, values)
+            return await plugin_host.host.run_resolved_action(resolved, values)
 
         loop = http_common.ws_loop()
         try:

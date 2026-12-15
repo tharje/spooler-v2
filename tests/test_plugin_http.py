@@ -11,9 +11,11 @@ import pytest
 import auth
 import http_handler
 import persistence
+import state
 import users
 from plugins import data as plugin_data
 from plugins import host as host_mod
+from plugins import ui as ui_mod
 
 
 SETTINGS = """
@@ -213,3 +215,210 @@ def test_backup_download_honours_the_include_plugin_secrets_flag(tmp_path, use_t
         manifest = json.loads(zf.read("manifest.json"))
         assert manifest["includes_plugin_secrets"] is True
         assert "instance.key" in zf.namelist()
+
+
+UI_MANIFEST = """
+[[ui]]
+slot = "nav.page"
+label = "Dryer"
+icon = "thermometer"
+permission = "view"
+
+[[ui]]
+slot = "printer.card.actions"
+action = "power_off"
+label = "Power off"
+when = "idle"
+permission = "printer.control"
+"""
+
+
+class FakePrinter:
+    def __init__(self, printer_id="p1", printer_state="idle", connected=True):
+        self.id = printer_id
+        self.name = f"Printer {printer_id}"
+        self.ip = "10.0.0.2"
+        self.access_code = "12345678"
+        self.mainboard_id = "board-1"
+        self.attrs = {}
+        self.capabilities = frozenset({"printer.layer"})
+        self._state = printer_state
+        self._connected = connected
+
+    def to_dict(self):
+        return {"id": self.id, "name": self.name, "state": self._state,
+                "connected": self._connected}
+
+
+def _make_ui_plugin(tmp_path, entry=None, with_refused=False):
+    root = persistence.DATA_DIR / "plugins"
+    if with_refused:
+        bad = root / "broken"
+        bad.mkdir(parents=True)
+        (bad / "plugin.toml").write_text('id = "broken"\nname = "Broken"\n')
+    d = root / "example"
+    d.mkdir(parents=True)
+    (d / "plugin.toml").write_text(
+        'id = "example"\nname = "Example"\nversion = "1.0.0"\napi_version = 1\n'
+        'entry = "plugin.py"\n' + textwrap.dedent(UI_MANIFEST))
+    (d / "plugin.py").write_text(textwrap.dedent(entry or """
+        seen = []
+        def on_power(payload):
+            seen.append(("power_off", payload))
+            return {"ok": True, "message": "done"}
+        def on_page(payload):
+            seen.append(("page_action", payload))
+        def on_print(payload):
+            seen.append(("print_action", payload))
+        def setup(core):
+            global c, seen
+            c = core
+            core.on("action:power_off", on_power)
+            core.on("action:page_action", on_page)
+            core.on("action:print_action", on_print)
+            core.ui.set("printer.card.status", "p1", {
+                "permission": "view",
+                "components": [{"component": "text", "data": {"text": "Drying"}}]})
+            core.ui.set("nav.page", "main", {
+                "permission": "view",
+                "components": [{"component": "button", "data": {
+                    "label": "Refresh", "action": "page_action"}}]})
+            core.ui.set("print.page.section", "print-1", {
+                "permission": "view",
+                "components": [{"component": "button", "data": {
+                    "label": "Open", "action": "print_action"}}]})
+    """))
+    h = host_mod.PluginHost(root, long_timeout=1, short_timeout=1)
+    asyncio.run(h.load_all())
+    return h
+
+
+def test_ui_endpoint_needs_login_and_filters_by_user_and_printer(tmp_path, use_temp_host, login,
+                                                                  monkeypatch):
+    state.printers["p1"] = FakePrinter("p1")
+    state.printers["p2"] = FakePrinter("p2")
+    h = use_temp_host(_make_ui_plugin(tmp_path))
+    users.create_user("viewer", "secret1", "viewer", printers=["p1"])
+    viewer = auth._create_session("viewer")
+    monkeypatch.setattr(host_mod.prints, "get",
+                        lambda print_id: {"id": "print-1", "printer_id": "p2"})
+
+    status, _ = _call("GET", "/api/ui")
+    assert status == 401
+
+    # Operator (printer.control) sees the card action, nav page, status and print button.
+    status, data = _call("GET", "/api/ui", login["kid"])
+    assert status == 200 and data["contract"] == 1
+    slots = {i["slot"] for i in data["slots"]}
+    assert {ui_mod.SLOTS[1], ui_mod.SLOTS[2], ui_mod.SLOTS[3]} <= slots
+    card = next(i for i in data["slots"] if i["slot"] == ui_mod.CARD_ACTIONS)
+    assert card["key"] == "p1" and card["components"][0]["data"]["action"] == "power_off"
+
+    # Viewer only has `view` and only sees p1: no card action, no p1 status (p1 is visible),
+    # and the print-page section on p2's print is hidden.
+    status, data = _call("GET", "/api/ui", viewer)
+    assert status == 200
+    assert not any(i["slot"] == ui_mod.CARD_ACTIONS for i in data["slots"])
+    assert not any(i["slot"] == ui_mod.PRINT_SECTION for i in data["slots"])
+    assert any(i["slot"] == ui_mod.CARD_STATUS and i["key"] == "p1" for i in data["slots"])
+    nav = next(i for i in data["slots"] if i["slot"] == ui_mod.NAV_PAGE)
+    assert nav["label"] == "Dryer" and nav["components"][0]["data"]["action"] == "page_action"
+
+    # A disabled plugin contributes nothing.
+    asyncio.run(h.disable("example"))
+    status, data = _call("GET", "/api/ui", login["kid"])
+    assert status == 200 and data["slots"] == []
+
+
+def test_plugin_list_needs_settings_manage_and_includes_plugins_without_settings(
+        tmp_path, use_temp_host, login):
+    use_temp_host(_make_ui_plugin(tmp_path, with_refused=True))
+
+    status, _ = _call("GET", "/api/plugins", login["kid"])
+    assert status == 403
+    status, data = _call("GET", "/api/plugins", login["boss"])
+    assert status == 200
+    assert [p["id"] for p in data["plugins"]] == ["example"]
+    plugin = data["plugins"][0]
+    assert plugin["state"] == "started" and plugin["schema"] is None
+    assert "fields" in plugin and "actions" in plugin
+    assert data["refused"][0]["directory"] == "broken"
+    assert data["refused"][0]["state"] == "refused" and "error" in data["refused"][0]
+
+
+def test_card_ui_action_checks_item_permission_visibility_and_when(
+        tmp_path, use_temp_host, login):
+    state.printers["p1"] = FakePrinter("p1", printer_state="idle")
+    state.printers["p2"] = FakePrinter("p2")
+    h = use_temp_host(_make_ui_plugin(tmp_path))
+    users.create_user("viewer", "secret1", "viewer", printers=["p1", "p2"])
+    users.create_user("worker", "secret1", "operator", printers=["p2"])
+    viewer = auth._create_session("viewer")
+    worker = auth._create_session("worker")
+    seen = h.plugins["example"].module.seen
+
+    # Operator has printer.control but not settings.manage: a card action is allowed.
+    status, result = _call("POST", "/api/plugins/example/actions/power_off", login["kid"],
+                           {"printer_id": "p1"})
+    assert status == 200 and result == {"ok": True, "message": "done"}
+    assert seen[-1] == ("power_off", {"printer_id": "p1"})
+
+    # The viewer lacks printer.control (403); a worker who cannot see p1 gets 404.
+    status, data = _call("POST", "/api/plugins/example/actions/power_off", viewer,
+                         {"printer_id": "p1"})
+    assert status == 403 and data["need"] == "printer.control"
+    status, _ = _call("POST", "/api/plugins/example/actions/power_off", worker,
+                      {"printer_id": "p1"})
+    assert status == 404
+    assert seen[-1] == ("power_off", {"printer_id": "p1"})
+
+    # `when = idle`: while printing the action is refused as a result, not a 500.
+    state.printers["p1"] = FakePrinter("p1", printer_state="printing")
+    status, result = _call("POST", "/api/plugins/example/actions/power_off", login["kid"],
+                           {"printer_id": "p1"})
+    assert status == 200 and result["ok"] is False and "idle" in result["message"]
+    assert len(seen) == 1
+
+
+def test_live_button_actions_resolve_permission_and_context(tmp_path, use_temp_host, login,
+                                                            monkeypatch):
+    state.printers["p1"] = FakePrinter("p1")
+    h = use_temp_host(_make_ui_plugin(tmp_path))
+    users.create_user("viewer", "secret1", "viewer", printers=["p1"])
+    viewer = auth._create_session("viewer")
+    seen = h.plugins["example"].module.seen
+    monkeypatch.setattr(host_mod.prints, "get",
+                        lambda print_id: {"id": "print-1", "printer_id": "p1"}
+                        if print_id == "print-1" else None)
+
+    # Unprivileged callers cannot tell a missing plugin or action from a refusal.
+    status, data = _call("POST", "/api/plugins/missing/actions/test", login["kid"], {})
+    assert status == 403 and data["need"] == "settings.manage"
+    status, data = _call("POST", "/api/plugins/example/actions/missing", login["kid"], {})
+    assert status == 403 and data["need"] == "settings.manage"
+
+    # A print on a printer this user cannot see is refused without running the action.
+    users.create_user("worker", "secret1", "operator", printers=["p2"])
+    worker = auth._create_session("worker")
+    status, _ = _call("POST", "/api/plugins/example/actions/print_action", worker,
+                      {"print_id": "print-1"})
+    assert status == 404
+    assert ("print_action", {"print_id": "print-1"}) not in seen
+
+    # A nav.page button uses the item's permission (view), not settings.manage.
+    status, result = _call("POST", "/api/plugins/example/actions/page_action", viewer, {})
+    assert status == 200 and result == {"ok": True, "message": ""}
+    assert seen[-1] == ("page_action", {})
+
+    # A print-page button requires the print id and that the print is visible.
+    status, result = _call("POST", "/api/plugins/example/actions/print_action", viewer,
+                           {"print_id": "print-1"})
+    assert status == 200 and seen[-1] == ("print_action", {"print_id": "print-1"})
+    status, _ = _call("POST", "/api/plugins/example/actions/print_action", viewer,
+                      {"print_id": "missing"})
+    assert status == 400
+    status, _ = _call("POST", "/api/plugins/example/actions/print_action", viewer, {})
+    assert status == 400
+    status, _ = _call("POST", "/api/plugins/example/actions/page_action", viewer,
+                      {"printer_id": "p1"})
+    assert status == 400
