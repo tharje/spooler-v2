@@ -328,34 +328,103 @@ def shortfall_at_start(meta: dict, need_g, printer_name: str, spools: list) -> s
     against the loaded spools of its material with a close colour (the Canvas
     auto-link's rule), tools of the same colour together. A tool no loaded spool
     matches is not guessed at. Pure."""
+    return _shortfall(meta, need_g, printer_name, spools, 1.0, "this print")
+
+
+def _shortfall(meta: dict, need_g, printer_name: str, spools: list, share: float, what: str) -> str | None:
+    """shortfall_at_start for `share` of the print (1.0 the whole, 0.25 the last quarter)."""
     info = print_info(meta)
     tools = [t for t in info["color_map"] if t.get("g")]
     if len(tools) > 1:
-        return _short_colours(tools, printer_name, spools)
+        return _short_colours([dict(t, g=float(t["g"]) * share) for t in tools], printer_name, spools, what)
     wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
                              "print_info": info})
     if len(wanted) > 1:
         return None
     if wanted and not any(_same_material(sp.get("material"), wanted[0]) for sp in spools):
         return None
-    return _too_little(need_g, wanted, printer_name, spools, "this print")
+    return _too_little(need_g * share if need_g else need_g, wanted, printer_name, spools, what)
 
 
-def _short_colours(tools: list, printer_name: str, spools: list) -> str | None:
+def _short_colours(tools: list, printer_name: str, spools: list, what: str = "this print") -> str | None:
     """shortfall_at_start for a multicolour print: one clause per short colour."""
-    from canvas_autolink import near_match
     need: dict = {}         # the matching spools' indexes -> grams the tools need from them
+    for matching, tool in _colour_groups(tools, spools):
+        need[matching] = need.get(matching, 0) + float(tool["g"])
+    short = []
+    for matching, grams in need.items():
+        msg = _too_little(grams, [], printer_name, [spools[i] for i in matching], what)
+        if msg:
+            short.append(msg.removeprefix("Too little filament: ").removesuffix("."))
+    return f"Too little filament: {'; '.join(short)}." if short else None
+
+
+def _colour_groups(tools: list, spools: list) -> list:
+    """(indexes of the loaded spools a tool can draw from, tool) for each tool
+    some loaded spool matches: its material with a close colour."""
+    from canvas_autolink import near_match
+    groups = []
     for tool in tools:
         matching = tuple(i for i, sp in enumerate(spools)
                          if near_match({"material": tool.get("name"), "color": tool.get("color")}, sp))
         if matching:
-            need[matching] = need.get(matching, 0) + float(tool["g"])
-    short = []
-    for matching, grams in need.items():
-        msg = _too_little(grams, [], printer_name, [spools[i] for i in matching], "this print")
-        if msg:
-            short.append(msg.removeprefix("Too little filament: ").removesuffix("."))
-    return f"Too little filament: {'; '.join(short)}." if short else None
+            groups.append((matching, tool))
+    return groups
+
+
+def spools_left_now(meta: dict, need_g, used_g, spools: list, start_ids) -> list:
+    """The loaded spools with remaining_g as it is now, during a print (#148):
+    Spoolman's weight, which does not move until the print ends, less what this
+    print has used of the spool so far. Only a spool that was loaded at the start
+    and was the only one that could feed its material (or colour) is charged;
+    with two, which one fed the print can't be told, and a spool loaded after
+    the start has given nothing to it yet. A multicolour print charges each
+    colour its share of the grams used. Never below 0. Pure."""
+    left = [dict(sp) for sp in spools]
+    if not need_g or not used_g or need_g <= 0:
+        return left
+    done = min(float(used_g) / float(need_g), 1.0)
+    info = print_info(meta)
+    tools = [t for t in info["color_map"] if t.get("g")]
+    if len(tools) > 1:
+        charges = [(matching, float(tool["g"]) * done) for matching, tool in _colour_groups(tools, spools)]
+    else:
+        wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
+                                 "print_info": info})
+        fitting = tuple(i for i, sp in enumerate(spools)
+                        if not wanted or _same_material(sp.get("material"), wanted[0]))
+        charges = [(fitting, float(used_g))] if len(wanted) <= 1 else []
+    for matching, grams in charges:
+        at_start = [i for i in matching if spools[i].get("id") in start_ids]
+        if len(at_start) == 1 and len(matching) == 1 and left[at_start[0]].get("remaining_g") is not None:
+            sp = left[at_start[0]]
+            sp["remaining_g"] = max(0.0, sp["remaining_g"] - grams)
+    return left
+
+
+def shortfall_mid_print(meta: dict, need_g, used_g, printer_name: str, spools: list, start_ids) -> str | None:
+    """shortfall_at_start for the rest of a running print (#148), weighed
+    against what the spools have left now (spools_left_now). None when the
+    print has used what it planned, or nothing can be told. Pure."""
+    if not need_g or need_g <= 0:
+        return None
+    rest = float(need_g) - float(used_g or 0)
+    if rest <= 0:
+        return None
+    now = spools_left_now(meta, need_g, used_g, spools, start_ids)
+    return _shortfall(meta, need_g, printer_name, now, rest / float(need_g), "the rest of this print")
+
+
+def spools_gone_low(before: list, now: list, threshold: float) -> list:
+    """The spools (as in `now`) that were above the spool_low threshold at the
+    start of the print and are at or under it now (#148). One already under it
+    at the start is left to the warning at the end of the print. Pure."""
+    gone = []
+    for was, sp in zip(before, now):
+        a, b = was.get("remaining_g"), sp.get("remaining_g")
+        if a is not None and b is not None and a > threshold >= b:
+            gone.append(sp)
+    return gone
 
 
 def check_print_start(printer, filename: str, need_g) -> str | None:

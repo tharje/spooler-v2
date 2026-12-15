@@ -21,6 +21,8 @@
 	const st = $derived(stateOf(p));
 	const active = $derived(isActive(p));
 	const cam = $derived(cameraSrc(p));
+	// A spool's grams during a print are Spooler's estimate (#148).
+	const ESTIMATE_TITLE = 'Estimated while it prints: what Spoolman had at the start, less what this print has used. Spoolman is updated when the print ends.';
 	const canvas = $derived(slots(p));
 	const single = $derived(canvas.length ? null : singleSpool(p, spools));
 	const used = $derived(filament(p));
@@ -261,7 +263,7 @@
 									onclick={() => openPicker(s.n - 1)}
 								>
 									<Reel pct={s.empty ? 0 : s.grams != null ? s.pct : null} color={s.color} label={String(s.n)} size={reelSize} />
-									<div class="w-full text-2xs font-semibold break-words">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
+									<div class="w-full text-2xs font-semibold break-words" title={s.estimated ? ESTIMATE_TITLE : undefined}>{s.material || '—'}{s.grams != null ? ` ${s.estimated ? '≈' : ''}${s.grams}g` : ''}</div>
 									<div class="w-full text-3xs break-words {s.ask || (s.unlinked && spoolman) ? 'text-warning font-semibold leading-tight' : 'text-muted-foreground'}">{s.name}</div>
 								</button>
 							{/each}
@@ -271,7 +273,7 @@
 							<Reel pct={single.pct} color={single.color} label="1" size={reelSize} />
 							<div class="min-w-0 text-xs leading-tight">
 								<div class="font-semibold break-words">
-									{single.material} · {single.grams} g / {single.total} g
+									{single.material} · <span title={single.estimated ? ESTIMATE_TITLE : undefined}>{single.estimated ? '≈ ' : ''}{single.grams} g</span> / {single.total} g
 									{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-danger/20 px-1.5 text-3xs text-danger">Empty</Badge>
 									{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-warning/20 px-1.5 text-3xs text-warning">Low</Badge>{/if}
 								</div>

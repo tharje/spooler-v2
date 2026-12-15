@@ -553,6 +553,9 @@ class PrinterConnection:
             # "Too little filament: …" when the print started on spools with
             # less left than it needs (#141), else None.
             "filament_notice":    state.filament_notices.get(self.id),
+            # What the loaded spools have left now, during a print (#148):
+            # {str(spool id): grams}; {} when no print runs or nothing is known.
+            "spool_estimates":    dict(state.spool_estimates.get(self.id) or {}),
             # The slicer's pauses for the file on the bed: {layer, z} each
             # (0-based, like the printer's layer count), plus the file's own
             # layer total as a fallback before the printer reports one.
