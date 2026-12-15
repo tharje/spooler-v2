@@ -397,7 +397,7 @@ async def test_pause_from_spooler_is_attributed_correctly(printer):
 @pytest.mark.asyncio
 async def test_a_pause_at_a_planned_layer_is_attributed_to_the_gcode(printer, monkeypatch):
     monkeypatch.setattr(gcode, "cached_meta", lambda name: {
-        "pauses": [{"layer": 26, "z": "5.2", "pct": 29.0}]})
+        "pauses": [{"layer": 25, "z": "5.2", "pct": 29.0}]})   # the file's 25 is the printer's 26
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=26)
@@ -413,7 +413,7 @@ async def test_a_pause_is_upgraded_when_the_planned_layer_arrives(printer, monke
     """The printer reports the layer it is leaving on the frame that first says
     "pausing"; the planned layer shows up one frame later. Upgrade the unknown
     attribution then, with an exact match (no ±1 guessing)."""
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     _set_status(printer, 5, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
@@ -428,7 +428,7 @@ async def test_a_pause_is_upgraded_when_the_planned_layer_arrives(printer, monke
 
 @pytest.mark.asyncio
 async def test_a_pause_at_another_layer_stays_unknown(printer, monkeypatch):
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=27)
@@ -438,7 +438,7 @@ async def test_a_pause_at_another_layer_stays_unknown(printer, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_spooler_pause_wins_over_a_planned_layer(printer, monkeypatch):
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     printer.mark_spooler_command()
@@ -449,7 +449,7 @@ async def test_a_spooler_pause_wins_over_a_planned_layer(printer, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_printer_hint_wins_over_a_planned_layer(printer, monkeypatch):
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     monkeypatch.setattr(printer, "_protocol_reason_hint",
                         lambda: {"code": 42, "category": "sensor"})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)

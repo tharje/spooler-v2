@@ -97,14 +97,28 @@ export function duration(seconds: number | null | undefined): string {
 export function doneAt(p: Printer, now = Date.now() / 1000): string | null {
 	const left = timeLeft(p);
 	if (!isActive(p) || isPaused(p) || !left) return null;
-	// server_time is when Spooler built the payload; count from there.
-	const at = new Date(((p.server_time || now) + left) * 1000);
-	const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const c = clockIn(p, left, now);
+	if (c.ahead <= 0) return `Done ~${c.time}`;
+	if (c.ahead === 1) return `Done tomorrow ${c.time}`;
+	return `Done ${c.date}, ${c.time}`;
+}
+
+/** The clock `seconds` from now, and how many days ahead that is. server_time
+ *  is when Spooler built the payload; count from there. */
+function clockIn(p: Printer, seconds: number, now: number) {
+	const at = new Date(((p.server_time || now) + seconds) * 1000);
 	const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-	const ahead = Math.round((day(at) - day(new Date(now * 1000))) / 86_400_000);
-	if (ahead <= 0) return `Done ~${time}`;
-	if (ahead === 1) return `Done tomorrow ${time}`;
-	return `Done ${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+	return {
+		time: at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+		date: at.toLocaleDateString([], { month: 'short', day: 'numeric' }),
+		ahead: Math.round((day(at) - day(new Date(now * 1000))) / 86_400_000)
+	};
+}
+
+/** "14:32", "tomorrow 14:32" or "Dec 16, 14:32". */
+function clockText(p: Printer, seconds: number, now: number): string {
+	const c = clockIn(p, seconds, now);
+	return c.ahead <= 0 ? c.time : c.ahead === 1 ? `tomorrow ${c.time}` : `${c.date}, ${c.time}`;
 }
 
 /** The time left: the file's own figure at the print's measured pace (#158)
@@ -133,7 +147,7 @@ export function badgeText(p: Printer): string {
  *  The bar is time-based, so a pause goes where the slicer's own time position
  *  puts it (pct, from its M73 P lines, #168); without one, by its share of the
  *  layers, which is only right when every layer takes the same time. */
-export function pauses(p: Printer) {
+export function pauses(p: Printer, now = Date.now() / 1000) {
 	const total = p.total_layer || Number(p.gcode_layers) || 0;
 	const list = (p.gcode_pauses ?? []).filter((x) => Number.isInteger(x.layer) && x.layer > 0);
 	const pos = (x: (typeof list)[number]) => (Number.isFinite(x.pct) ? (x.pct as number) : total ? (x.layer / total) * 100 : null);
@@ -143,22 +157,28 @@ export function pauses(p: Printer) {
 	const timed = list.filter((x) => Number.isFinite(x.pct));
 	const progress = p.progress;
 	const byTime = timed.length > 0 && progress != null && Number.isFinite(progress);
-	const next = byTime
-		? timed.filter((x) => (x.pct as number) > progress).sort((a, b) => (a.pct as number) - (b.pct as number))[0]
-		: list.filter((x) => x.layer > p.layer).sort((a, b) => a.layer - b.layer)[0];
+	// The printer pauses when it reaches the layer, not at the slicer's time mark
+	// (#303): a pause stays next until the printer's layer (from 1) is the
+	// pause's (from 0) + 1. Without a layer from the printer, the time mark decides.
+	const next = p.layer > 0
+		? list.filter((x) => x.layer + 1 > p.layer).sort((a, b) => a.layer - b.layer)[0]
+		: byTime
+			? timed.filter((x) => (x.pct as number) > progress).sort((a, b) => (a.pct as number) - (b.pct as number))[0]
+			: undefined;
 	if (!next) return { ticks, next: null };
 	// The file's own figure for this pause (#158); else the time left, shared out
 	// by time position, or else evenly over the layers left.
 	const fromFile = p.eta?.pause_in_s?.[String(next.layer)];
-	const eta = fromFile != null
-		? fromFile
-		: !(p.time_remaining > 0)
+	const share = !(p.time_remaining > 0)
 		? null
-		: byTime
+		: byTime && Number.isFinite(next.pct)
 			? progress < 100 ? Math.round((p.time_remaining * ((next.pct as number) - progress)) / (100 - progress)) : null
 			: total > p.layer ? Math.round((p.time_remaining * (next.layer - p.layer)) / (total - p.layer)) : null;
+	const raw = fromFile != null ? fromFile : share;
+	// Past its time mark but not yet reached: due any moment, not "in the past".
+	const eta = raw == null ? null : Math.max(0, raw);
 	// gcode_pauses counts layers from 0; the printer and the slicer from 1.
-	return { ticks, next: { layer: next.layer + 1, eta, z: next.z ?? null } };
+	return { ticks, next: { layer: next.layer + 1, eta, at: eta == null ? null : clockText(p, eta, now), z: next.z ?? null } };
 }
 
 /** Data is stale when the printer has gone quiet while still connected: 30 s

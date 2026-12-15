@@ -59,9 +59,9 @@ def test_the_time_map_gives_each_layer_its_start_in_the_slicers_time(tmp_path):
     # r+1 minutes are left: at 630 - (r+1)*60 s of the header's 10m 30s. Marks:
     # R10 line 4 (0 s), R9 line 11 (30), R8 line 14 (90), R6 line 19 (210),
     # R4 line 21 (330), R2 line 26 (450), R0 line 28 (570), the end line 30 (630).
-    # Layer 0 starts at ;LAYER:0 (line 6): 2/7 of 30 s. Layer 1 at line 15:
-    # 1/5 of 120 s past 90. Layer 2 at line 22: 1/5 of 120 s past 330.
-    assert tmap == {"total_s": 630, "layer_start_s": [8.6, 114.0, 354.0]}
+    # A layer starts at its ;LAYER_CHANGE: layer 0 at line 7, 3/7 of 30 s. Layer
+    # 1 at line 15: 1/5 of 120 s past 90. Layer 2 at line 22: 1/5 of 120 s past 330.
+    assert tmap == {"total_s": 630, "layer_start_s": [12.9, 114.0, 354.0]}
 
 
 def test_a_file_with_only_a_first_and_last_point_has_no_time_map(tmp_path):

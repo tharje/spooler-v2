@@ -799,7 +799,8 @@ class PrinterConnection:
         if not isinstance(layer, int) or not filename:
             return False
         pauses, _ = self._pauses(filename)
-        return any(p.get("layer") == layer for p in pauses)
+        # The file counts layers from 0, the printer from 1 (#303).
+        return any(p.get("layer") == layer - 1 for p in pauses)
 
     # A printer revising its time-left estimate by five minutes or more in one
     # update looks like a UI bug ("1 min left" then "22 min left"), so it is
