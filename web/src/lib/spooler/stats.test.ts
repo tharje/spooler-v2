@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-	applyHistoryMessage, axis, bucketLabel, bucketTitle, endStateOf, estimateText, filterPrints, layerText, pctText, printsSummary,
+	applyHistoryMessage, axis, bucketLabel, bucketTitle, endStateOf, estimateText, filterPrints, layerText, pctText, people, printsSummary,
 	statsPeriod, statsQuery, stopCause, weight, type HistoryEntry
 } from './stats';
 
@@ -141,6 +141,35 @@ describe('applyHistoryMessage', () => {
 
 	it('a message about an unknown print leaves the list as it is', () => {
 		expect(applyHistoryMessage(h, { type: 'history_update', id: 'zz', fields: { reference: '1' } })).toBe(h);
+	});
+});
+
+describe('people: who added a print and who started it', () => {
+	it('names both when someone else pressed start on a queued job', () => {
+		expect(people(entry({ owner: 'claude', started_by: 'polly', queue_job_id: 'j1' }))).toEqual([
+			['Added by', 'claude'],
+			['Started by', 'polly']
+		]);
+	});
+
+	it('gives one line when the same person queued and started it', () => {
+		expect(people(entry({ owner: 'polly', started_by: 'polly', queue_job_id: 'j1' }))).toEqual([['Started by', 'polly']]);
+	});
+
+	it('says "Added by" for a queued print from before the starter was kept', () => {
+		expect(people(entry({ owner: 'claude', queue_job_id: 'j1' }))).toEqual([['Added by', 'claude']]);
+	});
+
+	it('says "Started by" for a print started directly', () => {
+		expect(people(entry({ owner: 'polly' }))).toEqual([['Started by', 'polly']]);
+	});
+
+	it('names who started it even when nobody is on record for queueing it', () => {
+		expect(people(entry({ started_by: 'polly', queue_job_id: 'j1' }))).toEqual([['Started by', 'polly']]);
+	});
+
+	it('has nothing to say with login off', () => {
+		expect(people(entry({}))).toEqual([]);
 	});
 });
 

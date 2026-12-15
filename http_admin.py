@@ -519,7 +519,8 @@ class AdminMixin(HandlerBase):
             return
         try:
             fut = asyncio.run_coroutine_threadsafe(
-                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id), loop)
+                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id,
+                                                started_by=current_user(self)), loop)
             job = fut.result(timeout=120)
             self._json({"ok": True, "job": job})
         except job_queue.QueueError as e:

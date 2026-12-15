@@ -16,7 +16,7 @@
 	import { spoolName } from '#lib/spooler/spools.js';
 	import { categoryLabel, duration, initiatorLabel } from '#lib/spooler/view.js';
 	import ResultBadge from '#lib/spooler/ResultBadge.svelte';
-	import { endStateOf, estimateText, layerText, num, stopCause } from '#lib/spooler/stats.js';
+	import { endStateOf, estimateText, layerText, num, people, stopCause } from '#lib/spooler/stats.js';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	$effect(() => {
@@ -71,7 +71,7 @@
 		];
 		const layers = layerText(e);
 		if (layers) f.push(['Layers', layers.replace('/', ' / ')]);
-		if (e.owner) f.push(['Started by', e.owner]);
+		f.push(...people(e));
 		if (e.verdict) f.push(['Checked', e.verdict === 'ok' ? 'Came out fine' : "Didn't come out right"]);
 		if (e.project) f.push(['Project', e.project]);
 		if (e.note) f.push(['Queue note', e.note]);

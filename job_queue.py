@@ -893,7 +893,7 @@ def clean_print_opts(raw) -> dict | None:
 
 
 async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
-                                job_id: str | None = None) -> dict:
+                                job_id: str | None = None, started_by: str | None = None) -> dict:
     """The user has cleared the plate and pressed the button on the card:
     actually upload this printer's assigned job and start it (or job_id, a waiting job
     picked further down, see _take_instead), with the options picked in
@@ -916,6 +916,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
     # print so the history entry can be joined without an in-memory handoff.
     printer._pending_owner = job.get("owner")
     printer._pending_job_id = job["id"]
+    printer._pending_started_by = started_by or None    # who pressed start, when not who queued it
     ok = False
     try:
         if job.get("source") == "printer_file":
@@ -946,6 +947,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         if not ok:
             printer._pending_owner = None
             printer._pending_job_id = None
+            printer._pending_started_by = None
     with _lock:
         jobs = _load()
         for n, j in enumerate(jobs):
@@ -1057,6 +1059,7 @@ def expire_unstarted(now: float | None = None) -> None:
                 if pr is not None and getattr(pr, "_pending_job_id", None) == j["id"]:
                     pr._pending_owner = None
                     pr._pending_job_id = None
+                    pr._pending_started_by = None
                 changed = True
         if changed:
             _save(jobs)

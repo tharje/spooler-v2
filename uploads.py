@@ -159,6 +159,7 @@ def send(printer, local_path: Path, name: str, start: bool, owner: str | None, l
     if start:
         printer._pending_owner = owner
         printer._pending_job_id = None          # sent directly, not a queue job
+        printer._pending_started_by = None      # nor started from a queue card
     ok = False
     fut = asyncio.run_coroutine_threadsafe(printer.upload_file(local_path, name, start), loop)
     try:
@@ -170,6 +171,7 @@ def send(printer, local_path: Path, name: str, start: bool, owner: str | None, l
     finally:
         if start and not ok:
             printer._pending_owner = None
+            printer._pending_started_by = None
 
 
 def on_file_uploaded(printer_id: str, local_path: Path, filename: str) -> None:
