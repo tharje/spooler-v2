@@ -3,6 +3,7 @@ warned about, also when it does not come from the queue. A warning only:
 Spooler cannot stop a print it did not start."""
 
 import asyncio
+import threading
 
 import pytest
 
@@ -85,6 +86,10 @@ def test_the_queue_still_words_its_own_warning_for_a_job():
 class Printer:
     id = "p1"
     name = "CC1"
+    print_id = "a"
+
+    def print_context(self):
+        return {"print_id": self.print_id}
 
     def to_dict(self):
         return {"id": self.id, "name": self.name, "filename": "tree.gcode", "filament_planned_g": 55.0}
@@ -138,6 +143,42 @@ async def test_a_new_print_with_enough_clears_an_old_notice(wired, monkeypatch):
     await state.publish_now("print_started", printer_id="p1", printer=state.printers["p1"].to_dict())
     await _wait_for(lambda: "p1" not in state.filament_notices)
     assert wired == []
+
+
+def _slow_check(monkeypatch, result):
+    """check_print_start that waits until released, as Spoolman can."""
+    release = threading.Event()
+
+    def check(printer, filename, need_g):
+        release.wait(2)
+        return result
+    monkeypatch.setattr(job_queue, "check_print_start", check)
+    return release
+
+
+async def test_a_check_that_returns_after_the_print_ended_leaves_no_notice(wired, monkeypatch):
+    release = _slow_check(monkeypatch, "Too little filament: …")
+    pr = state.printers["p1"]
+    state.publish("print_started", printer_id="p1", printer=pr.to_dict(), data={"print_id": "a"})
+    await asyncio.sleep(0.05)
+    pr.print_id = None                                   # cancelled while Spoolman was slow
+    await state.publish_now("print_ended", printer_id="p1", data={"end_state": "cancelled"})
+    release.set()
+    await asyncio.sleep(0.2)
+    assert "p1" not in state.filament_notices
+    assert wired == []
+
+
+async def test_a_late_check_does_not_clear_the_notice_of_a_newer_print(wired, monkeypatch):
+    release = _slow_check(monkeypatch, None)
+    pr = state.printers["p1"]
+    state.publish("print_started", printer_id="p1", printer=pr.to_dict(), data={"print_id": "a"})
+    await asyncio.sleep(0.05)
+    pr.print_id = "b"
+    state.filament_notices["p1"] = "Too little filament: the newer print"
+    release.set()
+    await asyncio.sleep(0.2)
+    assert state.filament_notices["p1"] == "Too little filament: the newer print"
 
 
 def test_the_notification_names_the_printer_and_the_shortfall():

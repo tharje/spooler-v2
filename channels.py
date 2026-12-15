@@ -125,8 +125,13 @@ def _wire_filament_check() -> None:
         if pr is None:
             return
         d = payload.get("printer") or {}
+        print_id = (payload.get("data") or {}).get("print_id")
         msg = await asyncio.to_thread(job_queue.check_print_start, pr, d.get("filename") or "",
                                       d.get("filament_planned_g"))
+        # Spoolman can be slow: the print may have ended, or another started,
+        # meanwhile. Only the print still running gets (or loses) the notice.
+        if print_id is not None and pr.print_context().get("print_id") != print_id:
+            return
         if msg is None:
             state.filament_notices.pop(pr.id, None)
             return

@@ -73,6 +73,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "tray_map", {})
     monkeypatch.setattr(state, "tray_spools", {})
     monkeypatch.setattr(state, "tray_choices", {})
+    monkeypatch.setattr(state, "filament_notices", {})
     monkeypatch.setattr(prints, "_subscribers", [])
     records.reset()
     monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
