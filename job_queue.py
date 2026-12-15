@@ -636,7 +636,7 @@ def _update_job_fields(job_id: str, changes: dict) -> dict:
             failure: Exception | None = None
             try:
                 accepted = printer.set_print_labels(job_id, planned)
-            except printaccount.PrintFinishingError as e:
+            except Exception as e:
                 accepted = False
                 failure = e
             if not accepted:
@@ -646,8 +646,10 @@ def _update_job_fields(job_id: str, changes: dict) -> dict:
                     if job is not None:
                         job.update(restore)
                         _save(jobs)
-                if failure is not None:
+                if isinstance(failure, printaccount.PrintFinishingError):
                     raise QueueError(str(failure)) from failure
+                if failure is not None:
+                    raise failure
                 raise QueueError("This print is not on that printer anymore; edit the print.")
         return saved_job
 

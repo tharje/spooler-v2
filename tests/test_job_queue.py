@@ -502,6 +502,22 @@ def test_editing_a_printing_jobs_labels_reaches_its_print(tmp_path):
         (job["id"], {"reference": "ORD-9", "note": "stop at layer 40"})]
 
 
+def test_a_printer_error_during_a_label_edit_rolls_the_job_back(tmp_path):
+    """Anything raised by the printer handoff rolls the saved job back, so a
+    failure other than a refusal cannot leave the job and print labelled apart."""
+    _printing_on_p1(tmp_path)
+    job = job_queue.list_jobs()[0]
+    printer = state.printers["p1"]
+
+    def boom(job_id, labels):
+        raise RuntimeError("handoff exploded")
+
+    printer.set_print_labels = boom
+    with pytest.raises(RuntimeError, match="handoff exploded"):
+        job_queue.update_job(job["id"], {"reference": "ORD-9"})
+    assert job_queue.get_job(job["id"])["reference"] is None
+
+
 def test_editing_a_printing_jobs_labels_is_refused_while_its_print_is_ending(tmp_path):
     _printing_on_p1(tmp_path)
     job = job_queue.list_jobs()[0]
