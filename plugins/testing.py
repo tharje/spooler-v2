@@ -14,8 +14,11 @@ its contract tests are the reference.
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.util
 import inspect
+import shutil
+import tempfile
 from pathlib import Path
 
 import capabilities
@@ -31,6 +34,8 @@ class FakeHost:
         self.prints = Prints(prints or [])
         self.printers = Printers(printers or [])
         self.tasks = Tasks()
+        self.settings = Settings()
+        self.storage = Storage()
         self._handlers: dict[str, list] = {}
         self._closed = False
 
@@ -83,6 +88,7 @@ class FakeHost:
     async def close(self) -> None:
         self._closed = True
         self.tasks.cancel_all()
+        self.storage.cleanup()
 
     def _check(self) -> None:
         if self._closed:
@@ -177,6 +183,67 @@ class Printers:
         self._printers[printer["id"]] = dict(printer)
         for handler in list(self._changes):
             handler({"printer_id": printer["id"]})
+
+
+class Settings:
+    """In-memory stand-in for `core.settings` (no manifest validation)."""
+
+    def __init__(self):
+        self._values: dict = {}
+        self._secrets: dict = {}
+
+    def get(self, key: str):
+        if key in self._secrets:
+            return None
+        return copy.deepcopy(self._values.get(key))
+
+    def all(self) -> dict:
+        return copy.deepcopy(self._values)
+
+    def set(self, key: str, value) -> None:
+        self._values[key] = copy.deepcopy(value)
+
+    def secret(self, key: str) -> str | None:
+        return self._secrets.get(key)
+
+    def set_secret(self, key: str, value: str | None) -> None:
+        if value is None or value == "":
+            self._secrets.pop(key, None)
+        else:
+            self._secrets[key] = value
+
+
+class Storage:
+    """In-memory KV and a temporary files folder for `core.storage`."""
+
+    def __init__(self):
+        self._values: dict = {}
+        self._root = Path(tempfile.mkdtemp(prefix="spooler-fake-plugin-"))
+
+    def get(self, key: str, default=None):
+        return copy.deepcopy(self._values.get(key, default))
+
+    def set(self, key: str, value) -> None:
+        self._values[key] = copy.deepcopy(value)
+
+    def delete(self, key: str) -> None:
+        self._values.pop(key, None)
+
+    def keys(self, prefix: str = "") -> list[str]:
+        return sorted(k for k in self._values if k.startswith(prefix))
+
+    def path(self, name: str) -> Path:
+        relative = Path(name)
+        if relative.is_absolute() or any(part in ("", ".", "..") for part in relative.parts):
+            raise ValueError(f"storage path {name!r} must stay inside files/")
+        candidate = (self._root / relative).resolve()
+        if self._root.resolve() not in candidate.parents:
+            raise ValueError(f"storage path {name!r} leaves files/")
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        return candidate
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self._root, ignore_errors=True)
 
 
 class Tasks:

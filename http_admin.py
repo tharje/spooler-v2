@@ -610,18 +610,98 @@ class AdminMixin(HandlerBase):
             log.warning(f"[Queue] confirm failed for {printer_id}: {e}")
             self._json({"error": f"Could not start the print: {e}"}, 500)
 
+    # ── plugin settings, secrets and actions (#144 §7) ──────────────────────
+
+    def _plugin_error(self, exc: Exception, code: int = 400):
+        from plugins import data as plugin_data
+        from plugins import manifest as plugin_manifest
+        if isinstance(exc, (plugin_data.PluginDataError, plugin_manifest.PluginError)):
+            self._json({"error": str(exc)}, code)
+        else:
+            self._json({"error": f"Plugin settings failed: {diagnostics.redact(str(exc))}"}, 500)
+
+    def _handle_plugins_list(self):
+        self._json({"plugins": plugin_host.host.list_plugins()})
+
+    def _handle_plugin_settings_get(self, plugin_id: str):
+        try:
+            self._json(plugin_host.host.settings_view(plugin_id))
+        except KeyError:
+            self._json({"error": "Plugin not found"}, 404)
+        except Exception as e:
+            self._plugin_error(e)
+
+    def _handle_plugin_settings_patch(self, plugin_id: str):
+        try:
+            body = json.loads(self._read_body() or b"{}")
+        except Exception:
+            self._json({"error": "Bad request"}, 400)
+            return
+        if not isinstance(body, dict):
+            self._json({"error": "Expected a JSON object"}, 400)
+            return
+        values = body.get("values", {})
+        clear = body.get("clear", [])
+        if not isinstance(values, dict) or not isinstance(clear, list):
+            self._json({"error": 'Expected {"values": {...}, "clear": [...]}'}, 400)
+            return
+        try:
+            changed = plugin_host.host.patch_settings(plugin_id, values, clear)
+            view = plugin_host.host.settings_view(plugin_id)
+        except KeyError:
+            self._json({"error": "Plugin not found"}, 404)
+        except Exception as e:
+            self._plugin_error(e)
+        else:
+            self._json({"ok": True, "changed": changed, "settings": view,
+                        "fields": view["fields"]})
+
+    def _handle_plugin_action(self, plugin_id: str, action_key: str):
+        try:
+            body = json.loads(self._read_body() or b"{}")
+        except Exception:
+            self._json({"error": "Bad request"}, 400)
+            return
+        if not isinstance(body, dict):
+            self._json({"error": "Expected a JSON object"}, 400)
+            return
+        values = body.get("values", {})
+        if not isinstance(values, dict):
+            self._json({"error": 'Expected {"values": {...}}'}, 400)
+            return
+
+        async def run():
+            return await plugin_host.host.run_action(plugin_id, action_key, values)
+
+        loop = http_common.ws_loop()
+        try:
+            if loop is not None and loop.is_running():
+                result = asyncio.run_coroutine_threadsafe(run(), loop).result(timeout=60)
+            else:
+                result = asyncio.run(run())
+        except KeyError:
+            self._json({"error": "Plugin not found"}, 404)
+        except TimeoutError:
+            self._json({"error": "The plugin action timed out"}, 504)
+        except Exception as e:
+            self._plugin_error(e)
+        else:
+            self._json(result)
+
     @requires_feature("backup")
     def _handle_backup_download(self):
         qs = urllib.parse.urlparse(self.path).query
         params = urllib.parse.parse_qs(qs)
         include_secrets = params.get("include_secrets", ["0"])[0].lower() in ("1", "true", "yes")
+        include_plugin_secrets = params.get("include_plugin_secrets", ["1"])[0].lower() in ("1", "true", "yes")
         include_files = params.get("include_files", ["0"])[0].lower() in ("1", "true", "yes")
         tmp_fd, tmp_name = tempfile.mkstemp(suffix=".zip")
         os.close(tmp_fd)
         try:
             try:
                 manifest = create_backup_zip(Path(tmp_name), include_secrets=include_secrets,
-                                             include_files=include_files)
+                                             include_files=include_files,
+                                             include_plugin_secrets=include_plugin_secrets)
             except Exception as e:
                 self._json({"error": f"Backup failed: {e}"}, 500)
                 return

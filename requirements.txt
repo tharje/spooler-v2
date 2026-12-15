@@ -2,3 +2,4 @@ websockets==17.1
 aiomqtt
 bcrypt
 pywebpush
+cryptography==50.0.2

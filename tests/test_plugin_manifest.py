@@ -74,10 +74,125 @@ def test_the_id_has_a_shape(tmp_path, bad):
         manifest.parse(_toml(id=bad), _dir(tmp_path))
 
 
-def test_a_round_two_block_says_so_instead_of_being_ignored(tmp_path):
-    body = _toml() + b"\n[[settings]]\nkey = \"token\"\n"
+def test_a_settings_manifest_is_parsed_with_groups_fields_and_actions(tmp_path):
+    body = _toml() + b"""
+[settings]
+schema = 1
+
+[[settings.groups]]
+key = "connection"
+label = "Connection"
+description = "Where this plugin talks to."
+
+[[settings.fields]]
+key = "url"
+type = "url"
+label = "Server URL"
+placeholder = "https://..."
+required = true
+group = "connection"
+default = "https://example.com"
+
+[[settings.fields]]
+key = "mode"
+type = "choice"
+label = "Mode"
+choices = ["simple", "advanced"]
+default = "simple"
+
+[[settings.fields]]
+key = "timeout"
+type = "int"
+label = "Timeout (s)"
+default = 10
+min = 1
+max = 300
+visible_if = [{ field = "mode", equals = "advanced" }]
+
+[[settings.fields]]
+key = "token"
+type = "password"
+label = "API token"
+required = true
+group = "connection"
+
+[settings.actions.test]
+label = "Test connection"
+fields = ["url", "token"]
+"""
+    m = manifest.parse(body, _dir(tmp_path))
+    spec = m.settings
+    assert spec is not None and spec.schema == 1
+    assert [(g.key, g.label, g.description) for g in spec.groups] == [
+        ("connection", "Connection", "Where this plugin talks to.")]
+    assert [f.key for f in spec.fields] == ["url", "mode", "timeout", "token"]
+    assert spec.field("url").default == "https://example.com"
+    assert spec.field("mode").choices == ("simple", "advanced")
+    assert spec.field("timeout").visible_if[0].to_dict() == {"field": "mode", "equals": "advanced"}
+    assert spec.field("token").is_secret and not spec.field("token").has_default
+    assert spec.action("test").fields == ("url", "token")
+
+
+@pytest.mark.parametrize("block", ["ui", "notify"])
+def test_a_later_round_block_says_so_instead_of_being_ignored(tmp_path, block):
+    body = _toml() + f"\n[[{block}]]\nkey = \"thing\"\n".encode()
     with pytest.raises(manifest.PluginError, match="round two"):
         manifest.parse(body, _dir(tmp_path))
+
+
+def _settings(body: str, tmp_path):
+    return manifest.parse(_toml() + b"\n[settings]\nschema = 1\n" + body.encode(), _dir(tmp_path))
+
+
+@pytest.mark.parametrize("block, message", [
+    ('[[settings.fields]]\nkey = "a"\ntype = "string"\nlabel = "A"\n'
+     '[[settings.fields]]\nkey = "a"\ntype = "string"\nlabel = "A2"', "duplicate field"),
+    ('[[settings.groups]]\nkey = "g"\nlabel = "G"\n'
+     '[[settings.groups]]\nkey = "g"\nlabel = "G2"', "duplicate group"),
+    ('[[settings.fields]]\nkey = "Bad"\ntype = "string"\nlabel = "A"', "must match"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "colour"\nlabel = "X"', "type must be one of"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "choice"\nlabel = "X"', "choices must be a list"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "choice"\nlabel = "X"\nchoices = ["a", "a"]', "unique"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "choice"\nlabel = "X"\nchoices = ["a"]\ndefault = "b"', "must be one of"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "string"\nlabel = "X"\nmin = 1', "min/max"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "int"\nlabel = "X"\nmin = 5\nmax = 2', "min must not"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "password"\nlabel = "X"\ndefault = "longenough"', "cannot declare a default"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "url"\nlabel = "X"\ndefault = "ftp://example.com"', "http:// or https"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "url"\nlabel = "X"\ndefault = "https://example.com"\n'
+     'visible_if = [{ field = "missing", equals = "yes" }]', "unknown field"),
+    ('[[settings.fields]]\nkey = "secret"\ntype = "password"\nlabel = "S"\n'
+     '[[settings.fields]]\nkey = "x"\ntype = "string"\nlabel = "X"\n'
+     'visible_if = [{ field = "secret", equals = "yes" }]', "cannot read a secret"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "string"\nlabel = "X"\n'
+     'visible_if = [{ field = "x" }]', "exactly one of equals or in"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "string"\nlabel = "X"\ngroup = "missing"', "not a declared group"),
+    ('[settings.actions.test]\nlabel = "Test"\nfields = ["missing"]', "unknown field"),
+    ('[settings.actions.test]\nlabel = "' + 'x' * 41 + '"', "longer than 40"),
+    ('[[settings.fields]]\nkey = "x"\ntype = "string"\nlabel = "' + 'x' * 61 + '"', "longer than 60"),
+])
+def test_bad_settings_are_refused_with_a_reason(tmp_path, block, message):
+    with pytest.raises(manifest.PluginError, match=message):
+        _settings(block, tmp_path)
+
+
+def test_settings_limits_are_enforced(tmp_path):
+    fields = "".join(
+        f'[[settings.fields]]\nkey = "f{i}"\ntype = "string"\nlabel = "F{i}"\n'
+        for i in range(49))
+    with pytest.raises(manifest.PluginError, match="at most 48 fields"):
+        _settings(fields, tmp_path)
+    groups = "".join(
+        f'[[settings.groups]]\nkey = "g{i}"\nlabel = "G{i}"\n' for i in range(13))
+    with pytest.raises(manifest.PluginError, match="at most 12 groups"):
+        _settings(groups, tmp_path)
+
+
+def test_settings_schema_must_be_a_positive_whole_number(tmp_path):
+    m = manifest.parse(_toml() + b"\n[settings]\nschema = 0\n", _dir(tmp_path)) if False else None
+    for bad in ("0", "\"1\"", "true"):
+        body = _toml() + f"\n[settings]\nschema = {bad}\n".encode()
+        with pytest.raises(manifest.PluginError, match="schema must be"):
+            manifest.parse(body, _dir(tmp_path))
 
 
 def test_an_unknown_key_is_refused(tmp_path):

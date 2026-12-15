@@ -9,10 +9,12 @@ one definition.
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import capabilities
 
@@ -26,9 +28,89 @@ ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}[a-z0-9]")
 MAX_NAME_LEN = 80
 
 REQUIRED_KEYS = ("id", "name", "version", "api_version")
-KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires"})
-#: Declared in the draft but accepted only in round two (reviewed separately).
-ROUND_TWO_KEYS = {"settings": "settings", "ui": "UI slots", "notify": "notification templates"}
+KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires", "settings"})
+#: Declared in the draft but accepted only in later rounds (reviewed separately).
+ROUND_TWO_KEYS = {"ui": "UI slots", "notify": "notification templates"}
+
+SETTINGS_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+SETTINGS_TYPES = frozenset({"string", "url", "int", "float", "bool", "choice", "password"})
+MAX_FIELDS = 48
+MAX_GROUPS = 12
+MAX_CHOICES = 32
+MAX_LABEL = 60
+MAX_HELP = 300
+MAX_ACTION_LABEL = 40
+MAX_SECRET_FIELDS = 32
+MAX_SECRET_LEN = 4096
+MIN_SECRET_LEN = 6
+_UNSET = object()
+
+
+@dataclass(frozen=True)
+class SettingsGroup:
+    key: str
+    label: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class VisibilityCondition:
+    field: str
+    equals: object = _UNSET
+    in_values: tuple | None = None
+
+    def to_dict(self) -> dict:
+        out: dict = {"field": self.field}
+        if self.in_values is not None:
+            out["in"] = list(self.in_values)
+        else:
+            out["equals"] = self.equals
+        return out
+
+
+@dataclass(frozen=True)
+class SettingField:
+    key: str
+    type: str
+    label: str
+    help: str = ""
+    placeholder: str = ""
+    required: bool = False
+    default: object = _UNSET
+    choices: tuple[str, ...] = ()
+    min: int | float | None = None
+    max: int | float | None = None
+    group: str | None = None
+    visible_if: tuple[VisibilityCondition, ...] = ()
+
+    @property
+    def is_secret(self) -> bool:
+        return self.type == "password"
+
+    @property
+    def has_default(self) -> bool:
+        return self.default is not _UNSET
+
+
+@dataclass(frozen=True)
+class SettingsAction:
+    key: str
+    label: str
+    fields: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SettingsSpec:
+    schema: int
+    groups: tuple[SettingsGroup, ...] = ()
+    fields: tuple[SettingField, ...] = ()
+    actions: tuple[SettingsAction, ...] = ()
+
+    def field(self, key: str) -> SettingField | None:
+        return next((f for f in self.fields if f.key == key), None)
+
+    def action(self, key: str) -> SettingsAction | None:
+        return next((a for a in self.actions if a.key == key), None)
 
 
 class PluginError(ValueError):
@@ -46,6 +128,7 @@ class Manifest:
     entry: str                 # relative to `directory`, validated to stay inside it
     requires: tuple[str, ...]  # qualified capabilities and `plugin:<id>` entries
     directory: Path
+    settings: SettingsSpec | None = None
 
     @property
     def entry_path(self) -> Path:
@@ -113,9 +196,10 @@ def parse(raw: bytes, directory: Path) -> Manifest:
 
     entry = _entry(data.get("entry", DEFAULT_ENTRY), directory)
     requires = _requires(data.get("requires", []), plugin_id)
+    settings = _settings(data["settings"], directory) if "settings" in data else None
 
     return Manifest(id=plugin_id, name=name, version=version, api_version=api_version,
-                    entry=entry, requires=requires, directory=directory)
+                    entry=entry, requires=requires, directory=directory, settings=settings)
 
 
 def _refuse_unknown_keys(data: dict, directory: Path) -> None:
@@ -183,3 +267,306 @@ def _requires(value, plugin_id: str) -> tuple[str, ...]:
                 f"requires entry {name!r} must be a printer/file capability or 'plugin:<id>'")
         out.append(name)
     return tuple(out)
+
+
+# ── [settings] ───────────────────────────────────────────────────────────────
+
+def _settings(raw, directory: Path) -> SettingsSpec:
+    where = f"{directory / MANIFEST_NAME} [settings]"
+    if not isinstance(raw, dict):
+        raise PluginError(f"{where} must be a table")
+    _only_keys(raw, {"schema", "groups", "fields", "actions"}, where)
+    if "schema" not in raw:
+        raise PluginError(f"{where} needs schema")
+    schema = raw["schema"]
+    if isinstance(schema, bool) or not isinstance(schema, int) or schema < 1:
+        raise PluginError(f"{where}.schema must be a whole number >= 1")
+
+    groups_raw = raw.get("groups", [])
+    fields_raw = raw.get("fields", [])
+    actions_raw = raw.get("actions", {})
+    if not isinstance(groups_raw, list):
+        raise PluginError(f"{where}.groups must be a list of tables")
+    if not isinstance(fields_raw, list):
+        raise PluginError(f"{where}.fields must be a list of tables")
+    if not isinstance(actions_raw, dict):
+        raise PluginError(f"{where}.actions must be a table of actions")
+    if len(groups_raw) > MAX_GROUPS:
+        raise PluginError(f"{where}: at most {MAX_GROUPS} groups")
+    if len(fields_raw) > MAX_FIELDS:
+        raise PluginError(f"{where}: at most {MAX_FIELDS} fields")
+
+    groups: list[SettingsGroup] = []
+    group_keys: set[str] = set()
+    for item in groups_raw:
+        if not isinstance(item, dict):
+            raise PluginError(f"{where}.groups must contain tables")
+        gwhere = f"{where}.groups"
+        _only_keys(item, {"key", "label", "description"}, gwhere)
+        key = _settings_key(item.get("key"), f"{gwhere}.key")
+        if key in group_keys:
+            raise PluginError(f"{gwhere}: duplicate group key {key!r}")
+        group_keys.add(key)
+        label = _bounded_text(item.get("label"), f"{gwhere}.{key}.label", MAX_LABEL)
+        description = _optional_text(item.get("description"), f"{gwhere}.{key}.description", MAX_HELP)
+        groups.append(SettingsGroup(key, label, description))
+
+    fields: list[SettingField] = []
+    field_keys: set[str] = set()
+    secret_count = 0
+    for item in fields_raw:
+        if not isinstance(item, dict):
+            raise PluginError(f"{where}.fields must contain tables")
+        fwhere = f"{where}.fields"
+        _only_keys(item, {
+            "key", "type", "label", "help", "placeholder", "required", "default",
+            "choices", "min", "max", "group", "visible_if",
+        }, fwhere)
+        key = _settings_key(item.get("key"), f"{fwhere}.key")
+        if key in field_keys:
+            raise PluginError(f"{fwhere}: duplicate field key {key!r}")
+        field_keys.add(key)
+        fwhere = f"{where}.field {key!r}"
+
+        ftype = item.get("type")
+        if ftype not in SETTINGS_TYPES:
+            raise PluginError(
+                f"{fwhere}: type must be one of {', '.join(sorted(SETTINGS_TYPES))}")
+        label = _bounded_text(item.get("label"), f"{fwhere}.label", MAX_LABEL)
+        help_text = _optional_text(item.get("help"), f"{fwhere}.help", MAX_HELP)
+        placeholder = _optional_text(item.get("placeholder"), f"{fwhere}.placeholder", 300)
+        required = item.get("required", False)
+        if not isinstance(required, bool):
+            raise PluginError(f"{fwhere}.required must be true or false")
+        group = item.get("group")
+        if group is not None and (not isinstance(group, str) or group not in group_keys):
+            raise PluginError(f"{fwhere}.group {group!r} is not a declared group")
+
+        choices: tuple[str, ...] = ()
+        if ftype == "choice":
+            raw_choices = item.get("choices")
+            if not isinstance(raw_choices, list) or not 1 <= len(raw_choices) <= MAX_CHOICES:
+                raise PluginError(
+                    f"{fwhere}.choices must be a list of 1-{MAX_CHOICES} strings")
+            if any(not isinstance(c, str) or not c for c in raw_choices):
+                raise PluginError(f"{fwhere}.choices must contain non-empty strings")
+            if len(set(raw_choices)) != len(raw_choices):
+                raise PluginError(f"{fwhere}.choices must be unique")
+            choices = tuple(raw_choices)
+        elif "choices" in item:
+            raise PluginError(f"{fwhere}: choices is only valid on a choice field")
+
+        minimum = maximum = None
+        if "min" in item or "max" in item:
+            if ftype not in ("int", "float"):
+                raise PluginError(f"{fwhere}: min/max are only valid on int and float fields")
+            minimum = _number(item.get("min"), f"{fwhere}.min", ftype) if "min" in item else None
+            maximum = _number(item.get("max"), f"{fwhere}.max", ftype) if "max" in item else None
+            if minimum is not None and maximum is not None and minimum > maximum:
+                raise PluginError(f"{fwhere}: min must not be greater than max")
+
+        if ftype == "password":
+            secret_count += 1
+            if "default" in item:
+                raise PluginError(f"{fwhere}: a password field cannot declare a default")
+
+        conditions = _visible_if(item.get("visible_if", []), fwhere)
+        field = SettingField(
+            key=key, type=ftype, label=label, help=help_text, placeholder=placeholder,
+            required=required, choices=choices, min=minimum, max=maximum, group=group,
+            visible_if=conditions)
+        if "default" in item:
+            field = replace(field, default=validate_value(field, item["default"]))
+        fields.append(field)
+
+    if secret_count > MAX_SECRET_FIELDS:
+        raise PluginError(f"{where}: at most {MAX_SECRET_FIELDS} password fields")
+
+    by_key = {f.key: f for f in fields}
+    for field in fields:
+        for condition in field.visible_if:
+            target = by_key.get(condition.field)
+            if target is None:
+                raise PluginError(
+                    f"{where}.field {field.key!r}: visible_if names unknown field {condition.field!r}")
+            if target.is_secret:
+                raise PluginError(
+                    f"{where}.field {field.key!r}: visible_if cannot read a secret field")
+            values = condition.in_values if condition.in_values is not None else (condition.equals,)
+            for value in values:
+                try:
+                    validate_value(target, value)
+                except PluginError as e:
+                    raise PluginError(
+                        f"{where}.field {field.key!r}: visible_if {e}") from e
+
+    actions: list[SettingsAction] = []
+    action_keys: set[str] = set()
+    for key, item in actions_raw.items():
+        if not isinstance(key, str):
+            raise PluginError(f"{where}.actions keys must be strings")
+        from . import signals
+        if not signals.ACTION_RE.fullmatch(key):
+            raise PluginError(f"{where}.actions: invalid action key {key!r}")
+        if key in action_keys:
+            raise PluginError(f"{where}.actions: duplicate action key {key!r}")
+        action_keys.add(key)
+        awhere = f"{where}.actions.{key}"
+        if not isinstance(item, dict):
+            raise PluginError(f"{awhere} must be a table")
+        _only_keys(item, {"label", "fields"}, awhere)
+        label = _bounded_text(item.get("label"), f"{awhere}.label", MAX_ACTION_LABEL)
+        raw_fields = item.get("fields", [])
+        if not isinstance(raw_fields, list):
+            raise PluginError(f"{awhere}.fields must be a list of field names")
+        action_fields: list[str] = []
+        for name in raw_fields:
+            if not isinstance(name, str) or name not in by_key:
+                raise PluginError(f"{awhere}.fields names unknown field {name!r}")
+            if name in action_fields:
+                raise PluginError(f"{awhere}.fields lists {name!r} twice")
+            action_fields.append(name)
+        actions.append(SettingsAction(key=key, label=label, fields=tuple(action_fields)))
+
+    return SettingsSpec(schema=schema, groups=tuple(groups), fields=tuple(fields),
+                        actions=tuple(actions))
+
+
+def _only_keys(data: dict, allowed: set[str], where: str) -> None:
+    for key in data:
+        if key not in allowed:
+            raise PluginError(f"{where}: unknown key {key!r}")
+
+
+def _settings_key(value, where: str) -> str:
+    if not isinstance(value, str) or not SETTINGS_KEY_RE.fullmatch(value):
+        raise PluginError(
+            f"{where} must match [a-z][a-z0-9_]{{0,39}} (got {value!r})")
+    return value
+
+
+def _bounded_text(value, where: str, limit: int) -> str:
+    if not isinstance(value, str):
+        raise PluginError(f"{where} must be a string")
+    text = value.strip()
+    if not text:
+        raise PluginError(f"{where} must not be empty")
+    if len(text) > limit:
+        raise PluginError(f"{where} is longer than {limit} characters")
+    return text
+
+
+def _optional_text(value, where: str, limit: int) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise PluginError(f"{where} must be a string")
+    text = value.strip()
+    if len(text) > limit:
+        raise PluginError(f"{where} is longer than {limit} characters")
+    return text
+
+
+def _number(value, where: str, ftype: str):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PluginError(f"{where} must be a number")
+    if ftype == "int" and not isinstance(value, int):
+        raise PluginError(f"{where} must be a whole number")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise PluginError(f"{where} must be a finite number")
+    return value
+
+
+def _visible_if(raw, where: str) -> tuple[VisibilityCondition, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise PluginError(f"{where}.visible_if must be a list of conditions")
+    out: list[VisibilityCondition] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise PluginError(f"{where}.visible_if must contain tables")
+        _only_keys(item, {"field", "equals", "in"}, f"{where}.visible_if")
+        target = item.get("field")
+        if not isinstance(target, str) or not target:
+            raise PluginError(f"{where}.visible_if needs a field")
+        has_equals = "equals" in item
+        has_in = "in" in item
+        if has_equals == has_in:
+            raise PluginError(
+                f"{where}.visible_if condition on {target!r} needs exactly one of equals or in")
+        if has_in:
+            values = item["in"]
+            if not isinstance(values, list) or not values:
+                raise PluginError(f"{where}.visible_if.in on {target!r} must be a non-empty list")
+            out.append(VisibilityCondition(target, in_values=tuple(values)))
+        else:
+            out.append(VisibilityCondition(target, equals=item["equals"]))
+    return tuple(out)
+
+
+def validate_value(field: SettingField, value):
+    """Validate one value for `field`; return the normalised value or raise PluginError."""
+    where = f"field {field.key!r}"
+    if field.type == "bool":
+        if not isinstance(value, bool):
+            raise PluginError(f"{where}: must be true or false")
+        return value
+    if field.type == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise PluginError(f"{where}: must be a whole number")
+        if field.min is not None and value < field.min:
+            raise PluginError(f"{where}: must be at least {field.min}")
+        if field.max is not None and value > field.max:
+            raise PluginError(f"{where}: must be at most {field.max}")
+        return value
+    if field.type == "float":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise PluginError(f"{where}: must be a number")
+        number = float(value)
+        if not math.isfinite(number):
+            raise PluginError(f"{where}: must be a finite number")
+        if field.min is not None and number < field.min:
+            raise PluginError(f"{where}: must be at least {field.min}")
+        if field.max is not None and number > field.max:
+            raise PluginError(f"{where}: must be at most {field.max}")
+        return number
+    if field.type == "string":
+        if not isinstance(value, str):
+            raise PluginError(f"{where}: must be a string")
+        if field.required and not value:
+            raise PluginError(f"{where}: is required")
+        return value
+    if field.type == "url":
+        if not isinstance(value, str):
+            raise PluginError(f"{where}: must be a URL")
+        if not value:
+            if field.required:
+                raise PluginError(f"{where}: is required")
+            return ""
+        if any(ch.isspace() or ord(ch) < 32 for ch in value):
+            raise PluginError(f"{where}: must be a URL without spaces or control characters")
+        try:
+            parsed = urlsplit(value)
+        except ValueError as e:
+            raise PluginError(f"{where}: is not a valid URL ({e})") from e
+        if parsed.scheme not in ("http", "https"):
+            raise PluginError(f"{where}: URL must start with http:// or https://")
+        if not parsed.netloc:
+            raise PluginError(f"{where}: not a valid URL")
+        return value
+    if field.type == "choice":
+        if value not in field.choices:
+            raise PluginError(f"{where}: must be one of {', '.join(field.choices)}")
+        return value
+    if field.type == "password":
+        if not isinstance(value, str):
+            raise PluginError(f"{where}: must be a string")
+        if len(value) < MIN_SECRET_LEN:
+            raise PluginError(f"{where}: must be at least {MIN_SECRET_LEN} characters")
+        if len(value) > MAX_SECRET_LEN:
+            raise PluginError(f"{where}: must be at most {MAX_SECRET_LEN} bytes")
+        if len(value.encode("utf-8")) > MAX_SECRET_LEN:
+            raise PluginError(f"{where}: must be at most {MAX_SECRET_LEN} bytes")
+        return value
+    raise PluginError(f"{where}: unsupported type {field.type!r}")

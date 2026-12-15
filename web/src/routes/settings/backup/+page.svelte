@@ -13,12 +13,14 @@
 	import { ask } from '#lib/spooler/confirm.svelte.js';
 
 	let secrets = $state(false);
+	let pluginSecrets = $state(true);
 	let files = $state(false);
 	const downloadUrl = $derived(() => {
 		const q = new URLSearchParams();
 		if (secrets) q.set('include_secrets', '1');
+		q.set('include_plugin_secrets', pluginSecrets ? '1' : '0');
 		if (files) q.set('include_files', '1');
-		return `/api/backup${q.size ? `?${q}` : ''}`;
+		return `/api/backup?${q}`;
 	});
 
 	let restoreFile = $state<File | null>(null);
@@ -69,10 +71,11 @@
 	<Card.Root>
 		<Card.Header>
 			<Card.Title class="text-base">Download backup</Card.Title>
-			<Card.Description>Printers, history, spool links, users, settings, notifications, the print queue's jobs and print requests.</Card.Description>
+			<Card.Description>Printers, history, spool links, users, settings, notifications, plugin data and secrets, the print queue's jobs and print requests.</Card.Description>
 		</Card.Header>
 		<Card.Content class="space-y-3">
 			<label class="flex items-start gap-3 text-sm"><Checkbox class="mt-0.5" bind:checked={secrets} /><span>Include secrets (printer access codes) — off by default; without them, codes must be re-entered after restoring</span></label>
+			<label class="flex items-start gap-3 text-sm"><Checkbox class="mt-0.5" bind:checked={pluginSecrets} /><span>Include plugin secrets — on by default so a same-machine restore works; without them the key is left out and every plugin secret must be entered again</span></label>
 			<label class="flex items-start gap-3 text-sm"><Checkbox class="mt-0.5" bind:checked={files} /><span>Include files — the queue's g-code files and previews, files sent with print requests and pictures of finished prints. Can make the backup large. Automatic backups leave them out.</span></label>
 			<Button class="self-start" href={downloadUrl()} download data-sveltekit-reload><Download />Download backup</Button>
 		</Card.Content>

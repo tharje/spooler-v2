@@ -1,6 +1,7 @@
 """backup.py — zip creation, validation, restore, and auto-backup scheduling."""
 
 import json
+import stat
 import time
 import zipfile
 
@@ -510,3 +511,125 @@ def test_restoring_a_2x_backup_drops_the_store():
 
     # The database is rebuilt from the restored JSON; the newer print is gone.
     assert [e["id"] for e in persistence.load_history()] == ["h" * 32]
+
+
+# ── plugin data, secrets and the instance key (#144 §7) ─────────────────────
+
+def _plugin_data_secret(plugin_id="example"):
+    from plugins import data as plugin_data
+    from plugins import manifest as plugin_manifest
+
+    d = persistence.DATA_DIR / "plugins" / plugin_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "plugin.py").write_text("def setup(core):\n    pass\n")
+    (d / "plugin.toml").write_text(
+        f'id = "{plugin_id}"\nname = "Example"\nversion = "1.0.0"\napi_version = 1\n'
+        '[settings]\nschema = 1\n'
+        '[[settings.fields]]\nkey = "token"\ntype = "password"\nlabel = "Token"\n')
+    spec = plugin_manifest.load(d).settings
+    return plugin_data.PluginData(plugin_id, spec)
+
+
+def test_plugin_data_and_the_instance_key_are_in_a_backup():
+    data = _plugin_data_secret()
+    data.set_secret("token", "s3cret-value")
+    data.storage_set("prefs", {"a": 1})
+    files = data.storage_path("cache/a.bin")
+    files.parent.mkdir(parents=True, exist_ok=True)
+    files.write_bytes(b"binary-data")
+    zip_path = persistence.DATA_DIR / "b.zip"
+
+    manifest = backup.create_backup_zip(zip_path, include_secrets=True)
+
+    names = {f["name"] for f in manifest["files"]}
+    assert {
+        "instance.key",
+        "plugin-data/example/secrets.json",
+        "plugin-data/example/storage.json",
+        "plugin-data/example/files/cache/a.bin",
+    } <= names
+    assert manifest["includes_plugin_secrets"] is True
+    with zipfile.ZipFile(zip_path) as zf:
+        assert len(zf.read("instance.key")) == 32
+        assert zf.read("plugin-data/example/files/cache/a.bin") == b"binary-data"
+
+
+def test_a_backup_without_plugin_secrets_leaves_the_key_out_but_keeps_the_data():
+    data = _plugin_data_secret()
+    data.set_secret("token", "s3cret-value")
+    zip_path = persistence.DATA_DIR / "b.zip"
+
+    manifest = backup.create_backup_zip(zip_path, include_secrets=True,
+                                        include_plugin_secrets=False)
+
+    names = {f["name"] for f in manifest["files"]}
+    assert "instance.key" not in names
+    assert "plugin-data/example/secrets.json" in names
+    assert manifest["includes_plugin_secrets"] is False
+    with zipfile.ZipFile(zip_path) as zf:
+        assert "s3cret-value" not in zf.read("plugin-data/example/secrets.json").decode()
+
+
+def test_restore_brings_plugin_data_and_decrypts_with_the_restored_key():
+    data = _plugin_data_secret()
+    data.set_secret("token", "s3cret-value")
+    data.storage_set("prefs", {"a": 1})
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+
+    # Change both the data and the key, then restore over them.
+    data.set_secret("token", "other-value")
+    (persistence.DATA_DIR / "instance.key").unlink()
+    data.set_secret("token", "newer-value")
+
+    backup.restore_from_zip(zip_path)
+
+    restored = _plugin_data_secret()
+    assert restored.secret("token") == "s3cret-value"
+    assert restored.storage_get("prefs") == {"a": 1}
+    assert stat.S_IMODE((persistence.DATA_DIR / "instance.key").stat().st_mode) == 0o600
+    assert stat.S_IMODE(
+        (persistence.DATA_DIR / "plugin-data/example/secrets.json").stat().st_mode) == 0o600
+
+
+def test_restoring_a_backup_without_the_key_forces_every_secret_to_be_set_again():
+    data = _plugin_data_secret()
+    data.set_secret("token", "s3cret-value")
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True, include_plugin_secrets=False)
+    assert (persistence.DATA_DIR / "instance.key").exists()
+
+    backup.restore_from_zip(zip_path)
+
+    assert not (persistence.DATA_DIR / "instance.key").exists()
+    restored = _plugin_data_secret()
+    assert restored.secret("token") is None
+    token = next(f for f in restored.settings_view()["fields"] if f["key"] == "token")
+    assert token["set"] is False and "set it again" in token["error"]
+
+
+def test_backup_refuses_plugin_files_over_the_cap(monkeypatch):
+    monkeypatch.setattr(backup, "PLUGIN_MAX_FILES_BYTES", 100)
+    data = _plugin_data_secret()
+    big = data.storage_path("big.bin")
+    big.write_bytes(b"x" * 101)
+    zip_path = persistence.DATA_DIR / "b.zip"
+
+    with pytest.raises(RuntimeError, match=r"Plugin 'example' files/ is over the"):
+        backup.create_backup_zip(zip_path, include_secrets=True)
+    assert not zip_path.exists()
+
+
+@pytest.mark.parametrize("name", [
+    "plugin-data/example/files/../x", "plugin-data/example/other.json",
+    "plugin-data/Bad/settings.json", "plugin-data/example/files/",
+    "plugin-data/example/files/a/../../x", "plugin-data/example/files\\evil",
+    "plugin-data/example/nested/settings.json",
+])
+def test_plugin_data_member_names_outside_the_pattern_are_refused(name):
+    path = persistence.DATA_DIR / "b.zip"
+    manifest = {"spooler_version": "1.0.0", "created_at": "x", "includes_secrets": False,
+                "files": [{"name": name, "sha256": "x"}]}
+    _make_manifest_zip(path, manifest, extra_members={name: "x"})
+    with pytest.raises(backup.RestoreError, match="Unrecognised"):
+        backup.validate_backup_zip(path)
