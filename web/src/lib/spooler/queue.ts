@@ -205,11 +205,24 @@ export function canWriteNote(j: QueueJob, user: string | null | undefined, perms
 }
 
 /** From the print's start its record owns the labels; before that the job does.
- *  The card then follows the print page's rules (the `statistics` feature), not
- *  its own owner/queue.manage rule. The print id arrives with `print_started`,
- *  the history id when the finished row exists. */
+ *  The card then follows the print side's rule (`history.edit` and printer
+ *  visibility), not its own owner/queue.manage rule. The print id arrives with
+ *  `print_started`, the history id when the finished row exists. */
 export function labelsFollowPrint(j: QueueJob): boolean {
 	return !!j.history_id || !!j.print_id;
+}
+
+/** Who may edit a card's labels: once the print owns them, `history.edit` and a
+ *  printer the user can still see (the server refuses a hidden printer's print
+ *  with 404); before the start, the queue's own rule. */
+export function canEditLabels(
+	j: QueueJob,
+	user: string | null | undefined,
+	perms: string[],
+	printerVisible: boolean
+): boolean {
+	if (labelsFollowPrint(j) || j.status === 'printing') return perms.includes('history.edit') && printerVisible;
+	return canWriteNote(j, user, perms);
 }
 
 /** Whether a linked job's print can still be placed for this user. A cancel

@@ -24,6 +24,8 @@ from pathlib import Path
 import shutil
 import urllib.parse
 
+import api_tokens
+
 import http_common
 from http_common import HandlerBase
 import print_requests
@@ -227,9 +229,10 @@ class RequestsMixin(HandlerBase):
         else:
             self._json(view)
 
-    def _external_requests(self, method: str, scope: str, rest: str, read_body) -> None:
+    def _external_requests(self, method: str, owner: dict, rest: str, read_body) -> None:
         """/api/external/v1/requests[/<token>[/files]] for a key. Any key may
-        follow a request by its token; asking needs the scope "requests" or "write"."""
+        follow a request by its token; asking needs `print.request` (the
+        `requests` scope, and `write`, which keeps it for 2.x keys)."""
         if not is_enabled("print_requests"):
             self._json({"error": "feature_disabled", "feature": "print_requests"}, 403)
             return
@@ -241,7 +244,7 @@ class RequestsMixin(HandlerBase):
         if method != "POST":
             self._json({"error": "Not found"}, 404)
             return
-        if scope not in ("requests", "write"):
+        if not api_tokens.has_scope(owner, "print.request"):
             self._json({"error": "This key can't ask for prints: make one with the scope 'requests'"}, 403)
             return
         if not token:

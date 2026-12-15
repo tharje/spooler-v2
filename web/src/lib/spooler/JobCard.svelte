@@ -16,7 +16,7 @@
 	import { ask } from './confirm.svelte';
 	import type { QueueJob } from './types';
 	import {
-		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, dueFromInput, dueText, dueToInput, finishAt,
+		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canEditLabels, dueFromInput, dueText, dueToInput, finishAt,
 		infoText, isWaiting, labelsFollowPrint, linkedPrinterVisible, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
@@ -43,12 +43,10 @@
 	const perms = $derived(live.perms);
 	const manage = $derived(perms.includes('queue.manage'));
 	const onPrint = $derived(labelsFollowPrint(j));
-	// The print side's rules: its feature, and the printer still visible to this
-	// user (the server refuses a hidden printer's print with 404). The queue's
-	// own ownership rule still applies too until #185 adds `history.edit`.
-	const printSide = $derived(live.enabled('statistics') && linkedPrinterVisible(j, live.printers));
-	const needsPrintSide = $derived(onPrint || j.status === 'printing');
-	const writable = $derived(canWriteNote(j, live.user, perms) && (!needsPrintSide || printSide));
+	// Once the print owns the labels, its side decides (`history.edit` and a
+	// visible printer — a linked job with no printer counts as unknown, #295),
+	// not the queue's owner/queue.manage rule; see queue.ts.
+	const writable = $derived(canEditLabels(j, live.user, perms, linkedPrinterVisible(j, live.printers)));
 	const waiting = $derived(isWaiting(j));
 	const finished = $derived(FINISHED.includes(j.status));
 	const prio = $derived(priorityLabel(j));

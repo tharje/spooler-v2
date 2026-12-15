@@ -228,3 +228,9 @@ def test_the_request_page_is_sent_with_the_privacy_headers():
     h.do_GET()
     head = h.wfile.getvalue().partition(b"\r\n\r\n")[0].decode()
     assert "Referrer-Policy: no-referrer" in head and "X-Content-Type-Options: nosniff" in head and "no-cache" in head
+
+
+def test_a_write_key_can_still_ask_for_a_print():
+    # 2.x promised "scope requests or write"; #186 keeps the old surface for 3.0.x.
+    status, d = call("POST", "/api/external/v1/requests", _key("write"), ASK)
+    assert status == 200 and d["request"]["title"] == "Hook"

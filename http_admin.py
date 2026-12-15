@@ -468,11 +468,6 @@ class AdminMixin(HandlerBase):
                         return
                     if not self._may_edit_print(print_id):
                         return
-                    # Until #185 has `history.edit`, the print's own page has no
-                    # per-user permission, so the queue's rule still applies too:
-                    # the owner, a canceller, or queue.manage.
-                    if not self._may_touch_job(job_id, cancelling=False, note=True):
-                        return
                     self._edit_print_of(print_id, job, changes)
                     return
             if not self._may_touch_job(job_id, cancelling=changes.get("status") == "cancelled",
@@ -508,9 +503,10 @@ class AdminMixin(HandlerBase):
         return None
 
     def _may_edit_print(self, print_id: str) -> bool:
-        """The print page's gate: the print is visible (by its own printer id,
-        which survives a cancel that clears the job's) and its feature is on.
-        #185 adds `history.edit` here."""
+        """The print side's gate once a job is linked to its print (#185): the
+        print is visible (by its own printer id, which survives a cancel that
+        clears the job's) and the caller may edit a print (`history.edit`).
+        The queue's ownership rule no longer applies on that side."""
         record = prints.get(print_id)
         if record is None:
             self._json({"error": "No such print"}, 404)
@@ -519,8 +515,8 @@ class AdminMixin(HandlerBase):
         if printer_id and not self._can_see_printer(printer_id):
             self._json({"error": "No such print"}, 404)
             return False
-        if not is_enabled("statistics"):
-            self._json({"error": "Editing a print is turned off", "need": "statistics"}, 403)
+        if not has_permission(self, "history.edit"):
+            self._json({"error": "forbidden", "need": "history.edit"}, 403)
             return False
         return True
 

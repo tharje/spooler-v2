@@ -42,6 +42,7 @@ from persistence import _atomic_write
 # permissions here; the admin role picks them up automatically via ALL.
 PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("view",            "See dashboard, printers, cameras, status and history"),
+    ("history.edit",    "Change a finished print's reference, project, note and OK/failed"),
     ("print.queue",     "Upload files and add prints to the queue"),
     ("print.start",     "Start and confirm prints"),
     ("print.request",   "Ask for prints (a link or model file) and follow own requests"),
@@ -80,7 +81,7 @@ DEFAULT_ROLES: dict[str, dict] = {
     "admin":    {"permissions": [ALL], "printers": ALL_PRINTERS,
                  "builtin": True, "protected": True,
                  "label": "Admin — full access"},
-    "operator": {"permissions": ["view", "print.queue", "print.start",
+    "operator": {"permissions": ["view", "history.edit", "print.queue", "print.start",
                                  "job.cancel_own", "printer.control"],
                  "printers": ALL_PRINTERS, "builtin": True, "protected": False,
                  "label": "Operator — can print and control the printer"},
@@ -107,7 +108,8 @@ def _file() -> Path:
 
 def _blank() -> dict:
     return {"users": {}, "roles": {k: dict(v) for k, v in DEFAULT_ROLES.items()},
-            "printers_manage_split": True, "family_role_added": True}
+            "printers_manage_split": True, "family_role_added": True,
+            "operator_history_edit_added": True}
 
 
 def _load() -> dict:
@@ -152,6 +154,16 @@ def ensure_initialised() -> None:
                 if "family" not in data["roles"]:
                     data["roles"]["family"] = dict(DEFAULT_ROLES["family"])
                 data["family_role_added"] = True
+                changed = True
+            # history.edit came with #185: the built-in operator role keeps
+            # labelling prints (once; after that the role is the admin's to edit).
+            if not data.get("operator_history_edit_added"):
+                role = data["roles"].get("operator")
+                if role is not None:
+                    perms = role.get("permissions") or []
+                    if ALL not in perms and "history.edit" not in perms:
+                        role["permissions"] = [*perms, "history.edit"]
+                data["operator_history_edit_added"] = True
                 changed = True
             if changed:
                 _save(data)

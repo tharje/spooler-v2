@@ -172,9 +172,10 @@ def test_reference_is_in_the_csv():
     assert row[2] == "042"
 
 
-def test_reference_update_endpoint_is_gated_and_persists():
-    import http_handler, persistence
-    assert http_handler.SPHandler._handle_history_update._feature_gate == "statistics"
+def test_reference_update_persists():
+    # The gate is the caller's `history.edit` permission (tests/test_rbac_http.py),
+    # not the statistics feature: a print can be labelled without the Stats page.
+    import persistence
     persistence.append_history({"id": "a" * 32, "filename": "x"})
     assert persistence.update_history_entry("a" * 32, {"reference": stats.clean_reference(" 7 ")})
     assert persistence.load_history()[0]["reference"] == "7"
@@ -261,8 +262,3 @@ async def test_reference_update_broadcasts_the_printer_id(monkeypatch):
     assert status == 200
     assert sent == [{"type": "history_update", "id": entry_id,
                      "printer_id": "p1", "fields": {"reference": "7"}}]
-
-
-def test_patch_refused_when_statistics_feature_is_off():
-    features.set_enabled("statistics", False)
-    assert _patch("b" * 32, {"reference": "1"})[0] == 403

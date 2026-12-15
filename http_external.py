@@ -105,9 +105,11 @@ class ExternalRoutesMixin(HandlerBase):
         http_common.broadcast_history_update(entry_id, entry.get("printer_id"), fields)
         return 200, {"ok": True, **fields}
 
-    @requires_feature("statistics")
     def _handle_history_update(self):
-        """Edit the user-owned fields of one print. Only `reference` for now."""
+        """Edit the user-owned fields of one print. Only `reference` for now.
+
+        The caller's permission is checked at the route (`history.edit`, #185);
+        the statistics feature is not needed to label a print."""
         entry_id = urllib.parse.unquote(self.path[len("/api/history/"):].split("?")[0])
         entry = get_history_entry(entry_id)
         if entry is None or (entry.get("printer_id") and not self._can_see_printer(entry["printer_id"])):
@@ -170,7 +172,7 @@ class ExternalRoutesMixin(HandlerBase):
             api_tokens.record_failure(client)
             self._json({"error": "Missing or invalid API key: make one with the scope 'upload' under Settings -> API access"}, 401)
             return None
-        if owner["scope"] != "upload":
+        if not api_tokens.has_scope(owner, "print.queue"):
             self._json({"error": "This key can't upload: make one with the scope 'upload'"}, 403)
             return None
         return owner
@@ -284,26 +286,31 @@ class ExternalRoutesMixin(HandlerBase):
         # Print requests (http_requests.py): a "requests" key is made to sit in a
         # public page or a web shop, so it reaches nothing else.
         if path == f"{base}/requests" or path.startswith(f"{base}/requests/"):
-            self._external_requests(method, owner["scope"], path[len(f"{base}/requests"):], self._external_body)
-            return
-        if owner["scope"] == "requests":
-            self._json({"error": "This key can only ask for prints"}, 403)
-            return
-        if owner["scope"] == "upload":
-            self._json({"error": "This key can only send files to the queue"}, 403)
+            self._external_requests(method, owner, path[len(f"{base}/requests"):], self._external_body)
             return
         q = urllib.parse.parse_qs(parsed.query)
         one = lambda k: (q.get(k) or [""])[0].strip() or None
         m = re.fullmatch(re.escape(base) + r"/history/([0-9a-f]{32})(/picture)?", path)
 
+        # A key made for one job stays in it, whatever method or path: asking
+        # for prints and uploading are the two scopes that reach the API
+        # without `view` or `history.edit`.
+        if not (api_tokens.has_scope(owner, "view") or api_tokens.has_scope(owner, "history.edit")):
+            if api_tokens.has_scope(owner, "print.request"):
+                self._json({"error": "This key can only ask for prints"}, 403)
+            elif api_tokens.has_scope(owner, "print.queue"):
+                self._json({"error": "This key can only send files to the queue"}, 403)
+            else:
+                self._json({"error": "This key can't read: make one with the scope 'read'"}, 403)
+            return
         if method not in ("GET", "PATCH"):              # POST is only for asking for prints, above
             self._json({"error": "Not found"}, 404)
             return
-        if method == "PATCH":
+        if method == "PATCH":                           # a change needs `history.edit`, not `view`
             if not m or m.group(2):
                 self._json({"error": "Not found"}, 404)
                 return
-            if owner["scope"] != "write":
+            if not api_tokens.has_scope(owner, "history.edit"):
                 self._json({"error": "This key is read-only"}, 403)
                 return
             changes = self._external_body()
@@ -316,9 +323,13 @@ class ExternalRoutesMixin(HandlerBase):
             code, payload = self._apply_reference(m.group(1), changes)
             self._json(payload, code)
             return
+        if not api_tokens.has_scope(owner, "view"):
+            self._json({"error": "This key can't read: make one with the scope 'read'"}, 403)
+            return
 
         if path == base:
             self._json({"name": "Spooler external API", "version": 1, "scope": owner["scope"],
+                        "scopes": owner["scopes"],
                         "endpoints": ["GET /history", "GET /history/{id}", "GET /history/{id}/picture",
                                       "PATCH /history/{id}", "GET /stats", "GET /printers",
                                       "POST /requests", "POST /requests/{token}/files", "GET /requests/{token}"]})
