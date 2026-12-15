@@ -28,7 +28,8 @@ THUMB_BYTES = 4 * 1024 * 1024      # slicers put their preview pictures at the t
 # Bumped when the parse learns new keys or reads a value differently, so cached
 # parses are redone. 6: pause layers from ``;LAYER_CHANGE`` when the file has
 # no per-layer ``;LAYER:N`` (#173). 7: the time map per layer (#158).
-META_VERSION = 7
+# 8: a pause counts on the layer the printer stops at, and the time map follows (#303).
+META_VERSION = 8
 # The cache keeps the newest parses only: one entry per uploaded file would
 # otherwise grow forever, and each holds a per-layer time map (#158). Generous,
 # because a printer can print a file uploaded long ago (cached_meta).

@@ -115,6 +115,15 @@ def test_an_older_cached_parse_is_read_again(tmp_path):
     assert "_v" not in gcode.cached_meta("a.gcode")
 
 
+def test_a_parse_cached_before_the_pause_layer_fix_is_read_again(tmp_path):
+    # 7 counted a pause on the layer it was printed in, one too early (#303).
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"; total layer number: 12\n")
+    key = f"a.gcode:{gcode.file_sha256(path)}"
+    gcode._save_cache({key: {"layers": 12, "pauses": [{"layer": 4}], "time_map": None, "_v": 7}})
+    assert gcode.meta_for_file(path, "a.gcode")["pauses"] == []
+
+
 def test_grams_per_filament_and_the_total():
     meta = gcode.parse_gcode_meta(b"", b"; filament used [g] = 40.10, 22.30, 0.00\n; total filament used [g] = 62.40\n")
     assert meta["filament_used_g_tools"] == [40.1, 22.3, 0.0] and meta["filament_used_g"] == 62.4
