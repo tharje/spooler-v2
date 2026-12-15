@@ -710,6 +710,10 @@ def _open(db_path: Path) -> sqlite3.Connection:
             "casefold", 1,
             lambda value: None if value is None else str(value).casefold(),
             deterministic=True)
+        # Check a version-0 file before WAL mode, which would rewrite its header;
+        # the authoritative check runs again under the write lock below.
+        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+            _refuse_foreign_store(conn, db_path)
         mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
         if str(mode).lower() != "wal":
             # WAL is unsafe on a network share. Don't refuse to start, but say
@@ -719,30 +723,34 @@ def _open(db_path: Path) -> sqlite3.Connection:
         # FULL, not NORMAL: a finished print that was committed survives a power
         # cut, which is what the atomic JSON write gave us before.
         conn.execute("PRAGMA synchronous=FULL")
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            _create_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                _refuse_foreign_store(conn, db_path)
+                _create_schema(conn)
+            elif version < 1 or version > SCHEMA_VERSION:
+                raise _schema_version_error(db_path, version)
+            else:
+                if version == 1:
+                    _migrate_v1(conn)
+                    version = 2
+                if version == 2:
+                    _migrate_v2(conn)
+                    version = 3
+                if version == 3:
+                    _migrate_v3(conn)
+                    version = 4
+                if version == 4:
+                    _migrate_v4(conn)
+                    version = 5
+                if version != SCHEMA_VERSION:
+                    raise _schema_version_error(db_path, version)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
-        else:
-            if version == 1:
-                _migrate_v1(conn)
-                version = 2
-            if version == 2:
-                _migrate_v2(conn)
-                version = 3
-            if version == 3:
-                _migrate_v3(conn)
-                version = 4
-            if version == 4:
-                _migrate_v4(conn)
-                version = 5
-            if version != SCHEMA_VERSION:
-                raise RuntimeError(
-                    f"the data store at {db_path} has schema version {version}; "
-                    f"this Spooler needs {SCHEMA_VERSION}")
-            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         _lock_down(path)
         fs = network_filesystem(db_path.parent)
         if fs:
@@ -768,40 +776,69 @@ def _lock_down(path: str) -> None:
             _log.debug("[Store] Could not restrict %s: %s", name, e)
 
 
-def _create_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS prints (
-            seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-            id         TEXT NOT NULL UNIQUE,
-            printer_id TEXT,
-            state      TEXT NOT NULL DEFAULT 'finished',
-            ended_at   REAL,
-            result     TEXT,
-            filename   TEXT,
-            reference  TEXT,
-            material   TEXT,
-            data       TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS prints_running
-            ON prints(printer_id, state);
-        CREATE INDEX IF NOT EXISTS prints_ended ON prints(ended_at);
-        CREATE INDEX IF NOT EXISTS prints_printer_ended ON prints(printer_id, ended_at);
-        CREATE INDEX IF NOT EXISTS prints_result ON prints(result);
-        CREATE INDEX IF NOT EXISTS prints_material ON prints(material);
-        CREATE TABLE IF NOT EXISTS meta (
-            key   TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        """
+_QUERY_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS prints_ended ON prints(ended_at)",
+    "CREATE INDEX IF NOT EXISTS prints_printer_ended ON prints(printer_id, ended_at)",
+    "CREATE INDEX IF NOT EXISTS prints_result ON prints(result)",
+    "CREATE INDEX IF NOT EXISTS prints_material ON prints(material)",
+)
+
+_PRINTS_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS prints (
+        seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+        id         TEXT NOT NULL UNIQUE,
+        printer_id TEXT,
+        state      TEXT NOT NULL DEFAULT 'finished',
+        ended_at   REAL,
+        result     TEXT,
+        filename   TEXT,
+        reference  TEXT,
+        material   TEXT,
+        data       TEXT NOT NULL
     )
-    conn.executescript(ledger_store.SCHEMA)
+    """,
+    "CREATE INDEX IF NOT EXISTS prints_running ON prints(printer_id, state)",
+    *_QUERY_INDEXES,
+    """
+    CREATE TABLE IF NOT EXISTS meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
+)
+
+
+def _schema_version_error(db_path: Path, version: int) -> RuntimeError:
+    return RuntimeError(
+        f"the data store at {db_path} has schema version {version}; "
+        f"this Spooler needs {SCHEMA_VERSION}")
+
+
+def _refuse_foreign_store(conn: sqlite3.Connection, db_path: Path) -> None:
+    """A version-0 file may only be a brand-new store: refuse anything with schema."""
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type IN "
+        "('table', 'index', 'view', 'trigger') LIMIT 1").fetchone():
+        raise RuntimeError(
+            f"the data store at {db_path} has schema version 0 but already contains tables; "
+            "it is not a Spooler database (or a half-created file). Move it aside, or remove "
+            "it if it is an empty leftover.")
+
+
+def _create_schema(conn: sqlite3.Connection) -> None:
+    for statement in _PRINTS_SCHEMA:
+        conn.execute(statement)
+    ledger_store.ensure_schema(conn)
 
 
 def _migrate_v1(conn: sqlite3.Connection) -> None:
     """Add the running-print columns to a slice-1 store."""
-    conn.execute("ALTER TABLE prints ADD COLUMN printer_id TEXT")
-    conn.execute("ALTER TABLE prints ADD COLUMN state TEXT NOT NULL DEFAULT 'finished'")
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(prints)")}
+    if "printer_id" not in existing:
+        conn.execute("ALTER TABLE prints ADD COLUMN printer_id TEXT")
+    if "state" not in existing:
+        conn.execute("ALTER TABLE prints ADD COLUMN state TEXT NOT NULL DEFAULT 'finished'")
     for seq, data in conn.execute("SELECT seq, data FROM prints").fetchall():
         try:
             printer_id = json.loads(data).get("printer_id")
@@ -815,7 +852,7 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
 
 def _migrate_v2(conn: sqlite3.Connection) -> None:
     """Add the ledger table (slice 3)."""
-    conn.executescript(ledger_store.SCHEMA)
+    ledger_store.ensure_schema(conn)
 
 
 def _migrate_v3(conn: sqlite3.Connection) -> None:
@@ -836,14 +873,8 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
         conn.execute(
             "UPDATE prints SET ended_at = ?, result = ?, filename = ?, reference = ?, "
             "material = ? WHERE seq = ?", (*_project(entry), seq))
-    conn.executescript(
-        """
-        CREATE INDEX IF NOT EXISTS prints_ended ON prints(ended_at);
-        CREATE INDEX IF NOT EXISTS prints_printer_ended ON prints(printer_id, ended_at);
-        CREATE INDEX IF NOT EXISTS prints_result ON prints(result);
-        CREATE INDEX IF NOT EXISTS prints_material ON prints(material);
-        """
-    )
+    for statement in _QUERY_INDEXES:
+        conn.execute(statement)
 
 
 def _migrate_v4(conn: sqlite3.Connection) -> None:
@@ -868,7 +899,7 @@ def _migrate_v4(conn: sqlite3.Connection) -> None:
             continue
         if job_id:
             conn.execute("UPDATE ledger SET job_id = ? WHERE id = ?", (job_id, entry_id))
-    conn.execute("CREATE INDEX IF NOT EXISTS ledger_job ON ledger(job_id)")
+    ledger_store.ensure_job_index(conn)
 
 
 def _import_id(entry: dict) -> str:
