@@ -190,7 +190,7 @@
 							{#if isPaused(p)}<Badge variant="outline">Paused — finish time updates when print resumes</Badge>{/if}
 							{#if pz.next}
 								<Badge variant="outline" class="border-warning/40 text-warning">
-									Pause at layer {pz.next.layer}{pz.next.eta != null ? ` · ~${duration(pz.next.eta)}` : ''}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
+									Pause at layer {pz.next.layer}{pz.next.eta == null ? '' : pz.next.eta < 60 ? ' · any moment' : ` · ~${duration(pz.next.eta)}, around ${pz.next.at}`}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
 								</Badge>
 							{/if}
 						</div>

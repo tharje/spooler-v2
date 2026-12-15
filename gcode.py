@@ -180,10 +180,13 @@ def scan_file(path: Path) -> dict:
 
     Orca/Elegoo writes ``;PAUSE_PRINT`` before the ``M600`` it runs, so the two
     count as one pause. ``M0``/``M1`` and Klipper's ``M400 U1`` are pauses too.
-    The layer comes from the ``;LAYER:`` comment above the pause (0-based, the
-    same numbering the printer reports). A profile whose layer-change G-code is
-    Klipper-style writes ``;LAYER:0`` once in the header and then only
-    ``;LAYER_CHANGE`` per layer, so there the change count stands in for it.
+    ``layer`` counts from 0; the printer (``CurrentLayer``) and the slicer count
+    the same layer from 1. Orca, Elegoo, Bambu and Prusa slicers write
+    ``;LAYER_CHANGE`` at every layer, and the count of those is the layer: their
+    own ``;LAYER:N`` is a profile's choice (Elegoo's writes ``layer_num+1``, a
+    Klipper-style one only ``;LAYER:0`` in the header, #173, #303). Without
+    ``;LAYER_CHANGE`` (Cura) the ``;LAYER:N`` comment above the pause is the
+    layer, which Cura numbers from 0.
     ``pct`` is the slicer's own time position (from its ``M73 P`` lines), which
     is what the card's time-based progress bar needs; it is absent when the
     file has no usable time map.
@@ -198,23 +201,21 @@ def scan_file(path: Path) -> dict:
     layer_starts: dict = {}      # layer -> the line it starts on
     total_s = None               # the slicer's exact total, from the header
     number = 0
-    layer = None
-    layer_changes = 0            # ``;LAYER_CHANGE`` seen, for files without per-layer numbers
-    numbered = False             # a ;LAYER:N > 0, so the numbers are per layer
+    numbered = None              # the last ;LAYER:N (Cura's layer, from 0)
+    numbered_starts: dict = {}   # layer -> line, by ;LAYER:N
+    layer_changes = 0            # ``;LAYER_CHANGE`` seen: the layer, where a file has them
     z = None
+    raw = []                     # (pause, its ;LAYER:N, its ;LAYER_CHANGE count)
     with open(path, encoding="utf-8", errors="replace") as f:
         for number, line in enumerate(f, 1):
             s = line.strip()
             m = _LAYER_RE.match(s) if s.startswith(";") else None
             if m:
-                layer = int(m.group(1))
-                numbered = numbered or layer > 0
-                layer_starts.setdefault(layer, number)
+                numbered = int(m.group(1))
+                numbered_starts.setdefault(numbered, number)
             elif s.startswith(";LAYER_CHANGE"):
+                layer_starts.setdefault(layer_changes, number)
                 layer_changes += 1
-                if not numbered:
-                    layer = layer_changes - 1
-                    layer_starts.setdefault(layer, number)
             elif s.startswith(";Z:"):
                 z = s[3:].strip()
             elif s.startswith("; estimated printing time (normal mode)"):
@@ -226,7 +227,13 @@ def scan_file(path: Path) -> dict:
                 if m73.group(2) is not None and (not minutes or int(m73.group(2)) < minutes[-1][1]):
                     minutes.append((number, int(m73.group(2))))
             elif _PAUSE_CMD_RE.match(s):
-                pauses.append({"line": number, "layer": layer, "z": z})
+                pause = {"line": number, "layer": None, "z": z}
+                pauses.append(pause)
+                raw.append((pause, numbered, layer_changes))
+    for pause, n, changes in raw:
+        pause["layer"] = (changes - 1 if changes else None) if layer_changes else n
+    if not layer_changes:
+        layer_starts = numbered_starts
     if len(points) >= 3:
         _add_time_positions(pauses, points)
     return {"pauses": pauses, "time_map": _time_map(minutes, layer_starts, total_s, number)}
