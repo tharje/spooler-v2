@@ -25,28 +25,49 @@ _UPSERT = (
     "ON CONFLICT(id) DO UPDATE SET "
     + ", ".join(f"{field} = excluded.{field}" for field in FIELDS if field != "id")
 )
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS ledger (
-    id          TEXT PRIMARY KEY,
-    history_id  TEXT NOT NULL,
-    job_id      TEXT,
-    printer_id  TEXT,
-    spool_id    INTEGER,
-    grams       REAL NOT NULL,
-    mm          REAL NOT NULL,
-    created_at  INTEGER,
-    status      TEXT NOT NULL,
-    attempts    INTEGER NOT NULL DEFAULT 0,
-    last_error  TEXT,
-    sent_at     INTEGER,
-    next_try_at INTEGER,
-    location    TEXT,
-    note        TEXT
-);
-CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at);
-CREATE INDEX IF NOT EXISTS ledger_history ON ledger(history_id);
-CREATE INDEX IF NOT EXISTS ledger_job ON ledger(job_id);
-"""
+_JOB_INDEX = "CREATE INDEX IF NOT EXISTS ledger_job ON ledger(job_id)"
+_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS ledger (
+        id          TEXT PRIMARY KEY,
+        history_id  TEXT NOT NULL,
+        job_id      TEXT,
+        printer_id  TEXT,
+        spool_id    INTEGER,
+        grams       REAL NOT NULL,
+        mm          REAL NOT NULL,
+        created_at  INTEGER,
+        status      TEXT NOT NULL,
+        attempts    INTEGER NOT NULL DEFAULT 0,
+        last_error  TEXT,
+        sent_at     INTEGER,
+        next_try_at INTEGER,
+        location    TEXT,
+        note        TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at)",
+    "CREATE INDEX IF NOT EXISTS ledger_history ON ledger(history_id)",
+)
+
+
+def ensure_job_index(conn: sqlite3.Connection) -> None:
+    conn.execute(_JOB_INDEX)
+
+
+def ensure_schema(conn: sqlite3.Connection) -> None:
+    """Create the ledger table and indexes if they are missing.
+
+    Runs statement by statement so the caller can keep it inside its schema
+    transaction; ``executescript`` would commit that transaction first. The
+    job_id index waits until the v4 migration has added the column to an older
+    ledger table.
+    """
+    for statement in _SCHEMA_STATEMENTS:
+        conn.execute(statement)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(ledger)")}
+    if "job_id" in columns:
+        ensure_job_index(conn)
 
 
 def _values(entry: dict) -> tuple:

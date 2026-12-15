@@ -506,6 +506,104 @@ def test_a_running_row_is_found_by_print_id():
     assert persistence.get_store().load_running_by_id("nope") is None
 
 
+def test_an_interrupted_migration_rolls_back_instead_of_bricking_the_store(tmp_path, monkeypatch):
+    db = tmp_path / "v1-interrupted.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta(key, value) VALUES ('history_imported', '1');
+            INSERT INTO prints(id, data) VALUES ('a', '{"id": "a", "printer_id": "p1"}');
+            """
+        )
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
+
+    real_project = store._project
+
+    def fail_v3(entry):
+        raise RuntimeError("simulated crash in the v3 backfill")
+
+    monkeypatch.setattr(store, "_project", fail_v3)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        _for(db, tmp_path).load_history()
+
+    # The failed chain rolled back as one unit: still a clean version 1 store.
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(prints)")}
+        assert "printer_id" not in columns and "state" not in columns
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger'").fetchone() is None
+
+    # The next start retries from version 1 and completes.
+    monkeypatch.setattr(store, "_project", real_project)
+    assert _for(db, tmp_path).load_history() == [{"id": "a", "printer_id": "p1"}]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+        assert conn.execute("SELECT printer_id, state FROM prints").fetchone() == ("p1", "finished")
+
+
+def test_a_half_migrated_v1_store_completes_without_duplicate_columns(tmp_path):
+    # A store left by the old non-atomic chain: v1's ALTERs and v2's ledger
+    # committed while user_version is still 1.
+    db = tmp_path / "v1-half-migrated.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                printer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'finished',
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE ledger (
+                id TEXT PRIMARY KEY, history_id TEXT NOT NULL, printer_id TEXT,
+                spool_id INTEGER, grams REAL NOT NULL, mm REAL NOT NULL, created_at INTEGER,
+                status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+                sent_at INTEGER, next_try_at INTEGER, location TEXT, note TEXT
+            );
+            INSERT INTO meta(key, value) VALUES ('history_imported', '1');
+            INSERT INTO prints(id, data) VALUES ('a', '{"id": "a", "printer_id": "p1"}');
+            """
+        )
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
+
+    history = _for(db, tmp_path).load_history()
+
+    assert history == [{"id": "a", "printer_id": "p1"}]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
+        assert conn.execute("SELECT printer_id, state FROM prints").fetchone() == ("p1", "finished")
+
+
+def test_a_foreign_version_0_store_is_refused(tmp_path):
+    db = tmp_path / "foreign.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE prints (id TEXT, other TEXT)")
+        conn.execute("PRAGMA user_version=0")
+        conn.commit()
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+
+    with pytest.raises(RuntimeError, match="not a Spooler database"):
+        _for(db, tmp_path).load_history()
+
+    assert not Path(str(db) + "-wal").exists()
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == journal_mode
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(prints)")]
+        assert columns == ["id", "other"]
+
+
 def test_a_version_1_store_is_migrated(tmp_path):
     db = tmp_path / "v1.db"
     with sqlite3.connect(db) as conn:
