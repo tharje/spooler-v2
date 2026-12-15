@@ -185,12 +185,15 @@
 							</div>
 						{/if}
 					</div>
+					{#if p.filament_notice}
+						<div class="flex items-start gap-1.5 text-xs text-warning"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" />{p.filament_notice}</div>
+					{/if}
 					{#if pz.next || isPaused(p)}
 						<div class="flex flex-wrap gap-1.5 text-xs">
 							{#if isPaused(p)}<Badge variant="outline">Paused — finish time updates when print resumes</Badge>{/if}
 							{#if pz.next}
 								<Badge variant="outline" class="border-warning/40 text-warning">
-									Pause at layer {pz.next.layer}{pz.next.eta != null ? ` · ~${duration(pz.next.eta)}` : ''}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
+									Pause at layer {pz.next.layer}{pz.next.eta == null ? '' : pz.next.eta < 60 ? ' · any moment' : ` · ~${duration(pz.next.eta)}, around ${pz.next.at}`}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
 								</Badge>
 							{/if}
 						</div>

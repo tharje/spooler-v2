@@ -87,6 +87,8 @@ export type Printer = {
 	// True when filament_g/filament_mm are the slicer's estimate (no extrusion counter on the printer).
 	filament_estimated?: boolean;
 	// pct: the slicer's time position of the pause (0–100), when its M73 lines give one.
+	/** "Too little filament: …" while a print that started short runs (#141). */
+	filament_notice?: string | null;
 	gcode_pauses: { layer: number; z?: number | string | null; pct?: number | null }[];
 	/** The time left from the file's own time map at the measured pace (#158); null without one. */
 	eta?: { remaining_s: number; pace: number; pause_in_s: Record<string, number> } | null;
@@ -126,6 +128,8 @@ export type QueueJob = {
 	id: string;
 	status: QueueStatus | string;
 	inbox?: boolean;
+	// A waiting job: a free printer it can start on now instead of the job ready there.
+	ready_on?: string | null;
 	source?: 'upload' | 'printer_file' | string;
 	filename?: string;
 	added_at?: string;

@@ -19,7 +19,7 @@
 	import BarList from '#lib/spooler/BarList.svelte';
 	import PrintRow from '#lib/spooler/PrintRow.svelte';
 	import ResultBadge from '#lib/spooler/ResultBadge.svelte';
-	import { bucketTitle, filterPrints, num, printsSummary, weight, type EndState, type Metric, type Range } from '#lib/spooler/stats.js';
+	import { bucketTitle, filterPrints, num, pctText, printsSummary, weight, type EndState, type Metric, type Range } from '#lib/spooler/stats.js';
 
 	// The short label is for a phone, where five long ones don't fit in a row.
 	const RANGES: [Range, string, string][] = [['7', '7 days', '7 d'], ['30', '30 days', '30 d'], ['365', '12 months', '12 mo'], ['all', 'All', 'All'], ['custom', 'Custom', 'Custom']];
@@ -184,6 +184,27 @@
 								<Card.Content class="grid gap-2">
 									{#each Object.entries(d.failure_reasons).slice(0, 8) as [reason, n] (reason)}
 										<div class="flex gap-2 text-sm"><span class="min-w-0 flex-1">{categoryLabel(reason) ?? reason}</span><strong class="tabular-nums">{n}</strong></div>
+									{/each}
+								</Card.Content>
+							</Card.Root>
+						{/if}
+						{#if d.estimates?.prints}
+							<Card.Root class="gap-3">
+								<Card.Header>
+									<Card.Title>Slicer estimate vs actual</Card.Title>
+									<Card.Description>
+										{d.estimates.median_pct != null && Math.round(d.estimates.median_pct) !== 0 ? `Prints took ${pctText(d.estimates.median_pct)} against the slicer's time` : "Prints took the slicer's time"} (median of {d.estimates.prints} finished without a pause).
+									</Card.Description>
+								</Card.Header>
+								<Card.Content class="grid gap-2">
+									{#each d.estimates.files as f (f.filename)}
+										<div class="flex items-center gap-2 text-sm">
+											<span class="min-w-0 flex-1">
+												<span class="block truncate">{f.filename || 'Unnamed print'}</span>
+												<span class="text-muted-foreground block text-xs tabular-nums">Slicer {duration(f.estimated_s)}, took {duration(f.actual_s)}{f.prints > 1 ? ` · average of ${f.prints} prints` : ''}</span>
+											</span>
+											<strong class="tabular-nums">{pctText(f.pct)}</strong>
+										</div>
 									{/each}
 								</Card.Content>
 							</Card.Root>

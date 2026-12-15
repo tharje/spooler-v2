@@ -17,7 +17,8 @@
 	import type { QueueJob } from './types';
 	import {
 		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, dueFromInput, dueText, dueToInput, finishAt,
-		infoText, isWaiting, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule
+		infoText, isWaiting, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule,
+		readyPrinterFor
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
 	import { viewer } from './viewer.svelte';
@@ -54,6 +55,9 @@
 	const at = $derived(plan.jobs[j.id]);
 	const eta = $derived(at?.end ? finishAt(at.end, live.now * 1000) + (j.status === 'queued' && !j.printer_id ? ` on ${printerName(at.printer, live.printers)}` : '') : '');
 	const printer = $derived(j.assigned_printer_id ? live.printers[j.assigned_printer_id] : undefined);
+	// A waiting job further down can start on a free printer too (the start dialog gets
+	// that printer; the job ready there goes back to waiting).
+	const readyOn = $derived(readyPrinterFor(j, live.queue));
 	const pct = $derived(j.status === 'printing' && printer ? Math.round(printer.progress ?? 0) : null);
 	// Which printer may take it: any that fits, or one in particular. Set under Details,
 	// where it's harder to change by mistake than a button on the card. A file on a
@@ -224,6 +228,7 @@
 					<Button size="icon-sm" variant="secondary" title="Move down" aria-label="Move down" disabled={place === count - 1} onclick={() => patchJob(j.id, { move: 'down' })}><ChevronDown /></Button>
 				{/if}
 				{#if j.status === 'assigned'}<Button size="sm" onclick={() => onstart?.(j)}>Plate clear – start</Button>{/if}
+				{#if readyOn}<Button size="sm" variant="secondary" title="Start this one instead; the job ready on {printerName(readyOn, live.printers)} waits again" onclick={() => onstart?.({ ...j, assigned_printer_id: readyOn })}>Plate clear – start on {printerName(readyOn, live.printers)}</Button>{/if}
 				{#if writable}<Button size="sm" variant="secondary" onclick={openEdit}>Details</Button>{/if}
 				{#if j.inbox && writable}<Button size="sm" onclick={() => patchJob(j.id, { inbox: false })}>To queue</Button>{/if}
 				{#if waiting}<Button size="sm" variant="outline" title="Take this job out of the queue" onclick={cancel}>Cancel job</Button>{/if}

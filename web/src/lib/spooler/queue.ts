@@ -135,6 +135,14 @@ export function jobForPrinter(j: QueueJob, pid: string, printers: Printers): boo
 	return !j.printer_type || (!!p && p.printer_type === j.printer_type);
 }
 
+/** The free printer a waiting job can start on now: the server's ready_on (the
+ *  same check as the start, model included), if that printer still has a job
+ *  ready on it. Starting there sends the ready one back to waiting. */
+export function readyPrinterFor(j: QueueJob, jobs: QueueJob[]): string | null {
+	if (j.status !== 'queued' || !j.ready_on) return null;
+	return jobs.some((x) => x.status === 'assigned' && x.assigned_printer_id === j.ready_on) ? j.ready_on : null;
+}
+
 export function queueFiltered(jobs: QueueJob[], printers: Printers, project: string | null, material: string, printerId: string): QueueJob[] {
 	return jobs.filter(
 		(j) => (!project || j.project === project) && (!material || jobMaterials(j).includes(material)) && (!printerId || jobForPrinter(j, printerId, printers))
