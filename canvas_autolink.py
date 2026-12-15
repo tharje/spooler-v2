@@ -51,6 +51,8 @@ _last: dict[str, dict[int, tuple | None]] = {}
 _emptied: dict[str, set[int]] = {}
 # printer id -> when a failed Spoolman check may run again (monotonic)
 _retry_after: dict[str, float] = {}
+# printer ids whose "watching N slot(s)" line has already been logged
+_announced: set[str] = set()
 _lock = asyncio.Lock()
 
 # A status arrives every second or two; a down Spoolman must not be asked on
@@ -72,6 +74,7 @@ def reset() -> None:
     _last.clear()
     _emptied.clear()
     _retry_after.clear()
+    _announced.clear()
     state.tray_choices.clear()
     _lock = asyncio.Lock()
     tray_links.reset()
@@ -280,8 +283,9 @@ async def on_status(payload: dict) -> None:
         first = prev is None
         if prev is None:
             prev = {tid: identity(t) for tid, t in trays.items()}
-            _last[pid] = prev
-            log.info(f"[Canvas auto-link] {pid}: watching {len(trays)} slot(s)")
+            if pid not in _announced:
+                _announced.add(pid)
+                log.info(f"[Canvas auto-link] {pid}: watching {len(trays)} slot(s)")
             changed: dict[int, dict] = {}
         else:
             changed = {}
@@ -296,13 +300,23 @@ async def on_status(payload: dict) -> None:
 
         if first:
             # A restart makes no new links, but it checks the stored ones against the first
-            # record: the printer is the truth about what is in a slot.
+            # record: the printer is the truth about what is in a slot. Until that check runs,
+            # the first look stays pending (prev is not stored), so a Spoolman that is down at
+            # startup is tried again instead of leaving a stale link until the slot changes.
             if features.is_enabled("spoolman"):
                 linked = {tid: t for tid, t in trays.items() if tray_link(pid, tid) is not None}
                 if linked:
                     index = await _checked_index(pid, linked, first=True)
-                    if index is not None:
+                    if index is None:
+                        return
+                    try:
                         await _check_stored(pid, linked, index, enabled)
+                    except Exception:
+                        _retry_after[pid] = time.monotonic() + RETRY_AFTER
+                        log.error(f"[Canvas auto-link] {pid}: checking the stored links failed; "
+                                  f"retrying in {RETRY_AFTER:.0f} s", exc_info=True)
+                        return
+            _last[pid] = prev
             if not enabled and state.tray_choices.pop(pid, None):
                 await broadcast_printer(pid)
             return
@@ -317,7 +331,13 @@ async def on_status(payload: dict) -> None:
                     unchecked = set(linked)   # keep the change, so it is checked again
                 else:
                     pulled = emptied & linked.keys()
-                    await _drop_contradicted(pid, linked, index, pulled)
+                    try:
+                        await _drop_contradicted(pid, linked, index, pulled)
+                    except Exception:
+                        unchecked = set(linked)
+                        _retry_after[pid] = time.monotonic() + RETRY_AFTER
+                        log.error(f"[Canvas auto-link] {pid}: dropping a contradicted link "
+                                  f"failed; retrying in {RETRY_AFTER:.0f} s", exc_info=True)
             for tid, tray in changed.items():
                 if tid not in unchecked:
                     prev[tid] = identity(tray)
@@ -332,7 +352,13 @@ async def on_status(payload: dict) -> None:
         index = await _checked_index(pid, changed, first=False)
         if index is None:
             return                            # keep prev and emptied, so the change retries
-        await _apply(pid, changed, index, pulled)
+        try:
+            await _apply(pid, changed, index, pulled)
+        except Exception:
+            _retry_after[pid] = time.monotonic() + RETRY_AFTER
+            log.error(f"[Canvas auto-link] {pid}: applying a slot change failed; "
+                      f"retrying in {RETRY_AFTER:.0f} s", exc_info=True)
+            return
         for tid, tray in changed.items():
             prev[tid] = identity(tray)
         emptied.difference_update(changed)

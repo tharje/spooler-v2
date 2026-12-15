@@ -48,8 +48,6 @@ from spoolman import get_spoolman_db, get_spoolman_url, test_spoolman_connection
 
 log = logging.getLogger(__name__)
 
-_uploads_lock = threading.Lock()
-_uploads_active: set = set()  # printer ids with an upload in flight
 
 
 class AdminMixin(HandlerBase):
@@ -302,21 +300,18 @@ class AdminMixin(HandlerBase):
         if not printer or not self._can_see_printer(printer_id):
             self._json({"error": "Printer not found"}, 404)
             return
-        if not printer.supports_upload:
-            self._json({"error": printer.upload_unsupported_reason}, 400)
-            return
-        if not printer.connected:
-            self._json({"error": "Printer is offline"}, 409)
-            return
         start_after = params.get("start", ["0"])[0] in ("1", "true")
-        if start_after and printer.to_dict().get("state") not in ("idle", "complete", "cancelled"):
-            self._json({"error": "Printer is busy; upload without starting the print."}, 409)
+        refused = uploads.refusal(printer, start_after)
+        if refused:
+            self._json({"error": refused[1]}, refused[0])
             return
-        with _uploads_lock:
-            if printer_id in _uploads_active:
+        with uploads.reserved(printer_id) as got:
+            if not got:
                 self._json({"error": "An upload to this printer is already in progress"}, 409)
                 return
-            _uploads_active.add(printer_id)
+            self._upload_to_printer(printer, printer_id, params, start_after)
+
+    def _upload_to_printer(self, printer, printer_id: str, params: dict, start_after: bool) -> None:
         local_path = None
         try:
             name = uploads.sanitize_filename(params.get("name", [""])[0])
@@ -334,12 +329,8 @@ class AdminMixin(HandlerBase):
             if loop is None:
                 self._json({"error": "Server not ready"}, 503)
                 return
-            if start_after:
-                printer.set_pending_print(owner=current_user(self))   # a direct upload, not a queue job
-            fut = asyncio.run_coroutine_threadsafe(
-                printer.upload_file(local_path, name, start_after), loop)
-            ok = fut.result(timeout=uploads.forward_timeout(local_path.stat().st_size) + 30)
-            if ok:
+            # the owner attributes the print in history (Me page)
+            if uploads.send(printer, local_path, name, start_after, current_user(self), loop):
                 self._json({"ok": True, "filename": name, "started": start_after})
             else:
                 self._json({"error": "Upload succeeded but starting the print failed",
@@ -352,8 +343,6 @@ class AdminMixin(HandlerBase):
         finally:
             if local_path is not None:
                 local_path.unlink(missing_ok=True)
-            with _uploads_lock:
-                _uploads_active.discard(printer_id)
 
     @requires_feature("job_queue")
     def _handle_queue_list(self):
@@ -468,11 +457,6 @@ class AdminMixin(HandlerBase):
                         return
                     if not self._may_edit_print(print_id):
                         return
-                    # Until #185 has `history.edit`, the print's own page has no
-                    # per-user permission, so the queue's rule still applies too:
-                    # the owner, a canceller, or queue.manage.
-                    if not self._may_touch_job(job_id, cancelling=False, note=True):
-                        return
                     self._edit_print_of(print_id, job, changes)
                     return
             if not self._may_touch_job(job_id, cancelling=changes.get("status") == "cancelled",
@@ -508,9 +492,10 @@ class AdminMixin(HandlerBase):
         return None
 
     def _may_edit_print(self, print_id: str) -> bool:
-        """The print page's gate: the print is visible (by its own printer id,
-        which survives a cancel that clears the job's) and its feature is on.
-        #185 adds `history.edit` here."""
+        """The print side's gate once a job is linked to its print (#185): the
+        print is visible (by its own printer id, which survives a cancel that
+        clears the job's) and the caller may edit a print (`history.edit`).
+        The queue's ownership rule no longer applies on that side."""
         record = prints.get(print_id)
         if record is None:
             self._json({"error": "No such print"}, 404)
@@ -519,8 +504,8 @@ class AdminMixin(HandlerBase):
         if printer_id and not self._can_see_printer(printer_id):
             self._json({"error": "No such print"}, 404)
             return False
-        if not is_enabled("statistics"):
-            self._json({"error": "Editing a print is turned off", "need": "statistics"}, 403)
+        if not has_permission(self, "history.edit"):
+            self._json({"error": "forbidden", "need": "history.edit"}, 403)
             return False
         return True
 

@@ -4,13 +4,17 @@ to disk (never the whole file in memory), housekeeping of the temp directory,
 and a streaming multipart/form-data sender for protocols that need one.
 """
 
+import asyncio
 import hashlib
 import http.client
 import logging
 import os
 import re
+import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from persistence import DATA_DIR
@@ -111,6 +115,60 @@ def forward_timeout(size: int) -> float:
     """Seconds allowed for the printer-side transfer: 60 s base plus 1 s per
     MB (assumes >= 1 MB/s, conservative for Wi-Fi printers)."""
     return 60.0 + size / (1024 * 1024)
+
+
+def refusal(printer, start_after: bool) -> tuple[int, str] | None:
+    """Why a file can't be sent to this printer right now, as (status, message),
+    or None when it can. One check for every way a file reaches a printer
+    directly: the printer card and a slicer's Moonraker key (#145)."""
+    if not printer.supports_upload:
+        return 400, printer.upload_unsupported_reason
+    if not printer.connected:
+        return 409, "Printer is offline"
+    if start_after and printer.to_dict().get("state") not in ("idle", "complete", "cancelled"):
+        return 409, "Printer is busy; upload without starting the print."
+    return None
+
+
+_active_lock = threading.Lock()
+_active: set[str] = set()          # printer ids with an upload in flight
+
+
+@contextmanager
+def reserved(printer_id: str) -> Iterator[bool]:
+    """One upload to a printer at a time, whichever way it comes (the printer
+    card, a slicer's Moonraker key). Yields False when another is in flight;
+    the reservation ends with the block."""
+    with _active_lock:
+        got = printer_id not in _active
+        if got:
+            _active.add(printer_id)
+    try:
+        yield got
+    finally:
+        if got:
+            with _active_lock:
+                _active.discard(printer_id)
+
+
+def send(printer, local_path: Path, name: str, start: bool, owner: str | None, loop) -> bool:
+    """Upload a file to the printer on the event loop, and start it when
+    `start`. A started print is attributed to `owner` in the history; a send
+    that does not start (refused, failed, timed out or raised) clears that
+    again, so the next print on the printer is never taken for this one's."""
+    if start:
+        printer.set_pending_print(owner=owner)  # sent directly, not a queue job
+    ok = False
+    fut = asyncio.run_coroutine_threadsafe(printer.upload_file(local_path, name, start), loop)
+    try:
+        ok = bool(fut.result(timeout=forward_timeout(local_path.stat().st_size) + 30))
+        return ok
+    except TimeoutError:
+        fut.cancel()
+        raise
+    finally:
+        if start and not ok:
+            printer.clear_pending_print()
 
 
 def on_file_uploaded(printer_id: str, local_path: Path, filename: str) -> None:

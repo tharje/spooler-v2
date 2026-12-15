@@ -13,7 +13,7 @@
 	import RequestCard from '#lib/spooler/RequestCard.svelte';
 	import { boardDrag, type Drop } from '#lib/spooler/drag.js';
 	import { patchJob, startOn } from '#lib/spooler/queue-api.js';
-	import { FINISHED, boardColumns, canWriteNote, printerName, type Schedule } from '#lib/spooler/queue.js';
+	import { FINISHED, boardColumns, canEditLabels, linkedPrinterVisible, printerName, type Schedule } from '#lib/spooler/queue.js';
 	import type { PrintRequest, QueueJob } from '#lib/spooler/types.js';
 
 	let {
@@ -37,7 +37,7 @@
 	const cols = $derived(boardColumns(jobs));
 	const canMove = $derived(live.perms.includes('queue.manage'));
 	const canStart = $derived(live.perms.includes('print.start'));
-	const writable = (j: QueueJob) => canWriteNote(j, live.user, live.perms);
+	const writable = (j: QueueJob) => canEditLabels(j, live.user, live.perms, linkedPrinterVisible(j, live.printers));
 	const off = (id: string) => live.printers[id]?.connected === false || live.printers[id]?.state === 'offline';
 	const printingOn = (id: string) => jobs.filter((j) => j.status === 'printing' && j.assigned_printer_id === id);
 	const inboxCount = $derived(cols.inbox.length + reqs.length);
