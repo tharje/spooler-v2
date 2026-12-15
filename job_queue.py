@@ -836,7 +836,8 @@ def clean_print_opts(raw) -> dict | None:
 async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                                 job_id: str | None = None) -> dict:
     """The user has cleared the plate and pressed the button on the card:
-    actually upload this printer's assigned job and start it, with the options picked in
+    actually upload this printer's assigned job and start it (or job_id, a waiting job
+    picked further down, see _take_instead), with the options picked in
     the start dialog (filament slots, leveling, ...; None: the printer's defaults). On success,
     the job is "printing" until the printer says the print is over (print_ended).
     If more copies are left, the one started gets its own "printing" entry and the
@@ -851,8 +852,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         if job is None:
             raise QueueError("No job is assigned to this printer.")
         if job_id and job["id"] != job_id:
-            # the queue was reordered after the start dialog was opened
-            raise QueueError("The queue has changed: this printer now has a different job. Check it and press start again.")
+            job = _take_instead(jobs, job, job_id, printer)
     # Attribute the print to whoever queued it, and carry the job id into the
     # print so the history entry can be joined without an in-memory handoff.
     printer._pending_owner = job.get("owner")
@@ -909,6 +909,23 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
     if not ok:
         raise QueueError(fail_msg)
     return job
+
+
+def _take_instead(jobs: list, ready: dict, job_id: str, printer) -> dict:
+    """The user picked a waiting job further down for this free printer (or the
+    queue was reordered while the start dialog was open): that job takes the
+    printer, and the one that was ready there goes back to waiting in its place.
+    Only a waiting job this printer may print. Saved before the upload, like an
+    assignment, so a failed start leaves the picked job ready for another try."""
+    chosen = next((j for j in jobs if j["id"] == job_id), None)
+    if chosen is None or chosen["status"] != "queued" or chosen.get("inbox"):
+        raise QueueError("That job is not waiting in the queue any more.")
+    if not _matches(chosen, printer):
+        raise QueueError("That job can't print on this printer.")
+    ready.update(status="queued", assigned_printer_id=None)
+    chosen.update(status="assigned", assigned_printer_id=printer.id)
+    _save(jobs)
+    return chosen
 
 
 def _started(job: dict, printer_id: str) -> dict:
