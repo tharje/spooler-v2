@@ -66,7 +66,7 @@ def test_add_job_stores_file_and_requirements(tmp_path):
     assert job["status"] == "queued" and job["quantity"] == 2 and job["priority"] == 2    # held to Urgent
     assert job["material"] == "PLA"
     assert (job_queue.QUEUE_DIR / f"{job['id']}.gcode").exists()
-    assert job_queue.list_jobs() == [job]
+    assert job_queue.list_jobs() == [dict(job, ready_on=None)]    # ready_on: only in the list
 
 
 def test_add_job_rejects_unknown_specific_printer(tmp_path):
@@ -172,18 +172,60 @@ def test_a_ready_job_moved_down_gets_its_printer_back_if_the_next_cant_use_it(tm
     assert job_queue.get_job(b["id"])["status"] == "queued"
 
 
-def test_confirm_refuses_when_the_printer_has_another_job_than_the_one_shown(tmp_path):
+def test_a_job_further_down_starts_on_the_free_printer_and_the_ready_one_waits_again(tmp_path):
+    printer = FakePrinter("p1", state_="complete")
+    state.printers["p1"] = printer
+    a = job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
+    b = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {})
+    job_queue.assign_ready_jobs()
+    assert job_queue.get_job(a["id"])["assigned_printer_id"] == "p1"
+    run(job_queue.confirm_plate_cleared("p1", None, b["id"]))
+    assert printer.uploaded[1] == "b.gcode"
+    assert job_queue.get_job(b["id"])["status"] == "printing"
+    waiting = job_queue.get_job(a["id"])
+    assert waiting["status"] == "queued" and waiting["assigned_printer_id"] is None
+    job_queue.assign_ready_jobs()       # the printer is busy with b now
+    assert job_queue.get_job(a["id"])["status"] == "queued"
+
+
+def test_the_job_shown_in_the_dialog_starts_even_if_the_queue_was_reordered(tmp_path):
     printer = FakePrinter("p1")
     state.printers["p1"] = printer
     a = job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
     b = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {})
     job_queue.assign_ready_jobs()
     job_queue.update_job(b["id"], {"move": "up"})      # someone reorders while the dialog is open
+    run(job_queue.confirm_plate_cleared("p1", None, a["id"]))
+    assert printer.uploaded[1] == "a.gcode"
+    assert job_queue.get_job(b["id"])["status"] == "queued"
+
+
+def test_a_job_for_another_printer_is_not_started_here(tmp_path):
+    printer = FakePrinter("p1")
+    state.printers["p1"] = printer
+    state.printers["p2"] = FakePrinter("p2", state_="printing")
+    a = job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
+    b = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {"printer_id": "p2"})
+    job_queue.assign_ready_jobs()
     with pytest.raises(job_queue.QueueError):
-        run(job_queue.confirm_plate_cleared("p1", None, a["id"]))
+        run(job_queue.confirm_plate_cleared("p1", None, b["id"]))
     assert not printer.uploaded
-    run(job_queue.confirm_plate_cleared("p1", None, b["id"]))
-    assert printer.uploaded
+    assert job_queue.get_job(a["id"])["status"] == "assigned"
+    assert job_queue.get_job(b["id"])["status"] == "queued"
+
+
+def test_a_job_that_is_not_waiting_is_not_started(tmp_path):
+    printer = FakePrinter("p1")
+    state.printers["p1"] = printer
+    job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
+    b = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {})
+    job_queue.update_job(b["id"], {"status": "cancelled"})
+    job_queue.assign_ready_jobs()
+    with pytest.raises(job_queue.QueueError):
+        run(job_queue.confirm_plate_cleared("p1", None, b["id"]))
+    with pytest.raises(job_queue.QueueError):
+        run(job_queue.confirm_plate_cleared("p1", None, "nope"))
+    assert not printer.uploaded
 
 
 def test_only_jobs_in_the_queue_can_be_moved(tmp_path):
@@ -998,3 +1040,19 @@ def test_loaded_spools_uses_the_slots_or_else_the_spools_location(monkeypatch):
     monkeypatch.setattr(state, "tray_map", {"b": {"0": 6, "1": None}})
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("a"))] == [5]
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("b"))] == [6]
+
+
+def test_the_list_says_which_free_printer_a_waiting_job_can_start_on(tmp_path):
+    state.printers["p1"] = FakePrinter("p1", printer_type="cc1", state_="complete")
+    state.printers["p2"] = FakePrinter("p2", printer_type="cc2")
+    job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {"printer_id": "p1"})
+    job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {"printer_id": "p2"})
+    c1 = job_queue.add_job(_gcode(tmp_path, "c.gcode", "centauri carbon"), "c.gcode", {})
+    c2 = job_queue.add_job(_gcode(tmp_path, "d.gcode", "centauri carbon 2"), "d.gcode", {})
+    job_queue.assign_ready_jobs()
+    ready_on = {j["filename"]: j.get("ready_on") for j in job_queue.list_jobs()}
+    assert ready_on["c.gcode"] == "p1"          # a cc1 file: not the free cc2
+    assert ready_on["d.gcode"] == "p2"
+    assert ready_on["a.gcode"] is None          # already the ready one
+    assert job_queue.get_job(c1["id"]).get("ready_on") is None    # not stored
+    assert c2["id"]
