@@ -1147,3 +1147,27 @@ def test_a_failed_start_leaves_no_started_by_for_the_next_print(tmp_path, monkey
     with pytest.raises(job_queue.QueueError, match="upload"):
         asyncio.run(job_queue.confirm_plate_cleared(p.id, None, None, started_by="polly"))
     assert p._pending_started_by is None
+
+
+@pytest.mark.asyncio
+async def test_a_direct_start_after_a_queued_one_does_not_inherit_its_starter(printer, monkeypatch):
+    import printer_actions
+
+    async def ok(*a, **kw):
+        return True
+    monkeypatch.setattr(printer, "start_print_file", ok)
+    # A queue start left its handoff behind (the printer never reported that print).
+    printer._pending_owner, printer._pending_job_id, printer._pending_started_by = "claude", "j1", "polly"
+    token = printer_actions.ACTOR.set("emma")
+    try:
+        assert await printer_actions.start_print(printer, "b.gcode") is None
+    finally:
+        printer_actions.ACTOR.reset(token)
+    _set_status(printer, 2, TotalExtrusion=0, Filename="b.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="b.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["owner"] == "emma"
+    assert entry.get("started_by") is None

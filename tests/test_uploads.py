@@ -342,6 +342,18 @@ def test_a_send_that_does_not_start_leaves_no_owner(tmp_path, running_loop, beha
     assert p._pending_owner is None
 
 
+@pytest.mark.parametrize("behaviour", [lambda: True, lambda: False])
+def test_a_direct_send_drops_a_queued_starter_left_behind(tmp_path, running_loop, behaviour):
+    f = tmp_path / "a.gcode"
+    f.write_bytes(b"G28\n")
+    p = _Printer(behaviour)
+    p._pending_started_by = "polly"
+
+    uploads.send(p, f, "a.gcode", True, "emma", running_loop)
+
+    assert p._pending_started_by is None
+
+
 def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):
     f = tmp_path / "a.gcode"
     f.write_bytes(b"G28\n")
