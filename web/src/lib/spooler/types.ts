@@ -126,6 +126,8 @@ export type QueueJob = {
 	id: string;
 	status: QueueStatus | string;
 	inbox?: boolean;
+	// A waiting job: a free printer it can start on now instead of the job ready there.
+	ready_on?: string | null;
 	source?: 'upload' | 'printer_file' | string;
 	filename?: string;
 	added_at?: string;

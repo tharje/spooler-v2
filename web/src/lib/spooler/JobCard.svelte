@@ -57,7 +57,7 @@
 	const printer = $derived(j.assigned_printer_id ? live.printers[j.assigned_printer_id] : undefined);
 	// A waiting job further down can start on a free printer too (the start dialog gets
 	// that printer; the job ready there goes back to waiting).
-	const readyOn = $derived(readyPrinterFor(j, live.queue, live.printers));
+	const readyOn = $derived(readyPrinterFor(j, live.queue));
 	const pct = $derived(j.status === 'printing' && printer ? Math.round(printer.progress ?? 0) : null);
 	// Which printer may take it: any that fits, or one in particular. Set under Details,
 	// where it's harder to change by mistake than a button on the card. A file on a

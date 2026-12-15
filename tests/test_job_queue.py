@@ -66,7 +66,7 @@ def test_add_job_stores_file_and_requirements(tmp_path):
     assert job["status"] == "queued" and job["quantity"] == 2 and job["priority"] == 2    # held to Urgent
     assert job["material"] == "PLA"
     assert (job_queue.QUEUE_DIR / f"{job['id']}.gcode").exists()
-    assert job_queue.list_jobs() == [job]
+    assert job_queue.list_jobs() == [dict(job, ready_on=None)]    # ready_on: only in the list
 
 
 def test_add_job_rejects_unknown_specific_printer(tmp_path):
@@ -1040,3 +1040,19 @@ def test_loaded_spools_uses_the_slots_or_else_the_spools_location(monkeypatch):
     monkeypatch.setattr(state, "tray_map", {"b": {"0": 6, "1": None}})
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("a"))] == [5]
     assert [s["id"] for s in job_queue.loaded_spools(FakePrinter("b"))] == [6]
+
+
+def test_the_list_says_which_free_printer_a_waiting_job_can_start_on(tmp_path):
+    state.printers["p1"] = FakePrinter("p1", printer_type="cc1", state_="complete")
+    state.printers["p2"] = FakePrinter("p2", printer_type="cc2")
+    job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {"printer_id": "p1"})
+    job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode", {"printer_id": "p2"})
+    c1 = job_queue.add_job(_gcode(tmp_path, "c.gcode", "centauri carbon"), "c.gcode", {})
+    c2 = job_queue.add_job(_gcode(tmp_path, "d.gcode", "centauri carbon 2"), "d.gcode", {})
+    job_queue.assign_ready_jobs()
+    ready_on = {j["filename"]: j.get("ready_on") for j in job_queue.list_jobs()}
+    assert ready_on["c.gcode"] == "p1"          # a cc1 file: not the free cc2
+    assert ready_on["d.gcode"] == "p2"
+    assert ready_on["a.gcode"] is None          # already the ready one
+    assert job_queue.get_job(c1["id"]).get("ready_on") is None    # not stored
+    assert c2["id"]

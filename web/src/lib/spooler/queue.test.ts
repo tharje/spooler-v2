@@ -221,19 +221,16 @@ describe('project colours and times', () => {
 });
 
 describe('readyPrinterFor', () => {
-	const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'complete' }, cc2: { id: 'cc2', printer_type: 'cc2', state: 'idle' } };
 	const ready = job({ id: 'r', status: 'assigned', assigned_printer_id: 'cc1' });
 
-	it('offers a waiting job the free printer where another job is ready', () => {
-		expect(readyPrinterFor(job({ id: 'b' }), [ready, job({ id: 'b' })], printers)).toBe('cc1');
+	it("uses the server's free printer while a job is still ready there", () => {
+		expect(readyPrinterFor(job({ id: 'b', ready_on: 'cc1' }), [ready])).toBe('cc1');
 	});
-	it('is null for a job the free printer may not print', () => {
-		expect(readyPrinterFor(job({ id: 'b', printer_type: 'cc2' }), [ready], printers)).toBeNull();
-		expect(readyPrinterFor(job({ id: 'b', printer_id: 'cc2' }), [ready], printers)).toBeNull();
+	it('is null without a ready_on, or when that printer has no job ready any more', () => {
+		expect(readyPrinterFor(job({ id: 'b' }), [ready])).toBeNull();
+		expect(readyPrinterFor(job({ id: 'b', ready_on: 'cc1' }), [job({ id: 'p', status: 'printing', assigned_printer_id: 'cc1' })])).toBeNull();
 	});
-	it('is null when no printer is free, and for jobs that are not waiting', () => {
-		expect(readyPrinterFor(job({ id: 'b' }), [job({ id: 'p', status: 'printing', assigned_printer_id: 'cc1' })], printers)).toBeNull();
-		expect(readyPrinterFor(ready, [ready], printers)).toBeNull();
-		expect(readyPrinterFor(job({ id: 'b', inbox: true }), [ready], printers)).toBeNull();
+	it('is null for a job that is not waiting', () => {
+		expect(readyPrinterFor({ ...ready, ready_on: 'cc1' }, [ready])).toBeNull();
 	});
 });

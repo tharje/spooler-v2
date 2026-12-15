@@ -194,7 +194,19 @@ def list_jobs() -> list:
                       key=lambda j: j.get("finished_at") or "", reverse=True)    # newest first
     active = sorted((j for j in jobs if j["status"] in _LIST_RANK),
                     key=lambda j: (_LIST_RANK[j["status"]], queued.get(j["id"], 0)))
+    _mark_ready_on(active)
     return active + finished
+
+
+def _mark_ready_on(jobs: list) -> None:
+    """Give each waiting job "ready_on": a free printer it can start on now instead
+    of the job ready there (see _take_instead), with the same check as the start; None
+    when there is none. Only in the list, never saved."""
+    free = [state.printers[j["assigned_printer_id"]] for j in jobs
+            if j["status"] == "assigned" and j["assigned_printer_id"] in state.printers]
+    for j in jobs:
+        if j["status"] == "queued":
+            j["ready_on"] = None if j.get("inbox") else next((p.id for p in free if _matches(j, p)), None)
 
 
 _BUSY_STATES = ("preparing", "printing", "pausing", "paused", "stopping")
