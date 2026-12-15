@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 
 from binascii import Error as Base64Error
@@ -53,13 +54,12 @@ HKDF_INFO = b"spooler/plugin-secrets/v1"
 
 MAX_STORAGE_BYTES = 1024 * 1024          # storage.json, per plugin
 MAX_STORAGE_VALUE_BYTES = 64 * 1024      # one value
-MAX_FILES_BYTES = 50 * 1024 * 1024       # files/, per plugin
 MAX_SECRET_LEN = manifest_mod.MAX_SECRET_LEN
 MIN_SECRET_LEN = manifest_mod.MIN_SECRET_LEN
 
 _locks: dict[Path, threading.RLock] = {}
 _locks_lock = threading.Lock()
-_instance_key_lock = threading.Lock()
+_instance_key_lock = threading.RLock()
 
 
 class PluginDataError(ValueError):
@@ -100,23 +100,6 @@ def _lock_for(plugin_id: str) -> threading.RLock:
         return lock
 
 
-def plugin_files_size(plugin_id: str) -> int:
-    """Total size of a plugin's files/ directory."""
-    root = plugin_data_dir(plugin_id) / FILES_DIR
-    if not root.is_dir():
-        return 0
-    total = 0
-    for path in root.rglob("*"):
-        try:
-            if path.is_file() and not path.is_symlink():
-                total += path.stat().st_size
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            raise PluginDataError(f"cannot measure plugin files/: {e}") from e
-    return total
-
-
 def _read_json(path: Path, what: str) -> dict:
     try:
         raw = path.read_text(encoding="utf-8")
@@ -145,27 +128,33 @@ def _write_json(path: Path, data: dict, *, mode: int = 0o600) -> None:
 # ── instance key and secret envelopes ───────────────────────────────────────
 
 def _read_instance_key(path: Path) -> bytes:
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        raise
-    except OSError as e:
-        raise PluginDataError(f"cannot read {INSTANCE_KEY_NAME}: {e}") from e
-    if len(raw) != 32:
-        raise PluginDataError(
-            f"{INSTANCE_KEY_NAME} is not 32 bytes; restore it from a backup or "
-            "delete it to enter every plugin secret again")
-    return raw
+    raw = b""
+    for attempt in range(10):
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            raise PluginDataError(f"cannot read {INSTANCE_KEY_NAME}: {e}") from e
+        if len(raw) == 32:
+            return raw
+        # Another process may have just created the file and still be writing
+        # it; retry briefly before calling it damaged.
+        if attempt < 9:
+            time.sleep(0.01)
+    raise PluginDataError(
+        f"{INSTANCE_KEY_NAME} is not 32 bytes; restore it from a backup or "
+        "delete it to enter every plugin secret again")
 
 
 def instance_key_for_write() -> bytes:
     """Read the instance key, creating it atomically on the first secret write."""
     path = instance_key_path()
-    try:
-        return _read_instance_key(path)
-    except FileNotFoundError:
-        pass
     with _instance_key_lock:
+        try:
+            return _read_instance_key(path)
+        except FileNotFoundError:
+            pass
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -175,21 +164,39 @@ def instance_key_for_write() -> bytes:
             raise PluginDataError(f"cannot create {INSTANCE_KEY_NAME}: {e}") from e
         key = os.urandom(32)
         try:
-            os.write(fd, key)
+            view = memoryview(key)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("short write")
+                view = view[written:]
             os.fsync(fd)
         except OSError as e:
+            # Do not leave an empty/partial key file behind: the next attempt
+            # must be able to create one cleanly.
+            os.close(fd)
+            fd = -1
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as cleanup:
+                log.warning("[Plugins] could not remove a partial %s: %s",
+                            INSTANCE_KEY_NAME, cleanup)
             raise PluginDataError(f"cannot write {INSTANCE_KEY_NAME}: {e}") from e
         finally:
-            os.close(fd)
+            if fd >= 0:
+                os.close(fd)
         return key
 
 
 def _instance_key_for_read() -> bytes | None:
     path = instance_key_path()
-    try:
-        return _read_instance_key(path)
-    except FileNotFoundError:
-        return None
+    with _instance_key_lock:
+        try:
+            return _read_instance_key(path)
+        except FileNotFoundError:
+            return None
 
 
 def _plugin_key(instance_key: bytes, plugin_id: str) -> bytes:
@@ -584,8 +591,4 @@ class PluginData:
         if resolved != resolved_root and resolved_root not in resolved.parents:
             raise PluginDataError(
                 f"storage path {name!r} leaves the plugin's files/ folder (symlink)")
-        if plugin_files_size(self.plugin_id) > MAX_FILES_BYTES:
-            raise PluginDataError(
-                f"plugin {self.plugin_id!r}: files/ exceeds the "
-                f"{MAX_FILES_BYTES // (1024 * 1024)} MiB per-plugin limit")
         return candidate

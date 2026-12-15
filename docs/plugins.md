@@ -176,7 +176,8 @@ fields = ["url", "token"]
   value means "leave unchanged"; a key in `clear` removes a stored public
   value (back to its default) or deletes a secret. A successful change
   dispatches `lifecycle:settings_changed` with `{"plugin_id", "keys"}` — key
-  names only, never a value or a secret.
+  names only (a secret's name included, so the plugin knows to re-read it),
+  never a value.
 - Action buttons (`[settings.actions.<key>]`) call `core.on("action:<key>",
   handler)` with `{"values": {...}, "secrets": {...}}` for the fields named in
   the action. A password left blank passes the saved value; a typed value is
@@ -184,7 +185,7 @@ fields = ["url", "token"]
   scrubber). The handler may return `{"ok": bool, "message": str}`; the page
   shows it. The HTTP route is `POST /api/plugins/<id>/actions/<key>` (same
   permission); returning `None` becomes `{"ok": true, "message": ""}`.
-- `GET /api/plugins/<id>/settings` exposes the form metadata (and `GET /api/plugins` lists loaded plugins). A disabled plugin's
+- `GET /api/plugins/<id>/settings` exposes the form metadata. A disabled plugin's
   view still carries its state and `error`, so the page can say why it is not
   running. Settings are stored in `DATA_DIR/plugin-data/<id>/settings.json`;
   values for fields the current manifest no longer declares are preserved so
@@ -221,7 +222,10 @@ into logs/reports/bug reports, and secrets reaching the browser. It does not
 protect against root, the `DATA_DIR` owner, or a stolen backup that includes
 the key. Per-plugin keys keep plugins from reading each other's secrets *by
 accident*, not on purpose: a plugin is trusted code in the same process and
-can read `instance.key`. Do not treat this as isolation between plugins.
+can read `instance.key`. Do not treat this as isolation between plugins. The
+core does not police how a plugin uses a secret in its own code; the
+diagnostics scrubber is the boundary for secrets that would otherwise leave in
+a report, record or log.
 
 ### Storage
 
@@ -234,8 +238,8 @@ can read `instance.key`. Do not treat this as isolation between plugins.
   never a silent trim.
 - `path(name)` returns a path in `plugin-data/<id>/files/` for binary or larger
   data, refusing traversal and any symlink that leaves the namespace. The
-  folder is capped at 50 MiB per plugin; exceeding the cap is an actionable
-  error and a backup refuses to include it.
+  folder itself is not size-capped by the core; a backup refuses to include a
+  plugin whose `files/` exceeds 50 MiB, with an actionable error.
 - Writes are atomic and serialised per plugin. `plugins/` (code) is not backed
   up; `plugin-data/` and `instance.key` are.
 

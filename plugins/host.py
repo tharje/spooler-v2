@@ -664,16 +664,6 @@ class PluginHost:
             raise PluginNotFound(plugin_id)
         return data_mod.PluginData(plugin_id, loaded.manifest.settings)
 
-    def list_plugins(self) -> list[dict]:
-        """Loaded plugins for the admin settings page (no local paths)."""
-        return [
-            {"id": p.id, "name": p.manifest.name, "version": p.manifest.version,
-             "state": str(p.state),
-             "error": _without_path(p.error, p.manifest.directory) if p.error else None,
-             "has_settings": p.manifest.settings is not None}
-            for p in self.plugins.values()
-        ]
-
     def settings_view(self, plugin_id: str) -> dict:
         """Everything the settings page needs for one plugin (never a secret value)."""
         loaded = self.plugins.get(plugin_id)

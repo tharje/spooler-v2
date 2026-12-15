@@ -228,6 +228,26 @@ async def test_secret_limits_and_wrong_keys(plugins_root, caplog):
     assert h2.plugins["other"].module.c.settings.secret("token") is None
 
 
+async def test_a_failed_instance_key_write_leaves_no_partial_file(plugins_root, monkeypatch):
+    make_plugin(plugins_root, entry=CAPTURE)
+    m = manifest_mod.load(plugins_root / "example")
+    data = data_mod.PluginData("example", m.settings)
+
+    real_write = data_mod.os.write
+
+    def broken_write(fd, raw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(data_mod.os, "write", broken_write)
+    with pytest.raises(data_mod.PluginDataError, match=r"cannot write instance\.key"):
+        data.set_secret("token", "s3cret-value")
+    assert not data_mod.instance_key_path().exists()
+
+    monkeypatch.setattr(data_mod.os, "write", real_write)
+    data.set_secret("token", "s3cret-value")
+    assert data.secret("token") == "s3cret-value"
+
+
 async def test_the_instance_key_is_created_once_under_concurrency(plugins_root):
     make_plugin(plugins_root, entry=CAPTURE)
     m = manifest_mod.load(plugins_root / "example")
@@ -379,7 +399,7 @@ async def test_storage_bounds_and_key_rules_are_actionable(plugins_root, monkeyp
         c.storage.set("b", "y" * 10)
 
 
-async def test_storage_path_stays_in_files_and_refuses_symlink_escapes(plugins_root, monkeypatch):
+async def test_storage_path_stays_in_files_and_refuses_symlink_escapes(plugins_root):
     make_plugin(plugins_root, entry=CAPTURE)
     h = make_host(plugins_root)
     await h.load_all()
@@ -402,10 +422,6 @@ async def test_storage_path_stays_in_files_and_refuses_symlink_escapes(plugins_r
     with pytest.raises(data_mod.PluginDataError, match="leaves the plugin's files"):
         storage.path("link/secret")
 
-    monkeypatch.setattr(data_mod, "MAX_FILES_BYTES", 10)
-    (files / "big").write_bytes(b"x" * 11)
-    with pytest.raises(data_mod.PluginDataError, match="exceeds the"):
-        storage.path("another")
 
 
 # ── actions ─────────────────────────────────────────────────────────────────

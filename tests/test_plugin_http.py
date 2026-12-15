@@ -108,8 +108,6 @@ def _call(method, path, cookie=None, body=None):
 def test_plugin_settings_routes_need_settings_manage(tmp_path, use_temp_host, login):
     use_temp_host(_make_plugin(tmp_path))
 
-    status, _ = _call("GET", "/api/plugins", login["kid"])
-    assert status == 403
     status, _ = _call("GET", "/api/plugins/example/settings", login["kid"])
     assert status == 403
     status, _ = _call("PATCH", "/api/plugins/example/settings", login["kid"],
@@ -118,13 +116,6 @@ def test_plugin_settings_routes_need_settings_manage(tmp_path, use_temp_host, lo
     status, _ = _call("POST", "/api/plugins/example/actions/test", login["kid"], {})
     assert status == 403
 
-    status, data = _call("GET", "/api/plugins", login["boss"])
-    assert status == 200
-    assert data["plugins"][0] == {
-        "id": "example", "name": "Example", "version": "1.0.0", "state": "started",
-        "error": None, "has_settings": True,
-    }
-    assert "directory" not in data["plugins"][0]
 
 
 def test_settings_view_and_patch_never_show_secret_values(tmp_path, use_temp_host, login):

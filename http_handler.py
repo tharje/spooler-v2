@@ -702,9 +702,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self._handle_my_channels_get()
         elif self.path == "/api/features":
             self._json(describe_all_features())
-        elif self.path.split("?")[0] == "/api/plugins":
-            if self._require("settings.manage"):
-                self._handle_plugins_list()
         elif (self.path.split("?")[0].startswith("/api/plugins/")
               and self.path.split("?")[0].endswith("/settings")):
             if self._require("settings.manage"):

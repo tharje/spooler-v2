@@ -633,9 +633,6 @@ class AdminMixin(HandlerBase):
             return None
         return body
 
-    def _handle_plugins_list(self):
-        self._json({"plugins": plugin_host.host.list_plugins()})
-
     def _handle_plugin_settings_get(self, plugin_id: str):
         try:
             self._json(plugin_host.host.settings_view(plugin_id))
