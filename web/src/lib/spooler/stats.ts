@@ -1,7 +1,7 @@
 // The Stats page's logic, as the previous interface: the period and filters, the
 // print list, and the words and numbers it shows. The totals and the chart's
 // series come from /api/stats (stats.py); this only draws them.
-import { categoryLabel, initiatorLabel } from './view';
+import { categoryLabel, duration, initiatorLabel } from './view';
 
 export type EndState = 'complete' | 'cancelled' | 'error';
 
@@ -23,6 +23,8 @@ export type HistoryEntry = {
 	end_state?: EndState | string | null;
 	completed?: boolean;
 	print_time_s?: number;
+	/** The slicer's estimate of the whole print, kept when it ended (#157). */
+	estimated_time_s?: number | null;
 	filament_mm?: number;
 	filament_g?: number;
 	current_layer?: number | null;
@@ -53,6 +55,12 @@ export type Stats = {
 	by_material: Record<string, number>;
 	by_printer: Record<string, { prints: number; hours: number; grams: number; layers: number }>;
 	failure_reasons: Record<string, number>;
+	/** The slicer's estimate against completed prints without a pause (#157). */
+	estimates?: {
+		prints: number;
+		median_pct: number | null;
+		files: { filename: string; prints: number; estimated_s: number; actual_s: number; pct: number }[];
+	};
 	bucket: Bucket;
 	series: SeriesPoint[];
 };
@@ -184,4 +192,22 @@ export function applyHistoryMessage(list: HistoryEntry[], msg: HistoryMessage): 
 	if (i < 0) return list;
 	const changed = msg.type === 'history_update' ? { ...list[i], ...msg.fields } : { ...list[i], snapshot: true };
 	return list.map((e, n) => (n === i ? changed : e));
+}
+
+/** A difference from the slicer's estimate: "+5 %", "−12 %", or "on the estimate". */
+export function pctText(pct: number): string {
+	const r = Math.round(pct);
+	return r === 0 ? 'on the estimate' : `${r > 0 ? '+' : '−'}${Math.abs(r)} %`;
+}
+
+/** "Slicer said 7h 29m, took 7h 50m (+5 %)" for a completed print without a
+ *  pause; only what the slicer said when there is nothing fair to compare
+ *  (cut short, or a pause the slicer didn't plan the time of); null without an estimate. */
+export function estimateText(e: HistoryEntry): string | null {
+	const est = e.estimated_time_s;
+	if (!est || est <= 0) return null;
+	const said = `Slicer said ${duration(est)}`;
+	const took = e.print_time_s ?? 0;
+	if (endStateOf(e) !== 'complete' || e.pauses?.length || took <= 0) return said;
+	return `${said}, took ${duration(took)} (${pctText((100 * (took - est)) / est)})`;
 }

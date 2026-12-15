@@ -232,6 +232,15 @@ def scan_file(path: Path) -> dict:
     return {"pauses": pauses, "time_map": _time_map(minutes, layer_starts, total_s, number)}
 
 
+def planned_time_s(meta: dict) -> int | None:
+    """The slicer's estimate of the whole print in seconds: its "estimated
+    printing time" line, else Cura's ;TIME:. None when the file has neither."""
+    est = _duration_s(meta.get("estimated_time") or "")
+    if est is None and meta.get("time_s") is not None:
+        est = int(meta["time_s"])
+    return est
+
+
 def _duration_s(text: str) -> int | None:
     """ "1h 8m 44s" (or "2d 3h 1m 0s") -> seconds, None if there is none."""
     parts = re.findall(r"(\d+)\s*([dhms])", text or "")

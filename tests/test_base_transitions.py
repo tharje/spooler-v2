@@ -251,6 +251,28 @@ async def test_print_complete_records_history_entry(printer):
 
 
 @pytest.mark.asyncio
+async def test_history_entry_keeps_the_slicers_time_estimate(printer, monkeypatch):
+    # #157: "slicer said 7 h 29 m, took 7 h 50 m" needs the estimate kept with the print
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"estimated_time": "8m 30s"} if name == "a.gcode" else {})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    assert persistence.load_history()[0]["estimated_time_s"] == 510
+
+
+@pytest.mark.asyncio
+async def test_a_file_spooler_never_saw_has_no_estimate(printer):
+    _set_status(printer, 2, TotalExtrusion=0, Filename="direct.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="direct.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    assert persistence.load_history()[0].get("estimated_time_s") is None
+
+
+@pytest.mark.asyncio
 async def test_history_entry_records_layer_count(printer):
     _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode", CurrentLayer=1, TotalLayer=80)
     await printer._check_print_transition()

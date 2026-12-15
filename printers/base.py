@@ -1003,6 +1003,7 @@ class PrinterConnection:
                 # These figures are the last ones Spooler saw, not a final
                 # measurement; the pages mark the entry so it reads as such.
                 "recovered":    True,
+                "estimated_time_s": gcode.planned_time_s(self._file_meta(saved.filename)),
                 "started_at":   (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at))
                                  if saved.started_at else None),
             }
@@ -1736,6 +1737,8 @@ class PrinterConnection:
                     "owner":         self._current_print_owner,
                     "queue_job_id":  acct.job_id,
                     "pauses":        list(self._current_print_pauses),
+                    # The slicer's estimate, against which Stats measures the print (#157).
+                    "estimated_time_s": gcode.planned_time_s(self._file_meta(filename)),
                     "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))
                                       if self._print_start_time else None),
                 }

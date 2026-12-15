@@ -34,7 +34,7 @@ import state
 import stats
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write, update_history_entry
-from gcode import first_value, meta_for_file, thumbnail_for_file
+from gcode import first_value, meta_for_file, planned_time_s, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
 
 log = logging.getLogger(__name__)
@@ -101,9 +101,7 @@ def print_info(meta: dict) -> dict:
     filament_m = meta.get("filament_used_m")
     if filament_m is None and meta.get("filament_used_mm") is not None:
         filament_m = meta["filament_used_mm"] / 1000
-    print_time = _seconds(meta.get("estimated_time"))
-    if print_time is None and meta.get("time_s") is not None:
-        print_time = int(meta["time_s"])
+    print_time = planned_time_s(meta)
     return {"version": PRINT_INFO_VERSION,
             "print_time": print_time,
             "filament_g": meta.get("filament_used_g"),
@@ -140,15 +138,6 @@ def thumbnail(job_id: str) -> tuple[Path, str] | None:
         if path.exists():
             return path, mime
     return None
-
-
-def _seconds(text) -> int | None:
-    """ "1h 8m 44s" (or "2d 3h 1m 0s") -> seconds, None if there is none."""
-    parts = re.findall(r"(\d+)\s*([dhms])", text or "")
-    if not parts:
-        return None
-    unit = {"d": 86400, "h": 3600, "m": 60, "s": 1}
-    return sum(int(n) * unit[u] for n, u in parts)
 
 
 def _queue_order(jobs: list) -> list:
