@@ -60,6 +60,11 @@ def reset_subscriptions() -> None:
     _subscriptions.clear()
 
 
+# printer id -> the card notice for the print running there: "Too little
+# filament: …" (#141). Set and cleared by the filament-check channel.
+filament_notices: dict[str, str] = {}
+
+
 def remember_loop() -> None:
     """Record the main loop so publish() works from non-loop threads too.
     Called once from server startup, inside the running loop."""

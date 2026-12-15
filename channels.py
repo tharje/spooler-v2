@@ -45,6 +45,7 @@ def wire() -> None:
     _wire_tray_inventory()
     _wire_records()
     _wire_canvas_autolink()
+    _wire_filament_check()
 
 
 _bridge_hook_removers: list = []     # this channel's listeners, taken back on re-wire
@@ -112,6 +113,32 @@ def _wire_tray_inventory() -> None:
 
     state.subscribe("tray_map_changed", rebuild)
     state.subscribe("tray_map_changed", changed)
+
+
+def _wire_filament_check() -> None:
+    """#141: a print that starts on spools with too little left for it gets a
+    notice on its card and a spool_short notification. A warning only: the
+    print is already running, and may not be Spooler's. The notice goes with
+    the print."""
+    async def started(payload: dict) -> None:
+        pr = state.printers.get(payload["printer_id"])
+        if pr is None:
+            return
+        d = payload.get("printer") or {}
+        msg = await asyncio.to_thread(job_queue.check_print_start, pr, d.get("filename") or "",
+                                      d.get("filament_planned_g"))
+        if msg is None:
+            state.filament_notices.pop(pr.id, None)
+            return
+        state.filament_notices[pr.id] = msg
+        state.publish("spool_short", printer_id=pr.id, printer=d,
+                      data={"message": msg, "filename": d.get("filename")})
+
+    async def ended(payload: dict) -> None:
+        state.filament_notices.pop(payload["printer_id"], None)
+
+    state.subscribe("print_started", started)
+    state.subscribe("print_ended", ended)
 
 
 def _wire_canvas_autolink() -> None:
