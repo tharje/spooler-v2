@@ -297,3 +297,68 @@ def test_an_uploaded_file_leaves_its_metadata_for_the_planned_sensor(tmp_path):
 def test_an_unparseable_upload_still_reaches_the_printer(tmp_path):
     """Metadata is a convenience: a file that can't be read is still uploaded."""
     uploads.on_file_uploaded("p1", tmp_path / "gone.gcode", "gone.gcode")
+
+
+# ── the send both direct routes share (the printer card, a Moonraker key) ───
+
+import asyncio as _asyncio
+import threading as _threading
+
+
+class _Printer:
+    def __init__(self, behaviour):
+        self._pending_owner, self._pending_job_id = None, "stale"
+        self._behaviour = behaviour
+
+    def set_pending_print(self, owner=None, job_id=None, labels=None):
+        self._pending_owner, self._pending_job_id = owner, job_id
+
+    def clear_pending_print(self):
+        self._pending_owner = self._pending_job_id = None
+
+    async def upload_file(self, local_path, remote_name, start_after=False):
+        return self._behaviour()
+
+
+@pytest.fixture
+def running_loop():
+    lp = _asyncio.new_event_loop()
+    t = _threading.Thread(target=lp.run_forever, daemon=True)
+    t.start()
+    yield lp
+    lp.call_soon_threadsafe(lp.stop)
+    t.join(2)
+
+
+def _raise():
+    raise OSError("the printer closed the connection")
+
+
+@pytest.mark.parametrize("behaviour", [lambda: False, _raise])
+def test_a_send_that_does_not_start_leaves_no_owner(tmp_path, running_loop, behaviour):
+    f = tmp_path / "a.gcode"
+    f.write_bytes(b"G28\n")
+    p = _Printer(behaviour)
+
+    try:
+        uploads.send(p, f, "a.gcode", True, "emma", running_loop)
+    except OSError:
+        pass
+
+    assert p._pending_owner is None
+
+
+def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):
+    f = tmp_path / "a.gcode"
+    f.write_bytes(b"G28\n")
+    p = _Printer(lambda: True)
+
+    assert uploads.send(p, f, "a.gcode", True, "emma", running_loop) is True
+    assert p._pending_owner == "emma" and p._pending_job_id is None
+
+
+def test_one_upload_per_printer_at_a_time():
+    with uploads.reserved("p1") as first, uploads.reserved("p1") as second, uploads.reserved("p2") as other:
+        assert (first, second, other) == (True, False, True)
+    with uploads.reserved("p1") as again:
+        assert again

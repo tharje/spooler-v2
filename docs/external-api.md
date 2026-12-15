@@ -29,6 +29,7 @@ Authorization: Bearer spl_xxxxxxxxxxxxxxxx
 | `read` ("Read only") | everything except changing anything |
 | `write` ("Read + change reference numbers") | everything `read` can, plus `PATCH /history/{id}` for the reference number |
 | `requests` ("Ask for prints") | only `POST /requests`, its files and `GET /requests/{token}` (see [Print requests](#print-requests)); made to sit in a public page or a web shop |
+| `upload`, `print.start` (keys for a slicer) | nothing in this API: they send files to the queue or a printer through the slicer addresses (README, *Upload from slicer*) |
 
 The scope names stand for sets of Spooler permissions — the same keys a role in Spooler uses — and a key made since
 3.0 stores the permissions instead of the name: `read` = `view`; `write` = `view`, `history.edit`, `print.request`;

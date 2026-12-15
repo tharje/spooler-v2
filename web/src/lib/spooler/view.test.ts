@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, duration, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, swatchInk, type LastPrintEntry } from './view';
+import { ago, cameraSrc, doneAt, duration, timeLeft, paceText, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, swatchInk, type LastPrintEntry } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -105,6 +105,34 @@ describe('doneAt', () => {
 	it('says nothing when nothing is printing or no estimate is known', () => {
 		expect(doneAt(printer({ state: 'complete', time_remaining: 60 }))).toBeNull();
 		expect(doneAt(printer({ state: 'printing', time_remaining: 0 }))).toBeNull();
+	});
+});
+
+describe('the file-based time left (#158)', () => {
+	const eta = { remaining_s: 1200, pace: 1.08, pause_in_s: { '95': 500 } };
+
+	it('prefers the file’s figure over the printer’s, which can jump', () => {
+		expect(timeLeft(printer({ state: 'printing', time_remaining: 4000, eta }))).toBe(1200);
+		expect(timeLeft(printer({ state: 'printing', time_remaining: 4000, eta: null }))).toBe(4000);
+	});
+
+	it('finishes by the file’s figure', () => {
+		const p = printer({ state: 'printing', server_time: 1_800_000_000, time_remaining: 4000, eta });
+		const expected = new Date((1_800_000_000 + 1200) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		expect(doneAt(p, 1_800_000_000)).toBe(`Done ~${expected}`);
+	});
+
+	it('words the pace against the slicer’s plan', () => {
+		expect(paceText(printer({ eta }))).toBe('8 % behind');
+		expect(paceText(printer({ eta: { ...eta, pace: 0.9 } }))).toBe('10 % ahead');
+		expect(paceText(printer({ eta: { ...eta, pace: 1.03 } }))).toBe('on schedule');
+		expect(paceText(printer({ eta: null }))).toBeNull();
+	});
+
+	it('times the next pause by the file’s figure', () => {
+		const p = printer({ total_layer: 150, gcode_pauses: [{ layer: 18, pct: 29 }, { layer: 95, pct: 72 }],
+			state: 'printing', layer: 20, progress: 30, time_remaining: 7000, eta });
+		expect(pauses(p).next).toEqual({ layer: 96, eta: 500, z: null });
 	});
 });
 

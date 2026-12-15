@@ -20,7 +20,7 @@ Experimental support for **Prusa (PrusaLink)** and **Klipper (Moonraker)** print
 - **Every printer on one screen** – live camera, progress, layer, time left, temperatures and the filament used so far, with pause, resume, stop, speed and light
 - **A print queue** – line up g-code files for a printer or a printer type, see when each will be done, and start the next one when the plate is clear. A list or a kanban board
 - **Print requests** – family and friends ask for a print with a link or a model file, from inside Spooler or from a public request page, and follow it until it is printed
-- **Straight from the slicer** – OrcaSlicer, Elegoo Slicer, PrusaSlicer, Bambu Studio and Cura can send files directly into the queue
+- **Straight from the slicer** – OrcaSlicer, Elegoo Slicer, PrusaSlicer, and Cura through its OctoPrint plugin, can send files directly into the queue
 - **Filament that adds up** – Canvas slots and single spools linked to [Spoolman](https://github.com/Donkie/Spoolman), with the grams each print used deducted from the right spool, and a warning when the loaded filament doesn't match the job
 - **History and statistics** – every print with the picture taken when it ended, success rate, print time and filament per day, printer and material, CSV export
 - **Notifications** – browser push, ntfy, Telegram, Discord or a webhook, optionally with a camera picture
@@ -279,12 +279,21 @@ Switch it on under Settings → **Features** → *Print queue*, then open **Queu
 
 ## Upload from slicer
 
-Off by default (Settings → **Features** → *Upload from slicer*). Send files from OrcaSlicer, Elegoo Slicer, PrusaSlicer, Bambu Studio or Cura straight into the queue:
+Off by default (Settings → **Features** → *Upload from slicer*). Send files from OrcaSlicer, Elegoo Slicer, PrusaSlicer, or Cura (through its OctoPrint connection plugin) straight into the queue:
 
 1. Create an API key with the scope **Upload to the queue** under Settings → **API access**.
 2. In the slicer, add Spooler as a physical printer with Host Type **Octo/Klipper** (OctoPrint), the URL `http://<spooler>:8080/octoprint` and that API key.
 
 **Upload** puts the file in the queue's **Inbox** (a column of its own on the board, a section at the top of the list), where it waits, without a printer, until you set what it needs and press **To queue** or drag it to Waiting. **Upload and print** puts it straight in the queue. The printer type comes from the printer model the slicer wrote in the file, and a folder in the name (`Garmin/stand.gcode`) becomes the project.
+
+### OrcaSlicer as a Moonraker printer (filament sync)
+
+OrcaSlicer (2.3.2 or newer) can also add Spooler as a **Moonraker** printer. Orca then reads which filament is in each slot (the printer's slot report, filled in from the linked Spoolman spool) and picks the right filament profiles by itself. Orca keeps only the host and port of a Moonraker address, so the API key says which printer it is:
+
+1. Under Settings → **API access**, create a key for one printer: **Upload to the queue** to send files into that printer's queue, or **Send to a printer and start it** to send them straight to the printer.
+2. In Orca, add a physical printer with Host Type **Moonraker**, the host `<spooler>:8080` (no path) and that key.
+
+Make one key, and one printer in Orca, per printer and per choice. With a queue key, **Upload** puts the file in the **Inbox** for that printer and **Upload and print** puts it in its queue, to start once you confirm the plate is clear. With a direct key, **Upload** sends the file to the printer and **Upload and print** also starts it, refused while the printer is busy. G-code sent from the slicer to the printer is refused with every key. It works for every printer that reports its slots and can take files, whichever driver it comes from.
 
 ## Print requests
 

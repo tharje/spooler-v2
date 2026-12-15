@@ -12,7 +12,7 @@
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
 	import { ISSUES_URL } from './project';
-	import { ago, badgeText, cameraSrc, doneAt, duration, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
+	import { ago, badgeText, cameraSrc, doneAt, duration, paceText, timeLeft, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
 
 	// The card lays itself out from its own width: a wide card puts the camera beside the details,
 	// a narrow one puts the camera first with the print and details below it.
@@ -33,6 +33,8 @@
 	const last = $derived(lastPrint(history.list, p.id));
 	// The same finish time without the "Done " prefix: a flag icon says it.
 	const eta = $derived(done ? done.replace(/^Done /, '') : null);
+	// How the print keeps to the slicer's plan, when the finish comes from the file (#158).
+	const pace = $derived(eta ? paceText(p) : null);
 	const pct = $derived(Math.round(p.progress ?? 0));
 	// The spools grow with the card, so a wide card's detail rail does not end in a large blank.
 	const reelSize = 'clamp(36px, 8cqi, 96px)';
@@ -164,7 +166,7 @@
 						{/each}
 					</div>
 					<div class="space-y-1.5">
-						{@render statsRow(duration(p.time_elapsed), `${p.layer} / ${p.total_layer}`, Clock, active ? duration(p.time_remaining) : '—')}
+						{@render statsRow(duration(p.time_elapsed), `${p.layer} / ${p.total_layer}`, Clock, active ? duration(timeLeft(p)) : '—')}
 						{#if used || eta}
 							<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
 								{#if used}
@@ -173,7 +175,10 @@
 									<span></span>
 								{/if}
 								{#if eta}
-									<span class="flex items-center justify-end gap-1.5 whitespace-nowrap"><Flag class="size-3.5" />{eta}</span>
+									<span class="flex flex-col items-end">
+										<span class="flex items-center gap-1.5 whitespace-nowrap"><Flag class="size-3.5" />{eta}</span>
+										{#if pace}<span class="whitespace-nowrap" title="Measured against the slicer's own time plan for this file">{pace}</span>{/if}
+									</span>
 								{:else}
 									<span></span>
 								{/if}

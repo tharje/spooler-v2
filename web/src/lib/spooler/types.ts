@@ -88,6 +88,8 @@ export type Printer = {
 	filament_estimated?: boolean;
 	// pct: the slicer's time position of the pause (0–100), when its M73 lines give one.
 	gcode_pauses: { layer: number; z?: number | string | null; pct?: number | null }[];
+	/** The time left from the file's own time map at the measured pace (#158); null without one. */
+	eta?: { remaining_s: number; pace: number; pause_in_s: Record<string, number> } | null;
 	nozzle_temp: number;
 	nozzle_target: number;
 	bed_temp: number;
