@@ -12,6 +12,7 @@ import logging
 import socket
 import time
 
+import eta
 import gcode
 import state
 from capabilities import CONTROL_CAPABILITIES
@@ -374,6 +375,8 @@ class PrinterConnection:
         self._meta_memo: tuple | None = None
         # Previous time-left figure, for the large-revision log below.
         self._last_remaining: int | None = None
+        self._eta_shadow: eta.Shadow | None = None    # #158 step 1: the file's time left, logged only
+        self._eta_file: str | None = None
         self._acct_saved_at = 0.0
         self._acct_saved_mm = 0.0
         # Per-message outage-log rate limiting (see _plog).
@@ -552,6 +555,12 @@ class PrinterConnection:
             # layer total as a fallback before the printer reports one.
             "gcode_pauses":       pauses,
             "gcode_layers":       pause_layers,
+            # The time left from the file's own time map at the print's
+            # measured pace (#158), steadier than the printer's time_remaining:
+            # {remaining_s, pace (printer s per slicer s), pause_in_s
+            # {"<0-based layer>": s}}. None without a dense map, before a pace
+            # is measured, or when no print runs; then time_remaining stands.
+            "eta":                self._eta_view(pauses),
             # Canonical numeric state: protocol key differences end here.
             # Consumers (bridge now, future channels) read these keys and
             # own no per-protocol logic; the browser still reads the raw
@@ -813,8 +822,53 @@ class PrinterConnection:
         if abs(remaining - prev) < self.REMAINING_JUMP_S:
             return
         where = f" at layer {layer}" if layer is not None else ""
+        shadow = self._eta_shadow.estimate.last if self._eta_shadow else None
+        theirs = f"; the file's figure {shadow:.0f} s" if shadow is not None else ""
         log.info(f"[Printer {self.name}] time-left estimate jumped "
-                 f"{prev} s -> {remaining} s ({remaining - prev:+d} s){where}")
+                 f"{prev} s -> {remaining} s ({remaining - prev:+d} s){where}{theirs}")
+
+    def _note_eta_shadow(self, pi: dict, active: bool, paused: bool) -> None:
+        """#158: work out the time left from the file's own time map (shown on
+        the card through to_dict's "eta") and log it next to the printer's
+        figure at each quarter of the print, so the logs show which one is
+        closer. Only for files Spooler parsed with a dense map; looked up once
+        per file."""
+        filename = pi.get("Filename") or ""
+        if not active or not filename:
+            return
+        if filename != self._eta_file:
+            self._eta_file = filename
+            tmap = gcode.cached_meta(filename).get("time_map")
+            self._eta_shadow = eta.Shadow(tmap) if tmap else None
+        if self._eta_shadow is None:
+            return
+        # The printer counts layers from 1, the file's ;LAYER: numbering from 0.
+        layer = max((pi.get("CurrentLayer") or 0) - 1, 0)
+        line = self._eta_shadow.observe(layer, pi.get("PrintTime") or 0,
+                                        pi.get("RemainTime") or 0, paused=paused)
+        if line:
+            log.info(f"[Printer {self.name}] time left for {filename}: {line}")
+
+    def _eta_view(self, pauses: list) -> dict | None:
+        shadow = self._eta_shadow
+        e = shadow.estimate if shadow else None
+        if e is None or not e.ready or e.last is None:
+            return None
+        pause_in = {}
+        for pause in pauses or []:
+            layer = pause.get("layer")
+            if isinstance(layer, int) and 0 <= layer < len(e.starts):
+                t = e.time_until(e.starts[layer])
+                if t is not None:
+                    pause_in[str(layer)] = round(t)
+        return {"remaining_s": round(e.last), "pace": round(e.pace(), 2), "pause_in_s": pause_in}
+
+    def _end_eta_shadow(self, filename: str, completed: bool, print_time: float) -> None:
+        """Score both figures against the real finish of a completed print."""
+        shadow, self._eta_shadow, self._eta_file = self._eta_shadow, None, None
+        summary = shadow.summary(print_time) if shadow and completed and print_time else None
+        if summary:
+            log.info(f"[Printer {self.name}] time left for {filename}: {summary}")
 
     def _planned_grams(self, filename: str) -> float | None:
         """The slicer's total filament for `filename` in grams, or None when
@@ -1643,6 +1697,7 @@ class PrinterConnection:
             # transition, so adapters whose counters reset there would otherwise
             # debit the previous print's figure to this one.
             self._reset_per_print_extrusion()
+            self._eta_shadow, self._eta_file = None, None     # a new print measures its own pace
             # The accounting (and its print id) exists before the event, so both
             # carry the same identity the history entry will use.
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
@@ -1656,6 +1711,8 @@ class PrinterConnection:
             asyncio.create_task(self._capture_start_spool(acct))
         elif self._acct is not None and now_active:
             self._observe_extrusion()
+        if event != "end":
+            self._note_eta_shadow(pi, now_active, cur_status in PAUSED_STATUSES)
 
         if event == "end":
             # The hot-idle warning stays silent right after a print: the
@@ -1667,6 +1724,7 @@ class PrinterConnection:
             filename    = pi.get("Filename", "")
             print_time  = pi.get("PrintTime", 0) or 0
             completed   = cur_status == 9
+            self._end_eta_shadow(filename, completed, print_time)
             await self._queue_print_ended(cur_status)
             # The print may have ended while still paused (rare — most
             # protocols resume before stopping — but cheap to guard against

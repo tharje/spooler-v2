@@ -127,10 +127,13 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
         return ERR_BAD_FILENAME
     if not isinstance(print_opts, dict):
         print_opts = None
-    printer.set_pending_print(owner=ACTOR.get() or None)   # who started it, for the history ("Me" page)
-    ok = await printer.start_print_file(filename, print_opts=print_opts)
-    if not ok:
-        printer.clear_pending_print()
+    printer.set_pending_print(owner=ACTOR.get() or None)   # who started it, for the history ("Me" page); a direct print is not a queue job
+    ok = False
+    try:
+        ok = await printer.start_print_file(filename, print_opts=print_opts)
+    finally:
+        if not ok:      # refused or raised: the next print must not be taken for this one
+            printer.clear_pending_print()
     return None if ok else "Could not start print"
 
 

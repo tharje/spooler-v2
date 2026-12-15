@@ -7,20 +7,23 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
 	import { toast } from 'svelte-sonner';
 	import { Copy, KeyRound, Plus } from '@lucide/svelte';
 	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { ask } from '#lib/spooler/confirm.svelte.js';
+	import { isMoonrakerKey, printerChoices } from '#lib/spooler/slicerKeys.js';
 
 	type Token = { id: string; name: string; scope: string; printers?: string[] | '*' | null; hint: string; created: string; last_used?: string | null };
 	const SCOPES = [
 		['read', 'Read only'],
 		['write', 'Read + change reference numbers'],
 		['upload', 'Upload to the queue (for a slicer)'],
+		['print.start', 'Send to a printer and start it (for a slicer)'],
 		['requests', 'Ask for prints (a request page or a web shop)']
 	] as const;
-	const SCOPE_SHORT: Record<string, string> = { write: 'Read + change references', upload: 'Upload to the queue', requests: 'Ask for prints' };
+	const SCOPE_SHORT: Record<string, string> = { write: 'Read + change references', upload: 'Upload to the queue', 'print.start': 'Send to a printer and start', requests: 'Ask for prints' };
 	const when = (ts?: string | null) => (ts ? ts.replace('T', ' ').slice(0, 16) : '—');
 	const printerLabel = (t: Token) =>
 		t.printers == null ? 'all printers (made before printer limits)'
@@ -31,6 +34,12 @@
 	let tokens = $state<Token[]>([]);
 	let name = $state('');
 	let scope = $state<string>('read');
+	let printer = $state('');
+	const choices = $derived(printerChoices(live.printers, scope));
+	// a direct key needs a printer: preselect the first one that can take files
+	$effect(() => {
+		if (!choices.some((c) => c.id === printer && !c.disabled)) printer = choices.find((c) => !c.disabled)?.id ?? '';
+	});
 	let created = $state<{ key: string; token: Token; scope: string } | null>(null);
 	const origin = typeof location !== 'undefined' ? location.origin : '';
 	const apiOn = $derived(live.enabled('external_api'));
@@ -52,7 +61,7 @@
 
 	async function create(e: SubmitEvent) {
 		e.preventDefault();
-		const r = await fetch('/api/api-tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim(), scope }) }).catch(() => null);
+		const r = await fetch('/api/api-tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim(), scope, ...(printer ? { printer } : {}) }) }).catch(() => null);
 		const d = await r?.json().catch(() => ({}));
 		if (!r?.ok) return toast.error(d?.error || 'Could not create the key');
 		name = '';
@@ -61,6 +70,7 @@
 		// The key works only once the part it opens is switched on.
 		const needs: Record<string, [string, string]> = {
 			upload: ['slicer_upload', 'Upload from slicer is still switched off under Features'],
+			'print.start': ['slicer_upload', 'Upload from slicer is still switched off under Features'],
 			requests: ['print_requests', 'Print requests are still switched off under Features']
 		};
 		const [feature, why] = needs[scope] ?? ['external_api', 'API access is still switched off above'];
@@ -110,7 +120,11 @@
 			<Card.Content class="space-y-3">
 				<div><div class="font-medium">Key for "{created.token.name}" — copy it now</div><div class="text-muted-foreground text-xs">This is the only time it is shown. If you lose it, revoke it and create a new one.</div></div>
 				<div class="flex items-center gap-2"><code class="bg-muted min-w-0 flex-1 break-all rounded-md px-3 py-2 text-xs">{created.key}</code><Button size="sm" variant="secondary" onclick={() => copy(created!.key, 'Key')}><Copy />Copy</Button></div>
-				{#if created.scope === 'upload'}
+				{#if isMoonrakerKey(created.token)}
+					<p class="text-muted-foreground text-xs">In OrcaSlicer, add a physical printer for <span class="text-foreground">{live.printers[created.token.printers?.[0] ?? '']?.name ?? 'this printer'}</span>: Host Type "Moonraker" (Klipper), host <code class="text-foreground">{location.host}</code> with no path, and this key as the API key. Orca then reads the filament in each slot from Spooler.
+					{#if created.scope === 'print.start'}Upload sends the file to the printer; Upload and print also starts it.{:else}Upload sends a file to the queue's Inbox for this printer; Upload and print puts it straight in its queue, to start once the plate is clear.{/if}
+					Make one key, and one printer in Orca, per printer and per choice (queue or direct).</p>
+				{:else if created.scope === 'upload'}
 					<p class="text-muted-foreground text-xs">In the slicer, add a physical printer: Host Type "Octo/Klipper" (OctoPrint), URL <code class="text-foreground">{origin}/octoprint</code>, and this key as the API key. Upload sends a file to the queue's Inbox; Upload and print puts it straight in the queue.</p>
 				{:else if created.scope === 'requests'}
 					<p class="text-muted-foreground text-xs">The request page: share this link. Opened once, the page remembers the key on that device. Anyone with it can ask for prints and follow their own; they land in the queue's Inbox.</p>
@@ -145,7 +159,16 @@
 		<Card.Content>
 			<form class="flex flex-wrap items-center gap-2" onsubmit={create}>
 				<Input class="min-w-48 flex-1" maxlength={60} placeholder="Name, e.g. the program using it" bind:value={name} aria-label="Key name" />
-				<select bind:value={scope} class="border-input bg-background h-9 rounded-md border px-2 text-sm" aria-label="What the key may do">{#each SCOPES as [v, l] (v)}<option value={v}>{l}</option>{/each}</select>
+				<Select.Root type="single" bind:value={scope}>
+					<Select.Trigger class="min-w-0 max-w-full" aria-label="What the key may do"><span class="truncate">{SCOPES.find(([v]) => v === scope)?.[1]}</span></Select.Trigger>
+					<Select.Content>{#each SCOPES as [v, l] (v)}<Select.Item value={v}>{l}</Select.Item>{/each}</Select.Content>
+				</Select.Root>
+				{#if choices.length}
+					<Select.Root type="single" bind:value={printer}>
+						<Select.Trigger class="min-w-0 max-w-full" aria-label="Printer the key is for"><span class="truncate">{choices.find((c) => c.id === printer)?.name ?? 'Pick a printer'}</span></Select.Trigger>
+						<Select.Content>{#each choices as c (c.id)}<Select.Item value={c.id} disabled={c.disabled}>{c.name}</Select.Item>{/each}</Select.Content>
+					</Select.Root>
+				{/if}
 				<Button type="submit"><Plus />Create</Button>
 			</form>
 		</Card.Content>

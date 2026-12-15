@@ -753,3 +753,51 @@ async def test_loading_and_unloading_on_a_cc2_changes_no_link(env, cc2):
     state.tray_map["cc2"] = {"3": 31}
     await cc2("brown", "load", "unload")
     assert state.tray_map == {"cc2": {"3": 31}} and env["fetch"] == 1
+
+
+# ── follow-ups from the #280 review (2026-12-14) ────────────────────────────
+
+async def test_a_first_look_waits_for_spoolman(env, monkeypatch):
+    """A Spoolman down at startup must not skip the stored-link check."""
+    state.tray_map["p"] = {"0": 4}
+    env["index"][4] = {"material": "PLA+", "color_hex": "000000", "archived": False}
+    env["index"][41] = {"material": "PLA+", "color_hex": "F6F6F6", "archived": False}
+    env["down"] = True
+    await canvas_autolink.on_status(_payload("p", PLA_PLUS_WHITE))
+    assert state.tray_map == {"p": {"0": 4}}          # not checked yet
+    env["down"] = False
+    monkeypatch.setattr(canvas_autolink, "_retry_after", {})
+    await canvas_autolink.on_status(_payload("p", PLA_PLUS_WHITE))
+    assert state.tray_map == {"p": {"0": 41}}         # the pending first look relinked
+
+
+async def test_a_first_look_waits_for_spoolman_with_auto_link_off(env, monkeypatch):
+    features.set_enabled("canvas_autolink", False)
+    state.tray_map["p"] = {"0": 5}
+    env["down"] = True
+    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    assert state.tray_map == {"p": {"0": 5}}
+    env["down"] = False
+    monkeypatch.setattr(canvas_autolink, "_retry_after", {})
+    await canvas_autolink.on_status(_payload("p", RAINBOW))
+    assert state.tray_map == {"p": {}}
+
+
+async def test_a_failed_apply_backs_off_instead_of_retrying_every_status(env, monkeypatch, caplog):
+    calls = {"apply": 0}
+
+    async def boom(*args, **kwargs):
+        calls["apply"] += 1
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(canvas_autolink, "_apply", boom)
+    await canvas_autolink.on_status(_payload("p", RAPID_RED))
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert calls["apply"] == 1 and env["fetch"] == 1
+    for _ in range(3):
+        await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert calls["apply"] == 1 and env["fetch"] == 1   # inside the window: no retries
+    assert "applying a slot change failed" in caplog.text
+    monkeypatch.setattr(canvas_autolink, "_retry_after", {})
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert calls["apply"] == 2 and env["fetch"] == 2   # once the window ends, it tries again

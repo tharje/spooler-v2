@@ -251,9 +251,9 @@ class RestoreError(Exception):
 
 
 def _parse_version(v: str) -> tuple:
-    """"2.3.0-beta" parses as (2, 3, 0); a pre-release suffix is ignored."""
+    """"2.3.0-beta" and "2.5.0+beta.<sha>" parse as (2, 3, 0) and (2, 5, 0); a suffix is ignored."""
     try:
-        return tuple(int(p) for p in v.split("-")[0].split("."))
+        return tuple(int(p) for p in re.split(r"[-+]", v)[0].split("."))
     except Exception:
         return (0,)
 

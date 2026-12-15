@@ -33,6 +33,10 @@ ENV PYTHONUNBUFFERED=1
 # Which image this is (docker.yml passes it): an install on the old one is told where Spooler lives now.
 ARG SPOOLER_IMAGE=
 ENV SPOOLER_IMAGE=$SPOOLER_IMAGE
+# Only beta.yml sets it (2.5.0+beta.<sha>), so a test image does not pass for the release (#293).
+# Empty in a release image: the version is then changelog.json's.
+ARG SPOOLER_VERSION=
+ENV SPOOLER_VERSION=$SPOOLER_VERSION
 
 EXPOSE 8080 8443 8765 8766
 

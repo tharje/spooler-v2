@@ -15,6 +15,8 @@
 	let changelog = $state<Entry[]>([]);
 	let update = $state<Update | null>(null);
 	let moved = $state('');
+	// The server's own version: a beta image says 2.5.0+beta.<sha> where changelog.json says 2.5.0 (#293).
+	let running = $state('');
 	let loginOff = $state(false);
 	let showChangelog = $state(false);
 	let showReport = $state(false);
@@ -24,10 +26,12 @@
 		const [cl, up, sec] = await Promise.all([get(`/changelog.json?v=${Date.now()}`), get('/api/update-status'), get('/api/security-status')]);
 		if (Array.isArray(cl)) changelog = cl;
 		update = up?.update ?? null;
+		running = typeof up?.version === 'string' ? up.version : '';
 		moved = movedText(up?.moved);
 		loginOff = sec?.auth_enabled === false;
 	});
 
+	const version = $derived(running || changelog[0]?.version || '');
 	const releaseUrl = $derived(update?.url && /^https:\/\/github\.com\//.test(update.url) ? update.url : RELEASES_URL);
 	async function skip() {
 		if (!update) return;
@@ -61,9 +65,9 @@
 		</button>
 	{/if}
 	<button class="hover:bg-accent hover:text-foreground rounded-md border px-2 py-1 tabular-nums" title="Release notes" onclick={() => (showChangelog = true)}>
-		v{changelog[0]?.version ?? '…'}
+		v{version || '…'}
 	</button>
 </footer>
 
 <ChangelogDialog bind:open={showChangelog} {changelog} />
-<ReportDialog bind:open={showReport} version={changelog[0]?.version ?? 'unknown'} />
+<ReportDialog bind:open={showReport} version={version || 'unknown'} />
