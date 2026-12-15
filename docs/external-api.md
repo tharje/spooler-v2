@@ -169,7 +169,9 @@ curl -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json
 
 `reference` is text or a number, at most 40 characters, control characters removed, surrounding spaces trimmed;
 an empty string clears it. Nothing else can be changed (any other field gives `400`); prints and pictures cannot be
-deleted. Request bodies over 16 KB give `413`. Browsers showing the print list update by themselves.
+deleted. A print that is just finishing refuses the change with `400` and a "try again in a moment" message; repeat
+the request once it has settled. Request bodies over 16 KB give `413`. Browsers showing the print list update by
+themselves.
 
 ### `GET /stats`
 
@@ -299,7 +301,7 @@ JSON `{"error": "…"}` with one of these statuses:
 
 | Status | Meaning |
 |---|---|
-| `400` | bad request: unknown or invalid parameter, bad JSON, a field that can't be changed, an invalid reference |
+| `400` | bad request: unknown or invalid parameter, bad JSON, a field that can't be changed, an invalid reference, or a print that is still finishing |
 | `401` | missing or wrong API key (response has `WWW-Authenticate: Bearer`) |
 | `403` | API access is switched off (`{"error": "feature_disabled", "feature": "external_api"}`), or the key is read-only |
 | `404` | no such print, picture or endpoint |

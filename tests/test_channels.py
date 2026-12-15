@@ -105,6 +105,7 @@ class QueuePrinter:
 
     def set_print_labels(self, job_id, labels):
         self.label_edits = (job_id, labels)
+        return True
 
     async def upload_file(self, local_path, remote_name, start_after=False):
         return True
@@ -309,23 +310,6 @@ async def test_a_print_not_from_the_queue_is_not_linked(tmp_path):
     assert persistence.load_history() == [
         {"id": "h2", "filename": "manual.gcode", "revision": 0}]
     assert "history_id" not in job_queue.list_jobs()[0]
-
-
-async def test_a_label_edit_reaches_the_print_on_the_printers_loop(monkeypatch):
-    """The queue publishes the edit; the printer applies it on its own loop,
-    which is the only writer of the running record."""
-    import printaccount
-    from printaccount import PrintAccounting
-    from printers.base import PrinterConnection
-    p = PrinterConnection("p1", "192.0.2.5", "Bench")
-    p._acct = PrintAccounting(filename="a.gcode", job_id="q1")
-    monkeypatch.setattr(state, "printers", {"p1": p})
-
-    state.publish("print_labels_changed", printer_id="p1",
-                  data={"job_id": "q1", "labels": {"reference": "ORD-9"}})
-    await _wait_for(lambda: p._acct.labels == {"reference": "ORD-9"})
-
-    assert printaccount.load_active("p1").labels == {"reference": "ORD-9"}
 
 
 # ── auto-light ───────────────────────────────────────────────────────────────

@@ -39,7 +39,6 @@ def wire() -> None:
     _wire_dataset()
     _wire_job_queue()
     _wire_prints()
-    _wire_print_labels()
     _wire_auto_light()
     _wire_notify()
     _wire_power()
@@ -191,18 +190,6 @@ def _wire_job_queue() -> None:
     state.subscribe("print_started", started)
     state.subscribe("print_ended", ended)
     state.subscribe("print_record_changed", linked)
-
-
-def _wire_print_labels() -> None:
-    """A label edit on a queue job is applied to the print record by the printer
-    itself, on its own loop — the one writer of that record."""
-    async def apply(payload: dict) -> None:
-        data = payload.get("data") or {}
-        printer = state.printers.get(payload["printer_id"])
-        if printer is not None and data.get("job_id"):
-            printer.set_print_labels(data["job_id"], data.get("labels") or {})
-
-    state.subscribe("print_labels_changed", apply)
 
 
 def _wire_auto_light() -> None:

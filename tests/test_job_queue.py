@@ -27,10 +27,20 @@ class FakePrinter:
         self._pending_job_id = None
         self._pending_owner = None
         self._pending_labels = None
+        self.label_edits = []
 
     def set_pending_print(self, owner=None, job_id=None, labels=None):
         self._pending_owner, self._pending_job_id = owner, job_id
         self._pending_labels = dict(labels) if labels else None
+
+    def set_print_labels(self, job_id, labels):
+        if self._pending_job_id == job_id:
+            self._pending_labels = dict(labels)
+        self.label_edits.append((job_id, dict(labels)))
+        return True
+
+    def print_context(self):
+        return {"print_id": None, "job_id": self._pending_job_id}
 
     def clear_pending_print(self):
         self._pending_owner = self._pending_job_id = self._pending_labels = None
@@ -481,19 +491,67 @@ def test_a_print_ending_on_another_printer_leaves_the_job_alone(tmp_path):
     assert job_queue.list_jobs()[0]["status"] == "printing"
 
 
-def test_editing_a_printing_jobs_labels_publishes_them_to_its_print(tmp_path, monkeypatch):
+def test_editing_a_printing_jobs_labels_reaches_its_print(tmp_path):
     """A label edited while the print runs goes to the print record, so the entry
-    written at the end carries it: the record is the one owner (#240). Published,
-    not called, because the printer's loop is that record's only writer."""
+    written at the end carries it: the record is the one owner (#240). Updated
+    directly under the print-fields actor (#292)."""
     _printing_on_p1(tmp_path)
     job = job_queue.list_jobs()[0]
-    published = []
-    monkeypatch.setattr(state, "publish", lambda event, **kw: published.append((event, kw)))
     job_queue.update_job(job["id"], {"reference": "ORD-9", "note": "stop at layer 40"})
-    assert published == [("print_labels_changed", {
-        "printer_id": "p1",
-        "data": {"job_id": job["id"],
-                 "labels": {"reference": "ORD-9", "note": "stop at layer 40"}}})]
+    assert state.printers["p1"].label_edits == [
+        (job["id"], {"reference": "ORD-9", "note": "stop at layer 40"})]
+
+
+def test_a_printer_error_during_a_label_edit_rolls_the_job_back(tmp_path):
+    """Anything raised by the printer handoff rolls the saved job back, so a
+    failure other than a refusal cannot leave the job and print labelled apart."""
+    _printing_on_p1(tmp_path)
+    job = job_queue.list_jobs()[0]
+    printer = state.printers["p1"]
+
+    def boom(job_id, labels):
+        raise RuntimeError("handoff exploded")
+
+    printer.set_print_labels = boom
+    with pytest.raises(RuntimeError, match="handoff exploded"):
+        job_queue.update_job(job["id"], {"reference": "ORD-9"})
+    assert job_queue.get_job(job["id"])["reference"] is None
+
+
+def test_editing_a_printing_jobs_labels_is_refused_while_its_print_is_ending(tmp_path):
+    _printing_on_p1(tmp_path)
+    job = job_queue.list_jobs()[0]
+    printer = state.printers["p1"]
+    state.mark_print_finishing("run-1")
+    printer.print_context = lambda: {"print_id": "run-1", "job_id": job["id"]}
+    try:
+        with pytest.raises(job_queue.QueueError) as info:
+            job_queue.update_job(job["id"], {"reference": "ORD-9"})
+    finally:
+        state.clear_print_finishing("run-1")
+    assert "finish" in str(info.value).lower()
+    assert job_queue.get_job(job["id"])["reference"] is None
+    assert printer.label_edits == []
+
+
+def test_editing_a_printing_jobs_labels_is_refused_while_its_orphaned_print_is_ending(tmp_path):
+    """The orphaned print has no live accounting on the printer; the stored
+    running row still tells the queue that its print is ending."""
+    from printaccount import PrintAccounting, save_active
+    _printing_on_p1(tmp_path)
+    job = job_queue.list_jobs()[0]
+    printer = state.printers["p1"]
+    save_active("p1", PrintAccounting(print_id="run-orphan", filename="a.gcode",
+                                      job_id=job["id"]))
+    state.mark_print_finishing("run-orphan")
+    try:
+        with pytest.raises(job_queue.QueueError) as info:
+            job_queue.update_job(job["id"], {"reference": "ORD-9"})
+    finally:
+        state.clear_print_finishing("run-orphan")
+    assert "finish" in str(info.value).lower()
+    assert job_queue.get_job(job["id"])["reference"] is None
+    assert printer.label_edits == []
 
 
 def test_the_printing_copy_carries_its_own_id_to_the_printer(tmp_path):

@@ -18,6 +18,7 @@ import sqlite3
 import uuid
 
 import persistence
+import state
 
 # A counter reset starts again from (near) zero: the figure falls below half of
 # what it was, and by more than NOISE_MM. A smaller drop is an estimate being
@@ -25,6 +26,49 @@ import persistence
 # revises), not a new segment, so the higher figure is kept (#61, #62).
 NOISE_MM = 5.0
 RESET_FRACTION = 0.5
+
+class PrintFinishingError(Exception):
+    """An edit could not be applied to the print's live record: the print is
+    ending, or the printer did not take or save the edit in time to apply it."""
+
+
+def _snapshot_finish(acct) -> dict:
+    state.mark_print_finishing(acct.print_id)
+    return dict(acct.labels)
+
+
+def begin_finish(acct) -> dict:
+    """Mark the print as ending and return its final label snapshot."""
+    with state.print_fields_lock:
+        return _snapshot_finish(acct)
+
+
+def begin_finish_from_store(acct) -> dict:
+    """The orphaned-print path: the saved accounting may predate an edit to the
+    stored running row, so read its labels under the same lock as the snapshot."""
+    with state.print_fields_lock:
+        found = persistence.load_running_by_id(acct.print_id)
+        if found is not None and isinstance(found[1], dict):
+            labels = found[1].get("labels")
+            if isinstance(labels, dict):
+                acct.labels = dict(labels)
+        return _snapshot_finish(acct)
+
+
+def update_running_labels(print_id: str, job_id: str, labels: dict) -> bool:
+    """Update the stored running row's labels when the printer is not live
+    (offline or not reported since a restart). False when the row is not that
+    job's running print anymore."""
+    found = persistence.load_running_by_id(print_id)
+    if found is None:
+        return False
+    printer_id, data = found
+    if not isinstance(data, dict) or data.get("job_id") != job_id:
+        return False
+    data = dict(data)
+    data["labels"] = dict(labels)
+    persistence.save_running(printer_id, data)
+    return True
 
 
 class PrintAccounting:

@@ -74,6 +74,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     # real PrinterConnection.
     state.printers.clear()
     state.browser_clients.clear()
+    state.reset_print_finishing()
     monkeypatch.setattr(state, "tray_map", {})
     monkeypatch.setattr(state, "tray_spools", {})
     monkeypatch.setattr(state, "tray_choices", {})
@@ -88,6 +89,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "_subscriptions", {})
     channels.wire()
     yield tmp_path
+    state.reset_print_finishing()
     store.close()
 
 

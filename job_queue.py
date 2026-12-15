@@ -20,6 +20,7 @@ queue.json (the job list, in the same shape list_jobs() returns).
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING
 import uuid
 from pathlib import Path
 
+import printaccount
 import state
 import stats
 from features import is_enabled
@@ -566,6 +568,92 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
     return job
 
 
+def _print_finishing(printer, job: dict) -> bool:
+    """Whether the job's print (by its known id, the printer's live one or the
+    stored running row on an orphaned finish) is already ending."""
+    pids = {job.get("print_id")}
+    ctx = printer.print_context()
+    if isinstance(ctx, dict):
+        pids.add(ctx.get("print_id"))
+    if job.get("status") == "printing":
+        saved = printaccount.load_active(printer.id)
+        if saved is not None and saved.job_id == job["id"]:
+            pids.add(saved.print_id)
+    return any(pid and state.is_print_finishing(pid) for pid in pids)
+
+
+def _apply_label_changes(job: dict, changes: dict) -> None:
+    """Validate and apply the note/project/reference/inbox/due/result fields."""
+    if "note" in changes:
+        job["note"] = clean_note(changes["note"])
+    if "project" in changes:
+        job["project"] = clean_project(changes["project"])
+    if "reference" in changes:
+        job["reference"] = clean_reference(changes["reference"])
+    if "inbox" in changes:
+        if changes["inbox"]:
+            raise QueueError("A job can only be taken out of the inbox.")
+        job["inbox"] = False
+    if "due" in changes:
+        job["due"] = clean_due(changes["due"])
+        if job["due"] and job["status"] in ("queued", "assigned"):
+            job["priority"] = due_priority(job, time.time())
+    if "result" in changes:
+        if job["status"] not in FINISHED:
+            raise QueueError("Only a finished print can be marked OK or failed.")
+        job["result"] = clean_result(changes["result"])
+
+
+def _update_job_fields(job_id: str, changes: dict) -> dict:
+    """Label-only changes (the fields that follow a print). The job is saved
+    before the printer handoff, still under the print-fields actor, and rolled
+    back if the printer refuses, so the job lock is never held while waiting
+    for the printer's loop and a concurrent start cannot read the old labels."""
+    label_change = bool(set(changes) & PRINT_LABEL_FIELDS)
+    fields = state.print_fields_lock if label_change else contextlib.nullcontext()
+    with fields:
+        with _lock:
+            jobs = _load()
+            job = next((j for j in jobs if j["id"] == job_id), None)
+            if job is None:
+                raise QueueError("Job not found.")
+            if label_change and job.get("history_id"):
+                raise QueueError("This job's print owns its labels now; edit the print.")
+            printing_labels = (
+                label_change and not job.get("history_id") and job["status"] == "printing"
+                and bool(set(changes) & set(PLANNED_LABEL_FIELDS)))
+            printer = state.printers.get(job.get("assigned_printer_id")) if printing_labels else None
+            if printing_labels and printer is not None and _print_finishing(printer, job):
+                raise QueueError("This print is finishing; try again in a moment.")
+            restore = {key: job.get(key) for key in changes}
+            if "due" in changes:
+                restore["priority"] = job.get("priority")
+            _apply_label_changes(job, changes)
+            planned = planned_labels(job) if printing_labels and printer is not None else None
+            _save(jobs)
+            saved_job = job
+        if planned is not None and printer is not None:
+            failure: Exception | None = None
+            try:
+                accepted = printer.set_print_labels(job_id, planned)
+            except Exception as e:
+                accepted = False
+                failure = e
+            if not accepted:
+                with _lock:
+                    jobs = _load()
+                    job = next((j for j in jobs if j["id"] == job_id), None)
+                    if job is not None:
+                        job.update(restore)
+                        _save(jobs)
+                if isinstance(failure, printaccount.PrintFinishingError):
+                    raise QueueError(str(failure)) from failure
+                if failure is not None:
+                    raise failure
+                raise QueueError("This print is not on that printer anymore; edit the print.")
+        return saved_job
+
+
 def update_job(job_id: str, changes: dict) -> dict:
     """Priority and quantity can be edited any time; a job still in the queue
     can also be moved one place up or down ({"move": "up"|"down"}, see _move)
@@ -584,45 +672,18 @@ def update_job(job_id: str, changes: dict) -> dict:
             _save(jobs)
         assign_ready_jobs()     # a printer whose job was moved away gets the new first one
         return get_job(job["id"]) or job
-    label_change = set(changes) & {"note", "project", "reference", "result"}
-    with _lock:
+    label_change = bool(set(changes) & PRINT_LABEL_FIELDS)
+    if changes and set(changes) <= set(LABEL_FIELDS):
+        return _update_job_fields(job_id, changes)
+    fields = state.print_fields_lock if label_change else contextlib.nullcontext()
+    with fields, _lock:
         jobs = _load()
         for job in jobs:
             if job["id"] == job_id:
                 if label_change and job.get("history_id"):
                     raise QueueError(
                         "This job's print owns its labels now; edit the print.")
-                if "note" in changes:
-                    job["note"] = clean_note(changes["note"])
-                if "project" in changes:
-                    job["project"] = clean_project(changes["project"])
-                if "reference" in changes:
-                    job["reference"] = clean_reference(changes["reference"])
-                if "inbox" in changes:
-                    if changes["inbox"]:
-                        raise QueueError("A job can only be taken out of the inbox.")
-                    job["inbox"] = False
-                if "due" in changes:
-                    job["due"] = clean_due(changes["due"])
-                    if job["due"] and job["status"] in ("queued", "assigned"):
-                        job["priority"] = due_priority(job, time.time())
-                if "result" in changes:
-                    if job["status"] not in FINISHED:
-                        raise QueueError("Only a finished print can be marked OK or failed.")
-                    job["result"] = clean_result(changes["result"])
-                if changes and set(changes) <= set(LABEL_FIELDS):
-                    _save(jobs)
-                    if (not job.get("history_id") and job["status"] == "printing"
-                            and set(changes) & set(PLANNED_LABEL_FIELDS)):
-                        # The printer has the start handoff but has not reported
-                        # the print yet: the pending labels are the only copy.
-                        # Published, not called: the printer's own loop is the one
-                        # writer of its running record.
-                        printer = state.printers.get(job.get("assigned_printer_id"))
-                        if printer is not None:
-                            state.publish("print_labels_changed", printer_id=printer.id,
-                                          data={"job_id": job["id"], "labels": planned_labels(job)})
-                    return job
+                _apply_label_changes(job, changes)
                 if job["status"] not in ("queued", "assigned") and changes.get("status") != "cancelled":
                     raise QueueError("That job is no longer in the queue.")
                 if "printer_id" in changes:
@@ -1000,6 +1061,26 @@ def print_ended(printer_id: str, end_state: str, message: str | None = None) -> 
         job["error"] = message if job["status"] == "error" else None
         job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         _save(jobs)
+
+
+def preview_labels(job_id: str, fields: dict) -> dict | None:
+    """The job's planned labels after applying `fields`, without writing.
+    None when the job was removed. Lets `prints.edit` update the print before
+    the job mirror, so a refused print edit leaves the job untouched."""
+    with _lock:
+        jobs = _load()
+        job = next((j for j in jobs if j["id"] == job_id), None)
+        if job is None:
+            return None
+        copy = dict(job)
+        for field, stored in PRINT_LABELS.items():
+            if field not in fields:
+                continue
+            value = fields[field]
+            if field == "reference":
+                value = value or None
+            copy[stored] = value
+        return planned_labels(copy)
 
 
 def mirror_labels(job_id: str, fields: dict) -> dict | None:

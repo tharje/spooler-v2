@@ -255,33 +255,45 @@ def edit(print_id: str, fields: dict) -> dict:
     queue job that started the print keeps a mirror for its card. A finished
     print is updated in place, with the searchable `reference` column in step.
     """
-    record = get(print_id)
-    if record is None:
-        raise PrintEditError("No such print", not_found=True)
-    cleaned = _clean(fields)
-    if record["state"] != "finished":
-        if "verdict" in cleaned:
-            raise PrintEditError("Only a finished print can be marked OK or failed.")
+    with state.print_fields_lock:
+        record = get(print_id)
+        if record is None:
+            raise PrintEditError("No such print", not_found=True)
+        cleaned = _clean(fields)
+        if state.is_print_finishing(print_id):
+            raise PrintEditError("This print is finishing; try again in a moment.")
+        if record["state"] != "finished":
+            if "verdict" in cleaned:
+                raise PrintEditError("Only a finished print can be marked OK or failed.")
+            job_id = record.get("job_id")
+            if not job_id:
+                raise PrintEditError("This print has no queue job to label.")
+            planned = job_queue.preview_labels(job_id, cleaned)
+            if planned is not None:
+                labels = planned
+            else:
+                labels = {key: record.get(key) for key in job_queue.PLANNED_LABEL_FIELDS}
+                labels.update({key: value for key, value in cleaned.items() if key in labels})
+                labels = {key: value for key, value in labels.items() if value}
+            # The print's own record is updated under the actor's lock, the one
+            # the end-of-print snapshot takes, so an edit cannot slip between
+            # that snapshot and the history row. The job mirror follows only
+            # after the print accepted the labels.
+            printer = state.printers.get(record["printer_id"])
+            try:
+                applied = printer.set_print_labels(job_id, labels) if printer is not None else False
+            except printaccount.PrintFinishingError as e:
+                raise PrintEditError(str(e)) from e
+            if not applied and not printaccount.update_running_labels(print_id, job_id, labels):
+                raise PrintEditError("The print is no longer running; try again.")
+            job_queue.mirror_labels(job_id, cleaned)
+            return record
+        if not persistence.update_history_entry(print_id, cleaned):
+            raise PrintEditError("No such print", not_found=True)
         job_id = record.get("job_id")
-        if not job_id:
-            raise PrintEditError("This print has no queue job to label.")
-        labels = {key: record.get(key) for key in ("reference", "project", "note")}
-        labels.update({key: value for key, value in cleaned.items() if key in labels})
-        job = job_queue.mirror_labels(job_id, cleaned)
-        if job is not None:
-            labels = job_queue.planned_labels(job)
-        # The printer applies the labels to its own record (the one writer). A
-        # removed job does not block the edit: the record still carries them.
-        state.publish("print_labels_changed", printer_id=record["printer_id"],
-                      data={"job_id": job_id,
-                            "labels": {key: value for key, value in labels.items() if value}})
-        return record
-    if not persistence.update_history_entry(print_id, cleaned):
-        raise PrintEditError("No such print", not_found=True)
-    job_id = record.get("job_id")
-    if job_id:
-        job_queue.mirror_labels(job_id, cleaned)
-    return get(print_id) or record
+        if job_id:
+            job_queue.mirror_labels(job_id, cleaned)
+        return get(print_id) or record
 
 
 def _missing_labels(job: dict, entry: dict) -> dict:

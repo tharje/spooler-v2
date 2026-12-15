@@ -8,6 +8,7 @@ circular imports: nothing here imports from within this project.
 import asyncio
 import json
 import logging
+import threading
 import time
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,35 @@ tray_spools: dict = {}
 # Slots where Canvas auto-link asks which spool it is, with the spools to pick
 # from. Any link to the slot answers it. Memory only.
 tray_choices: dict = {}
+
+# ── print-field actor ────────────────────────────────────────────────────────
+# One lock for every write to a print's person-editable fields (the running
+# record's labels, the finished history row and its queue-job mirror), and the
+# prints whose end-of-print path has begun. An edit in that gap is refused
+# with a clear message until the row exists (or the print left none).
+print_fields_lock = threading.RLock()
+_finishing_prints: set[str] = set()
+
+
+def mark_print_finishing(print_id: str) -> None:
+    with print_fields_lock:
+        _finishing_prints.add(print_id)
+
+
+def clear_print_finishing(print_id: str) -> None:
+    with print_fields_lock:
+        _finishing_prints.discard(print_id)
+
+
+def is_print_finishing(print_id: str) -> bool:
+    with print_fields_lock:
+        return print_id in _finishing_prints
+
+
+def reset_print_finishing() -> None:
+    """Test isolation: forget any print left mid-ending by a failed test."""
+    with print_fields_lock:
+        _finishing_prints.clear()
 
 
 # ── event bus ────────────────────────────────────────────────────────────────
