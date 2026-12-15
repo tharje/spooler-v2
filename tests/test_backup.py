@@ -608,16 +608,36 @@ def test_restoring_a_backup_without_the_key_forces_every_secret_to_be_set_again(
     assert token["set"] is False and "set it again" in token["error"]
 
 
-def test_backup_refuses_plugin_files_over_the_cap(monkeypatch):
+def test_backup_skips_plugin_files_over_the_cap_and_keeps_the_rest(monkeypatch, caplog):
     monkeypatch.setattr(backup, "PLUGIN_MAX_FILES_BYTES", 100)
     data = _plugin_data_secret()
+    data.set_secret("token", "s3cret-value")
+    data.storage_set("prefs", {"a": 1})
     big = data.storage_path("big.bin")
     big.write_bytes(b"x" * 101)
     zip_path = persistence.DATA_DIR / "b.zip"
 
-    with pytest.raises(RuntimeError, match=r"Plugin 'example' files/ is over the"):
-        backup.create_backup_zip(zip_path, include_secrets=True)
-    assert not zip_path.exists()
+    with caplog.at_level("WARNING"):
+        manifest = backup.create_backup_zip(zip_path, include_secrets=True)
+    names = {f["name"] for f in manifest["files"]}
+    assert manifest["skipped"] == [
+        {"name": "plugin-data/example/files/", "reason": "over 100 bytes"}]
+    assert "plugin-data/example/files/big.bin" not in names
+    assert {
+        "instance.key",
+        "plugin-data/example/secrets.json",
+        "plugin-data/example/storage.json",
+    } <= names
+    assert "Skipped plugin example files/" in caplog.text
+    with zipfile.ZipFile(zip_path) as zf:
+        assert "plugin-data/example/files/big.bin" not in zf.namelist()
+        assert json.loads(zf.read("manifest.json"))["skipped"] == manifest["skipped"]
+
+    # A backup that skips over-cap files still restores, and automatic backups
+    # are not stopped by one plugin's files/.
+    backup.restore_from_zip(zip_path)
+    assert _plugin_data_secret().secret("token") == "s3cret-value"
+    assert backup.make_automatic_backup("daily") is not None
 
 
 @pytest.mark.parametrize("name", [

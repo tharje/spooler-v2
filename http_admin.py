@@ -658,8 +658,7 @@ class AdminMixin(HandlerBase):
         except Exception as e:
             self._plugin_error(e)
         else:
-            self._json({"ok": True, "changed": changed, "settings": view,
-                        "fields": view["fields"]})
+            self._json({"ok": True, "changed": changed, "settings": view})
 
     def _handle_plugin_action(self, plugin_id: str, action_key: str):
         body = self._plugin_json_body()
@@ -678,7 +677,7 @@ class AdminMixin(HandlerBase):
             if loop is not None and loop.is_running():
                 future = asyncio.run_coroutine_threadsafe(run(), loop)
                 try:
-                    result = future.result(timeout=plugin_host.host.short_timeout + 5.0)
+                    result = future.result(timeout=plugin_host.host.action_timeout + 5.0)
                 except TimeoutError:
                     future.cancel()
                     raise
@@ -715,6 +714,10 @@ class AdminMixin(HandlerBase):
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            if manifest.get("skipped"):
+                skipped = "; ".join(
+                    f"{item['name']} ({item['reason']})" for item in manifest["skipped"])
+                self.send_header("X-Spooler-Backup-Skipped", skipped)
             self.send_header("Content-Length", str(os.path.getsize(tmp_name)))
             self.end_headers()
             with open(tmp_name, "rb") as f:       # streamed: with the g-code files it can be large

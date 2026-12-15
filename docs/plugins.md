@@ -182,14 +182,21 @@ fields = ["url", "token"]
   handler)` with `{"values": {...}, "secrets": {...}}` for the fields named in
   the action. A password left blank passes the saved value; a typed value is
   passed as the new, unsaved value (and registered with the diagnostics
-  scrubber). The handler may return `{"ok": bool, "message": str}`; the page
-  shows it. The HTTP route is `POST /api/plugins/<id>/actions/<key>` (same
-  permission); returning `None` becomes `{"ok": true, "message": ""}`.
+  scrubber). An optional public field with no value passes `None`. The handler
+  may return `{"ok": bool, "message": str}`; the page shows it. The HTTP route
+  is `POST /api/plugins/<id>/actions/<key>` (same permission); returning `None`
+  becomes `{"ok": true, "message": ""}`. Actions have a 15 s deadline and a
+  timeout or exception comes back as `{"ok": false, "message": "..."}`; it
+  does not count toward the plugin's failure breaker or disable it.
 - `GET /api/plugins/<id>/settings` exposes the form metadata. A disabled plugin's
   view still carries its state and `error`, so the page can say why it is not
   running. Settings are stored in `DATA_DIR/plugin-data/<id>/settings.json`;
   values for fields the current manifest no longer declares are preserved so
   a downgrade does not delete them.
+
+`core.settings.*` and `core.storage.*` are synchronous and each write fsyncs
+its file; call them from a sync handler, or wrap them in `asyncio.to_thread`
+for frequent writes from an async handler.
 
 ### Secrets
 
@@ -238,8 +245,9 @@ a report, record or log.
   never a silent trim.
 - `path(name)` returns a path in `plugin-data/<id>/files/` for binary or larger
   data, refusing traversal and any symlink that leaves the namespace. The
-  folder itself is not size-capped by the core; a backup refuses to include a
-  plugin whose `files/` exceeds 50 MiB, with an actionable error.
+  folder itself is not size-capped by the core; a backup leaves it out when it
+  exceeds 50 MiB, is not stopped by that plugin, and records the skip in its
+  manifest and log.
 - Writes are atomic and serialised per plugin. `plugins/` (code) is not backed
   up; `plugin-data/` and `instance.key` are.
 

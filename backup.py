@@ -257,7 +257,9 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
     ``include_plugin_secrets=False`` leaves out ``instance.key`` so the
     encrypted plugin secrets cannot be decrypted after a restore; every one
     then has to be entered again. ``plugin-data/<id>/files`` is included in
-    every backup, capped at 50 MiB per plugin with an actionable error.
+    every backup, capped at 50 MiB per plugin: an over-cap folder is left out
+    of the zip (with a manifest ``skipped`` note and a warning) so one plugin
+    cannot stop automatic backups or a restore.
     """
     manifest: dict[str, Any] = {
         "spooler_version": current_version(),
@@ -266,6 +268,7 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
         "includes_plugin_secrets": include_plugin_secrets,
         "includes_files": include_files,
         "files": [],
+        "skipped": [],
     }
     tmp_fd, tmp_name = tempfile.mkstemp(dir=dest_path.parent, prefix=".backup.", suffix=".zip.tmp")
     os.close(tmp_fd)
@@ -294,17 +297,22 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
                 zf.writestr(name, raw)
                 manifest["files"].append({"name": name, "sha256": _sha256(raw)})
             plugin_names = _plugin_data_present()
-            seen_plugins = set()
+            over_cap: set[str] = set()
+            for plugin_id in sorted({name.split("/")[1] for name in plugin_names}):
+                if _plugin_files_total(plugin_id) > PLUGIN_MAX_FILES_BYTES:
+                    over_cap.add(plugin_id)
+                    if PLUGIN_MAX_FILES_BYTES % (1024 * 1024) == 0:
+                        limit = f"{PLUGIN_MAX_FILES_BYTES // (1024 * 1024)} MiB"
+                    else:
+                        limit = f"{PLUGIN_MAX_FILES_BYTES} bytes"
+                    reason = f"over {limit}"
+                    skipped_name = f"{PLUGIN_DATA_DIRNAME}/{plugin_id}/{PLUGIN_FILES_DIR}/"
+                    manifest["skipped"].append({"name": skipped_name, "reason": reason})
+                    log.warning("[Backup] Skipped plugin %s files/: %s", plugin_id, reason)
             for name in plugin_names:
                 plugin_id = name.split("/")[1]
-                if plugin_id not in seen_plugins:
-                    seen_plugins.add(plugin_id)
-                    total = _plugin_files_total(plugin_id)
-                    if total > PLUGIN_MAX_FILES_BYTES:
-                        raise RuntimeError(
-                            f"Plugin {plugin_id!r} files/ is over the "
-                            f"{PLUGIN_MAX_FILES_BYTES // (1024 * 1024)} MiB backup limit; "
-                            "delete some files before backing up")
+                if plugin_id in over_cap and name.split("/")[2:3] == [PLUGIN_FILES_DIR]:
+                    continue
                 path = DATA_DIR / name
                 h = hashlib.sha256()
                 with open(path, "rb") as src, zf.open(name, "w", force_zip64=True) as dst:

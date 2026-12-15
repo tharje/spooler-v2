@@ -509,6 +509,102 @@ default = ""
         await h.run_action("example", "test", {})
 
 
+async def test_action_failures_and_timeouts_do_not_trip_the_breaker(plugins_root):
+    settings = SETTINGS.replace(
+        '[settings.actions.test]\nlabel = "Test connection"\nfields = ["url", "token"]\n',
+        '[settings.actions.test]\nlabel = "Slow"\nfields = []\n'
+        '[settings.actions.boom]\nlabel = "Boom"\nfields = []\n')
+    entry = """
+        def slow(payload):
+            import time
+            time.sleep(0.3)
+            return {"ok": True, "message": "done"}
+
+        def boom(payload):
+            raise RuntimeError("server is down")
+
+        def setup(core):
+            core.on("action:test", slow)
+            core.on("action:boom", boom)
+    """
+    make_plugin(plugins_root, entry=entry, settings=settings)
+    h = make_host(plugins_root, failure_limit=1, short_timeout=0.05, action_timeout=0.05)
+    await h.load_all()
+
+    timed_out = await h.run_action("example", "test", {})
+    assert timed_out["ok"] is False and "timed out" in timed_out["message"]
+    failed = await h.run_action("example", "boom", {})
+    assert failed["ok"] is False and "server is down" in failed["message"]
+
+    loaded = h.plugins["example"]
+    assert loaded.state == host_mod.STARTED and loaded.running
+    assert loaded.failures == {}
+    assert loaded.error is None
+    assert h.status()["plugins"][0]["state"] == "started"
+
+
+async def test_an_optional_field_without_a_default_passes_none_to_an_action(plugins_root):
+    settings = """
+    [settings]
+    schema = 1
+    [[settings.fields]]
+    key = "url"
+    type = "url"
+    label = "URL"
+    default = "https://example.com"
+    [[settings.fields]]
+    key = "port"
+    type = "int"
+    label = "Port"
+    [[settings.fields]]
+    key = "label"
+    type = "string"
+    label = "Label"
+    [[settings.fields]]
+    key = "enabled"
+    type = "bool"
+    label = "Enabled"
+    [[settings.fields]]
+    key = "ratio"
+    type = "float"
+    label = "Ratio"
+    [[settings.fields]]
+    key = "mode"
+    type = "choice"
+    label = "Mode"
+    choices = ["simple", "advanced"]
+    [settings.actions.test]
+    label = "Test"
+    fields = ["url", "port", "label", "enabled", "ratio", "mode"]
+    """
+    entry = """
+        seen = []
+
+        def handler(payload):
+            seen.append(payload)
+            return {"ok": True, "message": "ok"}
+
+        def setup(core):
+            core.on("action:test", handler)
+    """
+    make_plugin(plugins_root, entry=entry, settings=settings)
+    h = make_host(plugins_root)
+    await h.load_all()
+
+    result = await h.run_action("example", "test", {})
+    assert result == {"ok": True, "message": "ok"}
+    assert h.plugins["example"].module.seen[-1]["values"] == {
+        "url": "https://example.com", "port": None, "label": None,
+        "enabled": None, "ratio": None, "mode": None,
+    }
+
+    await h.run_action("example", "test", {"port": 8080, "enabled": True})
+    values = h.plugins["example"].module.seen[-1]["values"]
+    assert values["port"] == 8080 and values["enabled"] is True
+    with pytest.raises(manifest_mod.PluginError):
+        await h.run_action("example", "test", {"port": "not a number"})
+
+
 # ── upgrades, downgrades, uninstall ─────────────────────────────────────────
 
 async def test_upgrade_keeps_data_and_downgrade_leaves_a_record(plugins_root):

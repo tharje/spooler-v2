@@ -178,10 +178,11 @@ def test_the_action_route_returns_the_handler_result_and_uses_typed_or_saved_sec
     assert status == 400 and "no action" in data_err["error"]
     status, data_err = _call("POST", "/api/plugins/missing/actions/test", login["boss"], {})
     assert status == 404
-    # An internal KeyError inside a handler is a 500, not a misleading 404.
+    # A handler exception comes back as {"ok": false, ...} for that click,
+    # not as a misleading 404 and without disabling the plugin.
     status, data_err = _call("POST", "/api/plugins/example/actions/test", login["boss"],
                              {"values": {"token": "explode"}})
-    assert status == 500 and "internal bug" in data_err["error"]
+    assert status == 200 and data_err["ok"] is False and "internal bug" in data_err["message"]
 
 
 def test_backup_download_honours_the_include_plugin_secrets_flag(tmp_path, use_temp_host):

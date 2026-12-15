@@ -41,6 +41,9 @@ log = logging.getLogger(__name__)
 #: The draft's §2: setup/install/upgrade/start get 10 s, everything else 5 s.
 LONG_TIMEOUT_S = 10.0
 SHORT_TIMEOUT_S = 5.0
+#: Settings test actions (e.g. Test connection) get a longer deadline; their
+#: failures never count toward the plugin breaker.
+ACTION_TIMEOUT_S = 15.0
 #: Consecutive failures before a plugin is disabled (the breaker).
 FAILURE_LIMIT = 5
 #: `printers.on_change` is coalesced to at most one call per printer per second.
@@ -181,11 +184,13 @@ class PluginHost:
 
     def __init__(self, directory: Path | None = None, *, failure_limit: int = FAILURE_LIMIT,
                  long_timeout: float = LONG_TIMEOUT_S, short_timeout: float = SHORT_TIMEOUT_S,
+                 action_timeout: float = ACTION_TIMEOUT_S,
                  printer_change_every: float = PRINTER_CHANGE_EVERY_S):
         self._directory = directory
         self.failure_limit = failure_limit
         self.long_timeout = long_timeout
         self.short_timeout = short_timeout
+        self.action_timeout = action_timeout
         self.printer_change_every = printer_change_every
         self.plugins: dict[str, LoadedPlugin] = {}
         self.errors: list[tuple[Path, str]] = []
@@ -518,16 +523,20 @@ class PluginHost:
                 # Counted by _call; the other handlers still run.
                 log.debug("[Plugins] %s %s: %s: %s", loaded.id, name, type(e).__name__, e)
 
+    async def _invoke(self, handler, payload: dict, timeout: float):
+        """Call one plugin handler under a deadline, without breaker bookkeeping."""
+        if asyncio.iscoroutinefunction(handler):
+            return await asyncio.wait_for(handler(payload), timeout)
+        loop = asyncio.get_running_loop()
+        result = await asyncio.wait_for(
+            loop.run_in_executor(PLUGIN_EXECUTOR, handler, payload), timeout)
+        if asyncio.iscoroutine(result):
+            result = await asyncio.wait_for(result, timeout)
+        return result
+
     async def _call(self, loaded: LoadedPlugin, handler, payload: dict, timeout: float):
         try:
-            if asyncio.iscoroutinefunction(handler):
-                result = await asyncio.wait_for(handler(payload), timeout)
-            else:
-                loop = asyncio.get_running_loop()
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(PLUGIN_EXECUTOR, handler, payload), timeout)
-                if asyncio.iscoroutine(result):
-                    result = await asyncio.wait_for(result, timeout)
+            result = await self._invoke(handler, payload, timeout)
         except TimeoutError:
             if self._failed(loaded, f"a handler timed out after {timeout:g}s", handler):
                 await self._disable(loaded, "repeated timeouts")
@@ -780,11 +789,24 @@ class PluginHost:
                 secret_values[name] = secret
             else:
                 raw = values[name] if name in values else await asyncio.to_thread(data.get, name)
-                public_values[name] = manifest_mod.validate_value(field, raw)
+                if raw is None and not field.required:
+                    public_values[name] = None
+                else:
+                    public_values[name] = manifest_mod.validate_value(field, raw)
         payload = {"values": public_values, "secrets": secret_values}
         result = None
         for handler in handlers:
-            result = await self._call(loaded, handler, payload, self.short_timeout)
+            try:
+                result = await self._invoke(handler, payload, self.action_timeout)
+            except TimeoutError:
+                message = f"Action {action_key!r} timed out after {self.action_timeout:g}s"
+                log.warning("[Plugins] %s: %s", loaded.id, message)
+                return {"ok": False, "message": message}
+            except Exception as e:
+                message = diagnostics.redact(f"{type(e).__name__}: {e}")
+                log.warning("[Plugins] %s: action %s failed: %s",
+                            loaded.id, action_key, message)
+                return {"ok": False, "message": message}
         if result is None:
             return {"ok": True, "message": ""}
         if not isinstance(result, dict):
