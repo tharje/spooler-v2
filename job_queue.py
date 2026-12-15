@@ -605,10 +605,11 @@ def _apply_label_changes(job: dict, changes: dict) -> None:
 
 
 def _update_job_fields(job_id: str, changes: dict) -> dict:
-    """Label-only changes (the fields that follow a print). The printer's copy
-    is updated outside the queue lock, still under the print-fields actor, so
-    the job lock is never held while waiting for the printer's loop."""
-    label_change = set(changes) & {"note", "project", "reference", "result"}
+    """Label-only changes (the fields that follow a print). The job is saved
+    before the printer handoff, still under the print-fields actor, and rolled
+    back if the printer refuses, so the job lock is never held while waiting
+    for the printer's loop and a concurrent start cannot read the old labels."""
+    label_change = bool(set(changes) & PRINT_LABEL_FIELDS)
     fields = state.print_fields_lock if label_change else contextlib.nullcontext()
     with fields:
         with _lock:
@@ -624,23 +625,31 @@ def _update_job_fields(job_id: str, changes: dict) -> dict:
             printer = state.printers.get(job.get("assigned_printer_id")) if printing_labels else None
             if printing_labels and printer is not None and _print_finishing(printer, job):
                 raise QueueError("This print is finishing; try again in a moment.")
+            restore = {key: job.get(key) for key in changes}
+            if "due" in changes:
+                restore["priority"] = job.get("priority")
             _apply_label_changes(job, changes)
             planned = planned_labels(job) if printing_labels and printer is not None else None
+            _save(jobs)
+            saved_job = job
         if planned is not None and printer is not None:
+            failure: Exception | None = None
             try:
                 accepted = printer.set_print_labels(job_id, planned)
             except printaccount.PrintFinishingError as e:
-                raise QueueError(str(e)) from e
+                accepted = False
+                failure = e
             if not accepted:
+                with _lock:
+                    jobs = _load()
+                    job = next((j for j in jobs if j["id"] == job_id), None)
+                    if job is not None:
+                        job.update(restore)
+                        _save(jobs)
+                if failure is not None:
+                    raise QueueError(str(failure)) from failure
                 raise QueueError("This print is not on that printer anymore; edit the print.")
-        with _lock:
-            jobs = _load()
-            job = next((j for j in jobs if j["id"] == job_id), None)
-            if job is None:
-                raise QueueError("Job not found.")
-            _apply_label_changes(job, changes)
-            _save(jobs)
-            return job
+        return saved_job
 
 
 def update_job(job_id: str, changes: dict) -> dict:
@@ -661,7 +670,7 @@ def update_job(job_id: str, changes: dict) -> dict:
             _save(jobs)
         assign_ready_jobs()     # a printer whose job was moved away gets the new first one
         return get_job(job["id"]) or job
-    label_change = set(changes) & {"note", "project", "reference", "result"}
+    label_change = bool(set(changes) & PRINT_LABEL_FIELDS)
     if changes and set(changes) <= set(LABEL_FIELDS):
         return _update_job_fields(job_id, changes)
     fields = state.print_fields_lock if label_change else contextlib.nullcontext()

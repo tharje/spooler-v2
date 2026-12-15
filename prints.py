@@ -272,7 +272,7 @@ def edit(print_id: str, fields: dict) -> dict:
             if planned is not None:
                 labels = planned
             else:
-                labels = {key: record.get(key) for key in ("reference", "project", "note")}
+                labels = {key: record.get(key) for key in job_queue.PLANNED_LABEL_FIELDS}
                 labels.update({key: value for key, value in cleaned.items() if key in labels})
                 labels = {key: value for key, value in labels.items() if value}
             # The print's own record is updated under the actor's lock, the one

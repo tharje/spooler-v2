@@ -28,7 +28,8 @@ NOISE_MM = 5.0
 RESET_FRACTION = 0.5
 
 class PrintFinishingError(Exception):
-    """An edit arrived while the print's end-of-print path was running."""
+    """An edit could not be applied to the print's live record: the print is
+    ending, or the printer did not take or save the edit in time to apply it."""
 
 
 def _snapshot_finish(acct) -> dict:

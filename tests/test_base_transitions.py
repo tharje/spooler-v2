@@ -17,6 +17,7 @@ import pytest
 import gcode
 import persistence
 import printers.base as base_mod
+import state
 from printaccount import PrintAccounting
 from printers.base import PrinterConnection, classify_display_state, classify_offline_reason, classify_print_transition
 
@@ -455,6 +456,173 @@ async def test_an_edit_while_the_print_is_ending_is_refused_not_silently_lost(
     prints.edit(print_id, {"reference": "2"})
     assert persistence.get_history_entry(print_id)["reference"] == "2"
     assert job_queue.get_job(job["id"])["reference"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_right_after_a_restart_is_not_replaced_by_the_saved_copy(
+        printer, monkeypatch, tmp_path):
+    """The first status poll after a restart used to install the copy it had
+    read before a concurrent edit, and the next save put the old labels back.
+    Loading and installing under the fields actor closes that window."""
+    from printaccount import load_active, save_active
+    import job_queue
+    import prints
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job = job_queue.add_job(path, "a.gcode", {"reference": "1"})
+    saved = PrintAccounting(filename="a.gcode", started_at=time.time() - 600,
+                            job_id=job["id"], labels={"reference": "1"})
+    saved.observe(300.0)
+    save_active("pid1", saved)
+    printer._last_print_status = None
+    state.printers["pid1"] = printer
+
+    loaded, proceed = threading.Event(), threading.Event()
+    real_load = base_mod.load_active
+
+    def slow_load(printer_id):
+        result = real_load(printer_id)
+        loaded.set()
+        assert proceed.wait(5)
+        return result
+
+    monkeypatch.setattr(base_mod, "load_active", slow_load)
+    _set_status(printer, 2, TotalExtrusion=300, Filename="a.gcode")
+    task = asyncio.create_task(printer._check_print_transition())
+    assert await asyncio.to_thread(loaded.wait, 5)
+
+    edit_started, edit_done = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+
+    def edit():
+        edit_started.set()
+        try:
+            prints.edit(saved.print_id, {"reference": "2"})
+        except BaseException as exc:        # surface a thread failure in the test
+            errors.append(exc)
+        finally:
+            edit_done.set()
+
+    edit_thread = threading.Thread(target=edit)
+    edit_thread.start()
+    assert await asyncio.to_thread(edit_started.wait, 5)
+    blocked = not await asyncio.to_thread(edit_done.wait, 0.2)
+    proceed.set()
+    edit_thread.join(5)
+    await task
+
+    assert blocked                    # the edit cannot slip in before the install
+    assert not errors
+    assert printer._acct.labels == {"reference": "2"}
+    printer._save_accounting(force=True)
+    assert load_active("pid1").labels == {"reference": "2"}
+
+
+def _run_loop_thread():
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def run():
+        asyncio.set_event_loop(loop)
+
+        async def mark():
+            state.remember_loop()
+            ready.set()
+
+        loop.create_task(mark())
+        loop.run_forever()
+        loop.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert ready.wait(5)
+    return loop, thread
+
+
+def _stop_loop_thread(loop, thread):
+    async def shutdown():
+        tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        loop.stop()
+
+    asyncio.run_coroutine_threadsafe(shutdown(), loop)
+    thread.join(5)
+    assert not thread.is_alive()
+
+
+def test_a_label_edit_through_the_printer_loop_saves_off_the_loop(printer, monkeypatch):
+    """With a real loop on another thread, the edit reaches the printer there
+    and the SQLite write runs on the calling thread, never on the loop."""
+    from printaccount import load_active
+    monkeypatch.setattr(state, "_main_loop", state._main_loop)
+    loop, thread = _run_loop_thread()
+    try:
+        acct = PrintAccounting(filename="a.gcode", job_id="q1", labels={"reference": "1"})
+        acct.observe(10.0)
+        printer._acct = acct
+        saved_from: list[int] = []
+        real_save = base_mod.save_active
+
+        def record_thread(printer_id, saved):
+            saved_from.append(threading.get_ident())
+            return real_save(printer_id, saved)
+
+        monkeypatch.setattr(base_mod, "save_active", record_thread)
+        assert printer.set_print_labels("q1", {"reference": "2"}) is True
+        assert acct.labels == {"reference": "2"}
+        assert load_active("pid1").labels == {"reference": "2"}
+        assert saved_from and saved_from[0] != thread.ident
+    finally:
+        _stop_loop_thread(loop, thread)
+
+
+def test_a_label_edit_times_out_when_the_printer_loop_is_stalled(printer, monkeypatch):
+    from printaccount import PrintFinishingError
+    monkeypatch.setattr(state, "_main_loop", state._main_loop)
+    loop, thread = _run_loop_thread()
+    started, release = threading.Event(), threading.Event()
+    try:
+        acct = PrintAccounting(filename="a.gcode", job_id="q1", labels={"reference": "1"})
+        acct.observe(10.0)
+        printer._acct = acct
+        monkeypatch.setattr(printer, "LABEL_EDIT_TIMEOUT_S", 0.05)
+
+        def stall():
+            started.set()
+            assert release.wait(5)
+
+        loop.call_soon_threadsafe(stall)
+        assert started.wait(5)
+        began = time.monotonic()
+        with pytest.raises(PrintFinishingError) as info:
+            printer.set_print_labels("q1", {"reference": "2"})
+        assert "time" in str(info.value).lower()
+        assert time.monotonic() - began < 2
+        assert acct.labels == {"reference": "1"}
+    finally:
+        release.set()
+        _stop_loop_thread(loop, thread)
+
+
+def test_a_label_edit_that_cannot_be_saved_is_refused_and_rolled_back(printer, monkeypatch):
+    from printaccount import PrintFinishingError, load_active, save_active
+    acct = PrintAccounting(filename="a.gcode", job_id="q1", labels={"reference": "1"})
+    acct.observe(10.0)
+    save_active("pid1", acct)
+    printer._acct = acct
+
+    def full_disk(printer_id, saved):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(base_mod, "save_active", full_disk)
+    with pytest.raises(PrintFinishingError) as info:
+        printer.set_print_labels("q1", {"reference": "2"})
+
+    assert "save" in str(info.value).lower()
+    assert acct.labels == {"reference": "1"}
+    assert load_active("pid1").labels == {"reference": "1"}
 
 
 def test_print_complete_carries_the_print_and_job_ids(printer, monkeypatch):

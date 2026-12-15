@@ -10,6 +10,7 @@ import asyncio
 import errno
 import logging
 import socket
+import threading
 import time
 
 import gcode
@@ -874,18 +875,24 @@ class PrinterConnection:
         layer = max(pi.get("CurrentLayer", 0) or 0, self._max_current_layer)
         return self._file_mm(filename) * min(1.0, layer / total)
 
-    def _save_accounting(self, force: bool = False) -> None:
-        a = self._acct
+    def _save_accounting(self, force: bool = False,
+                         acct: PrintAccounting | None = None) -> bool:
+        """Write the running print's accounting to the store, when due or
+        forced. Returns whether the row is saved (True also when there is
+        nothing to save or the write is not due yet)."""
+        a = self._acct if acct is None else acct
         if a is None:
-            return
+            return True
         now = time.monotonic()
         if not force and now - self._acct_saved_at < 20 and abs(a.total_mm() - self._acct_saved_mm) < 50:
-            return
+            return True
         self._acct_saved_at, self._acct_saved_mm = now, a.total_mm()
         try:
             save_active(self.id, a)
+            return True
         except OSError as e:
             log.warning(f"[Printer {self.name}] Could not save print accounting: {e}")
+            return False
 
     def set_pending_print(self, owner: str | None = None, job_id: str | None = None,
                           labels: dict | None = None) -> None:
@@ -902,44 +909,112 @@ class PrinterConnection:
         self._pending_job_id = None
         self._pending_labels = None
 
+    # How long an edit waits for the printer's loop to take the labels before
+    # giving up: bounded so a stalled loop cannot hold the print-fields actor.
+    LABEL_EDIT_TIMEOUT_S = 5.0
+
     def set_print_labels(self, job_id: str, labels: dict) -> bool:
         """The queue edited the planned labels (reference/project/note) of the job
         that started a print here. Before the printer reports the start they wait
         on the pending handoff; while the print runs they replace the record's own,
         so the entry written at the end carries the edit. A print from another
         job is not touched (#240). Returns whether this printer's record owns
-        that job; raises when the print is finishing so an edit is never dropped."""
+        that job; raises when the print is finishing or the edit could not be
+        applied, so an edit is never silently dropped."""
+        loop = state.main_loop()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is not None and running is loop:
+            # Waiting for this loop while holding its actor would deadlock.
+            raise RuntimeError("set_print_labels must not run on the printer's event loop")
         with state.print_fields_lock:
             if (self._acct is not None and self._acct.job_id == job_id
                     and state.is_print_finishing(self._acct.print_id)):
                 raise PrintFinishingError("This print is finishing; try again in a moment.")
-            loop = state.main_loop()
-            try:
-                running = asyncio.get_running_loop()
-            except RuntimeError:
-                running = None
-            if loop is not None and loop is not running and not loop.is_closed():
+            if loop is not None and loop.is_running():
                 # The printer's loop is the only writer of its running record;
                 # the lock is held across the wait so the end-of-print snapshot
-                # cannot slip in before the labels land.
-                future = asyncio.run_coroutine_threadsafe(
-                    self._apply_print_labels(job_id, labels), loop)
-                return future.result()
+                # cannot slip in before the labels land. Bounded: a stalled loop
+                # cannot hold the actor (and every later edit) forever. The gate
+                # makes the timeout atomic with the in-memory change: either it
+                # happened (and is saved here, off the loop) or it never will.
+                gate = threading.Lock()
+                applied: list[tuple[bool, PrintAccounting | None, dict | None]] = []
+                abandoned = False
+
+                async def apply_on_loop() -> None:
+                    nonlocal abandoned
+                    with gate:
+                        if abandoned:
+                            return
+                        applied.append(self._set_labels_in_memory(job_id, labels))
+
+                future = asyncio.run_coroutine_threadsafe(apply_on_loop(), loop)
+                try:
+                    future.result(timeout=self.LABEL_EDIT_TIMEOUT_S)
+                except TimeoutError:
+                    with gate:
+                        abandoned = True
+                    future.cancel()
+                if not applied:
+                    raise PrintFinishingError(
+                        "The printer did not take the edit in time; try again in a moment.")
+                updated, changed, previous = applied[0]
+                self._save_label_record(changed, previous)
+                return updated
             return self._apply_print_labels_now(job_id, labels)
 
-    async def _apply_print_labels(self, job_id: str, labels: dict) -> bool:
-        return self._apply_print_labels_now(job_id, labels)
-
-    def _apply_print_labels_now(self, job_id: str, labels: dict) -> bool:
+    def _set_labels_in_memory(
+            self, job_id: str, labels: dict
+    ) -> tuple[bool, PrintAccounting | None, dict | None]:
+        """Set the labels on the pending handoff and/or the running record.
+        Returns (updated, changed_record, previous_labels)."""
         updated = False
+        changed = None
+        previous = None
         if self._pending_job_id == job_id:
             self._pending_labels = dict(labels)
             updated = True
         if self._acct is not None and self._acct.job_id == job_id:
-            self._acct.labels = dict(labels)
-            self._save_accounting(force=True)
+            changed = self._acct
+            previous = dict(changed.labels)
+            changed.labels = dict(labels)
             updated = True
+        return updated, changed, previous
+
+    def _save_label_record(self, changed: PrintAccounting | None,
+                           previous: dict | None) -> None:
+        if changed is None:
+            return
+        if not self._save_accounting(force=True, acct=changed):
+            changed.labels = previous or {}
+            raise PrintFinishingError("Could not save the print's labels; try again in a moment.")
+
+    def _apply_print_labels_now(self, job_id: str, labels: dict) -> bool:
+        updated, changed, previous = self._set_labels_in_memory(job_id, labels)
+        self._save_label_record(changed, previous)
         return updated
+
+    def _resume_saved_accounting(
+            self, filename: str) -> tuple[bool, PrintAccounting | None]:
+        """Load and install the stored running print. Returns (resumed, saved):
+        `saved` is the stored print (None when there is none); `resumed` is
+        False when it is a different file and ended while Spooler was stopped.
+
+        Reading and installing happen under the print-fields actor, so an edit
+        that lands after a restart but before the first status poll is never
+        replaced by the stale copy the poll read (#292)."""
+        with state.print_fields_lock:
+            saved = load_active(self.id)
+            if saved is None:
+                return False, None
+            if not saved.filename or not filename or saved.filename == filename:
+                self._acct = saved
+                self._print_start_time = saved.started_at
+                return True, saved
+            return False, saved
 
     async def _capture_start_spool(self, acct: PrintAccounting) -> None:
         """Remember which spool Spoolman has at this printer when the print starts,
@@ -1617,7 +1692,8 @@ class PrinterConnection:
         extras_started = False
         first_status = self._last_print_status is None
         now_active = cur_status in ACTIVE_STATUSES or cur_status in PAUSED_STATUSES
-        saved = await asyncio.to_thread(load_active, self.id) if first_status else None
+        saved = (await asyncio.to_thread(load_active, self.id)
+                 if first_status and not now_active else None)
 
         if now_active:
             self._max_total_layer   = max(self._max_total_layer, pi.get("TotalLayer", 0) or 0)
@@ -1639,10 +1715,9 @@ class PrinterConnection:
             # where we left off instead of treating it as a new print. A pending
             # job/owner cannot come from before a restart (it is in memory only),
             # so it is a print the queue just started and that poll saw first.
-            if saved is not None and (not saved.filename or not pi.get("Filename")
-                                      or saved.filename == pi.get("Filename")):
-                self._acct = saved
-                self._print_start_time = saved.started_at
+            resumed, saved = await asyncio.to_thread(
+                self._resume_saved_accounting, pi.get("Filename") or "")
+            if resumed and saved is not None:
                 log.info(f"[Printer {self.name}] Resumed filament accounting for the running print "
                       f"({saved.total_mm():.0f} mm so far)")
             else:
