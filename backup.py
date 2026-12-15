@@ -156,26 +156,21 @@ def _known(name) -> bool:
 
 def _plugin_data_present() -> list[str]:
     """Every file under DATA_DIR/plugin-data with a safe backup member name."""
-    root = backup_data_dir() / PLUGIN_DATA_DIRNAME
+    root = DATA_DIR / PLUGIN_DATA_DIRNAME
     if not root.is_dir():
         return []
     found = []
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.is_symlink():
             continue
-        name = path.relative_to(backup_data_dir()).as_posix()
+        name = path.relative_to(DATA_DIR).as_posix()
         if _plugin_data_name(name):
             found.append(name)
     return found
 
 
-def backup_data_dir() -> Path:
-    """DATA_DIR as patched for this module (tests redirect backup.DATA_DIR)."""
-    return DATA_DIR
-
-
 def _plugin_files_total(plugin_id: str) -> int:
-    root = backup_data_dir() / PLUGIN_DATA_DIRNAME / plugin_id / PLUGIN_FILES_DIR
+    root = DATA_DIR / PLUGIN_DATA_DIRNAME / plugin_id / PLUGIN_FILES_DIR
     if not root.is_dir():
         return 0
     total = 0
@@ -183,8 +178,10 @@ def _plugin_files_total(plugin_id: str) -> int:
         try:
             if path.is_file() and not path.is_symlink():
                 total += path.stat().st_size
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError as e:
+            raise RuntimeError(f"Cannot measure plugin {plugin_id!r} files/: {e}") from e
     return total
 
 # Fields inside specific files to redact when a backup is created without

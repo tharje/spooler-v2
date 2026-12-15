@@ -63,7 +63,7 @@ def register_plugin_secret(value: str | None) -> None:
 
 
 def clear_plugin_secrets() -> None:
-    """Forget registered plugin secrets (tests and an explicit reset)."""
+    """Forget registered plugin secrets (tests call this between cases)."""
     with _plugin_secrets_lock:
         _plugin_secrets.clear()
 

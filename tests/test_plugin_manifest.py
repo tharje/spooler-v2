@@ -188,7 +188,6 @@ def test_settings_limits_are_enforced(tmp_path):
 
 
 def test_settings_schema_must_be_a_positive_whole_number(tmp_path):
-    m = manifest.parse(_toml() + b"\n[settings]\nschema = 0\n", _dir(tmp_path)) if False else None
     for bad in ("0", "\"1\"", "true"):
         body = _toml() + f"\n[settings]\nschema = {bad}\n".encode()
         with pytest.raises(manifest.PluginError, match="schema must be"):

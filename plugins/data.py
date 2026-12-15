@@ -28,6 +28,9 @@ import shutil
 import threading
 from pathlib import Path
 
+from binascii import Error as Base64Error
+
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -79,7 +82,13 @@ def instance_key_path() -> Path:
 
 def remove_plugin_data(plugin_id: str) -> None:
     """Delete one plugin's data namespace (explicit uninstall opt-in)."""
-    shutil.rmtree(plugin_data_dir(plugin_id), ignore_errors=True)
+    path = plugin_data_dir(plugin_id)
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise PluginDataError(f"cannot remove plugin data for {plugin_id!r}: {e}") from e
 
 
 def _lock_for(plugin_id: str) -> threading.RLock:
@@ -101,8 +110,10 @@ def plugin_files_size(plugin_id: str) -> int:
         try:
             if path.is_file() and not path.is_symlink():
                 total += path.stat().st_size
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError as e:
+            raise PluginDataError(f"cannot measure plugin files/: {e}") from e
     return total
 
 
@@ -170,10 +181,6 @@ def instance_key_for_write() -> bytes:
             raise PluginDataError(f"cannot write {INSTANCE_KEY_NAME}: {e}") from e
         finally:
             os.close(fd)
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
         return key
 
 
@@ -217,9 +224,12 @@ def _decrypt_secret(instance_key: bytes, plugin_id: str, key: str, entry: object
         ciphertext = base64.b64decode(entry["ct"], validate=True)
         if len(nonce) != 12 or not ciphertext:
             raise ValueError("bad nonce or ciphertext length")
-        return AESGCM(_plugin_key(instance_key, plugin_id)).decrypt(
+        value = AESGCM(_plugin_key(instance_key, plugin_id)).decrypt(
             nonce, ciphertext, _aad(plugin_id, key)).decode("utf-8")
-    except Exception as e:
+        if len(value.encode("utf-8")) > MAX_SECRET_LEN:
+            raise ValueError("decrypted value exceeds the secret size limit")
+        return value
+    except (Base64Error, InvalidTag, KeyError, TypeError, ValueError, UnicodeDecodeError) as e:
         raise PluginDataError(
             f"secret {key!r}: the instance key changed or the value is damaged; set it again"
         ) from e

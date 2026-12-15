@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 
 import capabilities
 
+from . import signals
+
 #: The API versions this build can load. A plugin declares one; a mismatch is refused.
 SUPPORTED_API_VERSIONS = frozenset({1})
 
@@ -401,16 +403,11 @@ def _settings(raw, directory: Path) -> SettingsSpec:
                         f"{where}.field {field.key!r}: visible_if {e}") from e
 
     actions: list[SettingsAction] = []
-    action_keys: set[str] = set()
     for key, item in actions_raw.items():
         if not isinstance(key, str):
             raise PluginError(f"{where}.actions keys must be strings")
-        from . import signals
         if not signals.ACTION_RE.fullmatch(key):
             raise PluginError(f"{where}.actions: invalid action key {key!r}")
-        if key in action_keys:
-            raise PluginError(f"{where}.actions: duplicate action key {key!r}")
-        action_keys.add(key)
         awhere = f"{where}.actions.{key}"
         if not isinstance(item, dict):
             raise PluginError(f"{awhere} must be a table")

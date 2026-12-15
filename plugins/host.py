@@ -142,6 +142,10 @@ class PluginLoadError(RuntimeError):
     """A plugin that cannot be loaded, with a message a person can act on."""
 
 
+class PluginNotFound(LookupError):
+    """No loaded plugin with that id (an HTTP 404, distinct from a KeyError bug)."""
+
+
 @dataclass
 class LoadedPlugin:
     manifest: manifest_mod.Manifest
@@ -657,7 +661,7 @@ class PluginHost:
     def data_for(self, plugin_id: str) -> data_mod.PluginData:
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
-            raise KeyError(plugin_id)
+            raise PluginNotFound(plugin_id)
         return data_mod.PluginData(plugin_id, loaded.manifest.settings)
 
     def list_plugins(self) -> list[dict]:
@@ -674,7 +678,7 @@ class PluginHost:
         """Everything the settings page needs for one plugin (never a secret value)."""
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
-            raise KeyError(plugin_id)
+            raise PluginNotFound(plugin_id)
         data = self.data_for(plugin_id)
         view = data.settings_view()
         view.update({
@@ -692,7 +696,7 @@ class PluginHost:
         """Apply a browser settings PATCH; returns the keys that changed."""
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
-            raise KeyError(plugin_id)
+            raise PluginNotFound(plugin_id)
         changed = self.data_for(plugin_id).patch(values, clear)
         if notify and changed:
             self.schedule_settings_changed(plugin_id, changed)
@@ -712,6 +716,14 @@ class PluginHost:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _settings_changed_done(self, future) -> None:
+        if future.cancelled():
+            return
+        error = future.exception()
+        if error is not None:
+            log.warning("[Plugins] settings_changed delivery failed: %s: %s",
+                        type(error).__name__, error)
+
     def schedule_settings_changed(self, plugin_id: str, keys: list[str],
                                   *, exclude: str | None = None) -> None:
         """Deliver settings_changed from a sync caller (plugin or HTTP thread)."""
@@ -724,20 +736,24 @@ class PluginHost:
             running = None
         if running is not None:
             task = running.create_task(coro)
-            task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+            task.add_done_callback(self._settings_changed_done)
             return
         loop = self._loop
         if loop is not None and not loop.is_closed() and loop.is_running():
-            asyncio.run_coroutine_threadsafe(coro, loop)
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            future.add_done_callback(self._settings_changed_done)
         else:
             coro.close()
+            log.warning(
+                "[Plugins] no running event loop; settings_changed for %s (%s) was not delivered",
+                plugin_id, ", ".join(keys))
 
     async def run_action(self, plugin_id: str, action_key: str,
                          values: dict | None = None) -> dict:
         """Run one declared settings action with the form's public and secret values."""
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
-            raise KeyError(plugin_id)
+            raise PluginNotFound(plugin_id)
         if not loaded.running:
             raise data_mod.PluginDataError(
                 f"plugin {plugin_id!r} is {loaded.state}; its actions cannot run")
