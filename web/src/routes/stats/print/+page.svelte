@@ -16,7 +16,7 @@
 	import { spoolName } from '#lib/spooler/spools.js';
 	import { categoryLabel, duration, initiatorLabel } from '#lib/spooler/view.js';
 	import ResultBadge from '#lib/spooler/ResultBadge.svelte';
-	import { endStateOf, layerText, num, stopCause } from '#lib/spooler/stats.js';
+	import { endStateOf, estimateText, layerText, num, stopCause } from '#lib/spooler/stats.js';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	$effect(() => {
@@ -66,6 +66,7 @@
 			['Started', when(e.started_at)],
 			['Ended', when(e.timestamp)],
 			['Print time', duration(e.print_time_s)],
+			...(estimateText(e) ? [['Estimate', estimateText(e) as string] as [string, string]] : []),
 			['Filament', `${num((e.filament_mm || 0) / 1000, 2)} m · ${num(e.filament_g, 1)} g`]
 		];
 		const layers = layerText(e);

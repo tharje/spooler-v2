@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-	applyHistoryMessage, axis, bucketLabel, bucketTitle, endStateOf, filterPrints, layerText, printsSummary,
+	applyHistoryMessage, axis, bucketLabel, bucketTitle, endStateOf, estimateText, filterPrints, layerText, pctText, printsSummary,
 	statsPeriod, statsQuery, stopCause, weight, type HistoryEntry
 } from './stats';
 
@@ -141,5 +141,29 @@ describe('applyHistoryMessage', () => {
 
 	it('a message about an unknown print leaves the list as it is', () => {
 		expect(applyHistoryMessage(h, { type: 'history_update', id: 'zz', fields: { reference: '1' } })).toBe(h);
+	});
+});
+
+describe('the slicer’s estimate against the print (#157)', () => {
+	const done = { end_state: 'complete', estimated_time_s: 26940, print_time_s: 28200 }; // 7h 29m, took 7h 50m
+
+	it('says what the slicer said, what it took and by how much', () => {
+		expect(estimateText(entry(done))).toBe('Slicer said 7h 29m, took 7h 50m (+5 %)');
+		expect(estimateText(entry({ ...done, print_time_s: 25000 }))).toBe('Slicer said 7h 29m, took 6h 56m (−7 %)');
+	});
+
+	it('only gives the estimate when there is nothing fair to compare', () => {
+		expect(estimateText(entry({ ...done, end_state: 'cancelled' }))).toBe('Slicer said 7h 29m');
+		expect(estimateText(entry({ ...done, pauses: [{ duration_s: 600 }] }))).toBe('Slicer said 7h 29m');
+	});
+
+	it('has nothing to say without an estimate', () => {
+		expect(estimateText(entry({ end_state: 'complete', print_time_s: 600 }))).toBeNull();
+	});
+
+	it('words a difference in percent', () => {
+		expect(pctText(4.6)).toBe('+5 %');
+		expect(pctText(-12.2)).toBe('−12 %');
+		expect(pctText(0.3)).toBe('on the estimate');
 	});
 });
