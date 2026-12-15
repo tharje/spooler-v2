@@ -549,6 +549,9 @@ class PrinterConnection:
             # (None when Spooler never saw it, e.g. a slicer-direct print).
             "filename":           filename,
             "filament_planned_g": self._planned_grams(filename),
+            # "Too little filament: …" when the print started on spools with
+            # less left than it needs (#141), else None.
+            "filament_notice":    state.filament_notices.get(self.id),
             # The slicer's pauses for the file on the bed: {layer, z} each
             # (0-based, like the printer's layer count), plus the file's own
             # layer total as a fallback before the printer reports one.

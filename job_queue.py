@@ -298,15 +298,73 @@ def filament_problem(job: dict, printer_name: str, spools: list) -> str | None:
             loaded = ", ".join(dict.fromkeys(sp.get("material") or "?" for sp in spools))
             return f"{printer_name} has {loaded} loaded, the job needs {material}."
     need = (job.get("print_info") or {}).get("filament_g")
-    if not need or len(wanted) > 1:
+    if len(wanted) > 1:
         return None      # several filaments: which slot feeds which tool is the start dialog's business
+    return _too_little(need, wanted, printer_name, spools, "the job")
+
+
+def _too_little(need, wanted: list, printer_name: str, spools: list, what: str) -> str | None:
+    """"Too little filament: …" when every spool of the material (or every
+    spool, without one) has less than `need` g and a margin, else None. None
+    as well when it can't be told: no figure, no spools, or a weight unknown."""
+    if not need:
+        return None
     fitting = [sp for sp in spools if not wanted or _same_material(sp.get("material"), wanted[0])]
     known = [sp for sp in fitting if sp.get("remaining_g") is not None]
     if fitting and len(known) == len(fitting) and all(sp["remaining_g"] < need * FILAMENT_MARGIN for sp in known):
         best = max(known, key=lambda sp: sp["remaining_g"])
         return (f"Too little filament: {best.get('name') or 'the spool'} in {printer_name} has "
-                f"{best['remaining_g']:.0f} g left, the job needs {need:.0f} g.")
+                f"{best['remaining_g']:.0f} g left, {what} needs {need:.0f} g.")
     return None
+
+
+def shortfall_at_start(meta: dict, need_g, printer_name: str, spools: list) -> str | None:
+    """The warning for a print that just started on spools with too little left
+    for it (#141), from any source: the queue, the slicer, the printer's screen.
+    meta is the file's parsed g-code, need_g the slicer's planned grams (the
+    canonical `filament_planned_g`). A single-filament print is weighed against
+    the loaded spools of its material; another material loaded is the queue's
+    warning, not an amount. A multicolour print is weighed per colour: each tool
+    against the loaded spools of its material with a close colour (the Canvas
+    auto-link's rule), tools of the same colour together. A tool no loaded spool
+    matches is not guessed at. Pure."""
+    info = print_info(meta)
+    tools = [t for t in info["color_map"] if t.get("g")]
+    if len(tools) > 1:
+        return _short_colours(tools, printer_name, spools)
+    wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
+                             "print_info": info})
+    if len(wanted) > 1:
+        return None
+    if wanted and not any(_same_material(sp.get("material"), wanted[0]) for sp in spools):
+        return None
+    return _too_little(need_g, wanted, printer_name, spools, "this print")
+
+
+def _short_colours(tools: list, printer_name: str, spools: list) -> str | None:
+    """shortfall_at_start for a multicolour print: one clause per short colour."""
+    from canvas_autolink import near_match
+    need: dict = {}         # the matching spools' indexes -> grams the tools need from them
+    for tool in tools:
+        matching = tuple(i for i, sp in enumerate(spools)
+                         if near_match({"material": tool.get("name"), "color": tool.get("color")}, sp))
+        if matching:
+            need[matching] = need.get(matching, 0) + float(tool["g"])
+    short = []
+    for matching, grams in need.items():
+        msg = _too_little(grams, [], printer_name, [spools[i] for i in matching], "this print")
+        if msg:
+            short.append(msg.removeprefix("Too little filament: ").removesuffix("."))
+    return f"Too little filament: {'; '.join(short)}." if short else None
+
+
+def check_print_start(printer, filename: str, need_g) -> str | None:
+    """shortfall_at_start for the file a printer just started, with the spools
+    loaded in it now. Blocking (Spoolman, cached a minute)."""
+    if not filename or not need_g:
+        return None
+    from gcode import cached_meta
+    return shortfall_at_start(cached_meta(filename), need_g, printer.name, loaded_spools(printer))
 
 
 def loaded_spools(printer) -> list:
