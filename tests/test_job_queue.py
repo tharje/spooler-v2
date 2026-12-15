@@ -634,15 +634,17 @@ def test_confirm_route_passes_the_dialog_choices(monkeypatch):
     got = []
     h._json = lambda body, code=200: got.append((code, body))
 
-    async def confirm(printer_id, print_opts=None, job_id=None):
-        return {"printer": printer_id, "opts": print_opts}
+    async def confirm(printer_id, print_opts=None, job_id=None, started_by=None):
+        return {"printer": printer_id, "opts": print_opts, "started_by": started_by}
     monkeypatch.setattr(job_queue, "confirm_plate_cleared", confirm)
+    monkeypatch.setattr(http_admin, "current_user", lambda handler: "polly")    # who pressed start
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
     monkeypatch.setattr(http_admin.http_common, "ws_loop", lambda: loop)
     h._handle_queue_confirm()
     loop.call_soon_threadsafe(loop.stop)
-    assert got == [(200, {"ok": True, "job": {"printer": "p1", "opts": {"leveling": True, "timelapse": False, "smooth_plate": False}}})]
+    assert got == [(200, {"ok": True, "job": {"printer": "p1", "started_by": "polly",
+                                              "opts": {"leveling": True, "timelapse": False, "smooth_plate": False}}})]
 
 
 def test_confirm_route_answers_503_before_the_ws_loop_exists(monkeypatch):

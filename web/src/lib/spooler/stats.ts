@@ -19,6 +19,9 @@ export type HistoryEntry = {
 	project?: string;
 	note?: string;
 	owner?: string;
+	/** Who pressed start on a queued job, when that was kept (owner is who queued it). */
+	started_by?: string | null;
+	queue_job_id?: string | null;
 	verdict?: 'ok' | 'failed' | string | null;
 	end_state?: EndState | string | null;
 	completed?: boolean;
@@ -184,4 +187,20 @@ export function applyHistoryMessage(list: HistoryEntry[], msg: HistoryMessage): 
 	if (i < 0) return list;
 	const changed = msg.type === 'history_update' ? { ...list[i], ...msg.fields } : { ...list[i], snapshot: true };
 	return list.map((e, n) => (n === i ? changed : e));
+}
+
+/** Who added a print to the queue and who started it, as [label, name] rows.
+ *  `owner` is who queued a queue job, and who started any other print;
+ *  `started_by` is who pressed start on a queued job (older entries lack it).
+ *  One "Started by" row when it was the same person or a direct print. */
+export function people(e: HistoryEntry): [string, string][] {
+	const starter = e.started_by || null;
+	if (e.queue_job_id) {
+		const rows: [string, string][] = [];
+		if (e.owner && e.owner !== starter) rows.push(['Added by', e.owner]);
+		if (starter) rows.push(['Started by', starter]);
+		return rows;
+	}
+	const who = starter || e.owner;
+	return who ? [['Started by', who]] : [];
 }

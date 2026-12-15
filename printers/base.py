@@ -418,6 +418,7 @@ class PrinterConnection:
         # captured when the "print started" event fires.
         self._pending_owner: str | None = None
         self._pending_job_id: str | None = None   # the queue job starting this print, if any
+        self._pending_started_by: str | None = None  # who pressed start on that queue job
         self._current_print_owner: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
@@ -998,6 +999,7 @@ class PrinterConnection:
                 "error_message": reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None,
                 "initiated_by": reason["initiated_by"] if reason else None,
                 "owner":        saved.owner,
+                "started_by":   saved.started_by,
                 "queue_job_id": saved.job_id,
                 "pauses":       [],
                 # These figures are the last ones Spooler saw, not a final
@@ -1641,6 +1643,7 @@ class PrinterConnection:
             self._pending_owner = None
             job_id = self._pending_job_id
             self._pending_job_id = None
+            started_by, self._pending_started_by = self._pending_started_by, None
             self._print_start_time = time.time()
             self._max_total_layer   = pi.get("TotalLayer", 0) or 0
             self._max_current_layer = pi.get("CurrentLayer", 0) or 0
@@ -1655,7 +1658,7 @@ class PrinterConnection:
             # carry the same identity the history entry will use.
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                    started_at=self._print_start_time, job_id=job_id,
-                                   owner=self._current_print_owner)
+                                   owner=self._current_print_owner, started_by=started_by)
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",
@@ -1734,6 +1737,7 @@ class PrinterConnection:
                     "error_message": reason["message"] if reason and reason["kind"] == "error" and reason["message"] else None,
                     "initiated_by":  reason["initiated_by"] if reason else None,
                     "owner":         self._current_print_owner,
+                    "started_by":    acct.started_by,
                     "queue_job_id":  acct.job_id,
                     "pauses":        list(self._current_print_pauses),
                     "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))

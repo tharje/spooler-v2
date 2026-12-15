@@ -1078,3 +1078,72 @@ async def test_a_cc1_stopped_while_leveling_still_ends(printer):
     assert printer._last_print_status == 0
     assert len(history) == 1 and history[0]["end_state"] == "cancelled"
 
+
+
+# ── who queued a print and who started it (the history's "Added by" / "Started by") ──
+
+async def _queue_and_start(printer, monkeypatch, tmp_path, owner, started_by):
+    """A job `owner` queued, started from its card by `started_by`, then
+    printed to the end on the real printer connection."""
+    import features
+    import job_queue
+    import state
+    features.set_enabled("job_queue", True)
+
+    async def ok(*a, **kw):
+        return True
+    monkeypatch.setattr(printer, "upload_file", ok)
+    monkeypatch.setattr(printer, "start_print_file", ok)
+    monkeypatch.setattr(printer, "printer_type", "cc2", raising=False)
+    monkeypatch.setitem(state.printers, printer.id, printer)
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job_queue.add_job(path, "a.gcode", {"owner": owner})
+    _set_status(printer, 0)                     # idle: the queue gives it the job
+    job_queue.assign_ready_jobs()
+    await job_queue.confirm_plate_cleared(printer.id, None, None, started_by=started_by)
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    return job_queue
+
+
+@pytest.mark.asyncio
+async def test_a_queued_print_keeps_who_added_it_and_who_started_it(printer, monkeypatch, tmp_path):
+    await _queue_and_start(printer, monkeypatch, tmp_path, owner="claude", started_by="polly")
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["owner"] == "claude"          # who it is for: "Me", notifications
+    assert entry["started_by"] == "polly"      # who pressed start
+
+
+@pytest.mark.asyncio
+async def test_who_started_it_survives_a_restart_mid_print(printer, monkeypatch, tmp_path):
+    await _queue_and_start(printer, monkeypatch, tmp_path, owner="claude", started_by="polly")
+    saved = printer._acct.to_dict()
+
+    assert PrintAccounting.from_dict(saved).started_by == "polly"
+
+
+def test_a_failed_start_leaves_no_started_by_for_the_next_print(tmp_path, monkeypatch):
+    import features
+    import job_queue
+    import state
+    features.set_enabled("job_queue", True)
+    p = PrinterConnection("pid9", "10.0.0.9", "P9")
+    p.connected = True
+
+    async def refuse(*a, **kw):
+        return False
+    monkeypatch.setattr(p, "upload_file", refuse)
+    monkeypatch.setattr(p, "printer_type", "cc2", raising=False)
+    monkeypatch.setitem(state.printers, p.id, p)
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job_queue.add_job(path, "a.gcode", {})
+    _set_status(p, 0)
+    job_queue.assign_ready_jobs()
+    with pytest.raises(job_queue.QueueError, match="upload"):
+        asyncio.run(job_queue.confirm_plate_cleared(p.id, None, None, started_by="polly"))
+    assert p._pending_started_by is None
