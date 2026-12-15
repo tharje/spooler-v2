@@ -32,6 +32,7 @@ import persistence
 import prints
 import state
 
+from . import data as data_mod
 from . import manifest as manifest_mod
 from . import signals
 
@@ -40,6 +41,9 @@ log = logging.getLogger(__name__)
 #: The draft's §2: setup/install/upgrade/start get 10 s, everything else 5 s.
 LONG_TIMEOUT_S = 10.0
 SHORT_TIMEOUT_S = 5.0
+#: Settings test actions (e.g. Test connection) get a longer deadline; their
+#: failures never count toward the plugin breaker.
+ACTION_TIMEOUT_S = 15.0
 #: Consecutive failures before a plugin is disabled (the breaker).
 FAILURE_LIMIT = 5
 #: `printers.on_change` is coalesced to at most one call per printer per second.
@@ -141,6 +145,10 @@ class PluginLoadError(RuntimeError):
     """A plugin that cannot be loaded, with a message a person can act on."""
 
 
+class PluginNotFound(LookupError):
+    """No loaded plugin with that id (an HTTP 404, distinct from a KeyError bug)."""
+
+
 @dataclass
 class LoadedPlugin:
     manifest: manifest_mod.Manifest
@@ -176,11 +184,13 @@ class PluginHost:
 
     def __init__(self, directory: Path | None = None, *, failure_limit: int = FAILURE_LIMIT,
                  long_timeout: float = LONG_TIMEOUT_S, short_timeout: float = SHORT_TIMEOUT_S,
+                 action_timeout: float = ACTION_TIMEOUT_S,
                  printer_change_every: float = PRINTER_CHANGE_EVERY_S):
         self._directory = directory
         self.failure_limit = failure_limit
         self.long_timeout = long_timeout
         self.short_timeout = short_timeout
+        self.action_timeout = action_timeout
         self.printer_change_every = printer_change_every
         self.plugins: dict[str, LoadedPlugin] = {}
         self.errors: list[tuple[Path, str]] = []
@@ -348,7 +358,13 @@ class PluginHost:
             if marker is None:
                 steps.append(("install", {"version": m.version}))
             elif marker.get("version") != m.version:
-                steps.append(("upgrade", {"from": marker.get("version"), "version": m.version}))
+                old_version = marker.get("version")
+                if _is_downgrade(old_version, m.version):
+                    diagnostics.record(
+                        "plugin", "downgraded",
+                        _without_path(f"{m.id}: downgraded from {old_version} to {m.version}",
+                                      m.directory))
+                steps.append(("upgrade", {"from": old_version, "version": m.version}))
             steps.append(("start", {}))
             for name, payload in steps:
                 if not await self._run_control(loaded, f"lifecycle:{name}", payload,
@@ -507,16 +523,20 @@ class PluginHost:
                 # Counted by _call; the other handlers still run.
                 log.debug("[Plugins] %s %s: %s: %s", loaded.id, name, type(e).__name__, e)
 
-    async def _call(self, loaded: LoadedPlugin, handler, payload: dict, timeout: float) -> None:
+    async def _invoke(self, handler, payload: dict, timeout: float):
+        """Call one plugin handler under a deadline, without breaker bookkeeping."""
+        if asyncio.iscoroutinefunction(handler):
+            return await asyncio.wait_for(handler(payload), timeout)
+        loop = asyncio.get_running_loop()
+        result = await asyncio.wait_for(
+            loop.run_in_executor(PLUGIN_EXECUTOR, handler, payload), timeout)
+        if asyncio.iscoroutine(result):
+            result = await asyncio.wait_for(result, timeout)
+        return result
+
+    async def _call(self, loaded: LoadedPlugin, handler, payload: dict, timeout: float):
         try:
-            if asyncio.iscoroutinefunction(handler):
-                await asyncio.wait_for(handler(payload), timeout)
-            else:
-                loop = asyncio.get_running_loop()
-                result = await asyncio.wait_for(
-                    loop.run_in_executor(PLUGIN_EXECUTOR, handler, payload), timeout)
-                if asyncio.iscoroutine(result):
-                    await asyncio.wait_for(result, timeout)
+            result = await self._invoke(handler, payload, timeout)
         except TimeoutError:
             if self._failed(loaded, f"a handler timed out after {timeout:g}s", handler):
                 await self._disable(loaded, "repeated timeouts")
@@ -534,6 +554,7 @@ class PluginHost:
             if loaded.state in (STARTED, LOADED) and loaded.error_key is handler:
                 loaded.error = None
                 loaded.error_key = None
+            return result
 
     def _failed(self, loaded: LoadedPlugin, reason: str, key: object) -> bool:
         """Count one handler's failure; True when the plugin should be disabled now."""
@@ -608,8 +629,9 @@ class PluginHost:
         if loaded is not None:
             await self._disable(loaded, reason or "disabled")
 
-    async def uninstall(self, plugin_id: str, remove_files: bool = False) -> None:
-        """Stop, tell the plugin, unload it. Files stay unless removal is explicit."""
+    async def uninstall(self, plugin_id: str, remove_files: bool = False,
+                        remove_data: bool = False) -> None:
+        """Stop, tell the plugin, unload it. Code and data stay unless removal is explicit."""
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
             return
@@ -622,6 +644,8 @@ class PluginHost:
                        if path != loaded.manifest.directory]
         if remove_files:
             await asyncio.to_thread(shutil.rmtree, loaded.manifest.directory)
+        if remove_data:
+            await asyncio.to_thread(data_mod.remove_plugin_data, plugin_id)
 
     async def printers_changed(self) -> None:
         """Printers were added, removed or changed their capabilities (§5).
@@ -640,6 +664,162 @@ class PluginHost:
         for task in list(loaded.tasks):
             task.cancel()
         loaded.tasks.clear()
+
+    # ── settings, secrets, storage and actions ───────────────────────────────
+
+    def data_for(self, plugin_id: str) -> data_mod.PluginData:
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            raise PluginNotFound(plugin_id)
+        return data_mod.PluginData(plugin_id, loaded.manifest.settings)
+
+    def settings_view(self, plugin_id: str) -> dict:
+        """Everything the settings page needs for one plugin (never a secret value)."""
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            raise PluginNotFound(plugin_id)
+        data = self.data_for(plugin_id)
+        view = data.settings_view()
+        view.update({
+            "id": loaded.id,
+            "name": loaded.manifest.name,
+            "version": loaded.manifest.version,
+            "state": str(loaded.state),
+            "error": _without_path(loaded.error, loaded.manifest.directory)
+            if loaded.error else None,
+        })
+        return view
+
+    def patch_settings(self, plugin_id: str, values: dict, clear=(),
+                       *, notify: bool = True) -> list[str]:
+        """Apply a browser settings PATCH; returns the keys that changed."""
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            raise PluginNotFound(plugin_id)
+        changed = self.data_for(plugin_id).patch(values, clear)
+        if notify and changed:
+            self.schedule_settings_changed(plugin_id, changed)
+        return changed
+
+    async def dispatch_settings_changed(self, plugin_id: str, keys: list[str],
+                                        *, exclude: str | None = None) -> None:
+        payload = {"plugin_id": plugin_id, "keys": list(keys)}
+        tasks = []
+        for loaded in list(self.plugins.values()):
+            if not loaded.running or loaded.id == exclude:
+                continue
+            handlers = list(loaded.handlers.get("lifecycle:settings_changed", []))
+            if handlers:
+                tasks.append(self._deliver(
+                    loaded, handlers, "lifecycle:settings_changed", payload))
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _settings_changed_done(self, future) -> None:
+        if future.cancelled():
+            return
+        error = future.exception()
+        if error is not None:
+            log.warning("[Plugins] settings_changed delivery failed: %s: %s",
+                        type(error).__name__, error)
+
+    def schedule_settings_changed(self, plugin_id: str, keys: list[str],
+                                  *, exclude: str | None = None) -> None:
+        """Deliver settings_changed from a sync caller (plugin or HTTP thread)."""
+        if not keys:
+            return
+        coro = self.dispatch_settings_changed(plugin_id, keys, exclude=exclude)
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            task = running.create_task(coro)
+            task.add_done_callback(self._settings_changed_done)
+            return
+        loop = self._loop
+        if loop is not None and not loop.is_closed() and loop.is_running():
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            future.add_done_callback(self._settings_changed_done)
+        else:
+            coro.close()
+            log.warning(
+                "[Plugins] no running event loop; settings_changed for %s (%s) was not delivered",
+                plugin_id, ", ".join(keys))
+
+    async def run_action(self, plugin_id: str, action_key: str,
+                         values: dict | None = None) -> dict:
+        """Run one declared settings action with the form's public and secret values."""
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            raise PluginNotFound(plugin_id)
+        if not loaded.running:
+            raise data_mod.PluginDataError(
+                f"plugin {plugin_id!r} is {loaded.state}; its actions cannot run")
+        spec = loaded.manifest.settings
+        if spec is None:
+            raise data_mod.PluginDataError(
+                f"plugin {plugin_id!r} declares no settings actions")
+        action = spec.action(action_key)
+        if action is None:
+            raise data_mod.PluginDataError(
+                f"plugin {plugin_id!r} has no action {action_key!r}")
+        handlers = list(loaded.handlers.get(f"action:{action_key}", []))
+        if not handlers:
+            raise data_mod.PluginDataError(
+                f"plugin {plugin_id!r} registers no handler for action {action_key!r}")
+        if values is None:
+            values = {}
+        if not isinstance(values, dict):
+            raise data_mod.PluginDataError("action values must be an object")
+        data = self.data_for(plugin_id)
+        public_values: dict = {}
+        secret_values: dict = {}
+        for name in action.fields:
+            field = spec.field(name)
+            if field is None:
+                continue
+            if field.is_secret:
+                raw = values.get(name)
+                if raw is None or raw == "":
+                    secret = await asyncio.to_thread(data.secret, name, strict=True)
+                else:
+                    secret = manifest_mod.validate_value(field, raw)
+                    diagnostics.register_plugin_secret(secret)
+                secret_values[name] = secret
+            else:
+                raw = values[name] if name in values else await asyncio.to_thread(data.get, name)
+                if raw is None and not field.required:
+                    public_values[name] = None
+                else:
+                    public_values[name] = manifest_mod.validate_value(field, raw)
+        payload = {"values": public_values, "secrets": secret_values}
+        result = None
+        for handler in handlers:
+            try:
+                result = await self._invoke(handler, payload, self.action_timeout)
+            except TimeoutError:
+                message = f"Action {action_key!r} timed out after {self.action_timeout:g}s"
+                log.warning("[Plugins] %s: %s", loaded.id, message)
+                return {"ok": False, "message": message}
+            except Exception as e:
+                message = diagnostics.redact(f"{type(e).__name__}: {e}")
+                log.warning("[Plugins] %s: action %s failed: %s",
+                            loaded.id, action_key, message)
+                return {"ok": False, "message": message}
+        if result is None:
+            return {"ok": True, "message": ""}
+        if not isinstance(result, dict):
+            raise data_mod.PluginDataError(
+                f"action {action_key!r} returned {type(result).__name__}; "
+                'expected {"ok": bool, "message": str}')
+        ok = result.get("ok", True)
+        message = result.get("message", "")
+        if not isinstance(ok, bool):
+            raise data_mod.PluginDataError(f"action {action_key!r} returned a non-bool ok")
+        if not isinstance(message, str):
+            raise data_mod.PluginDataError(f"action {action_key!r} returned a non-string message")
+        return {"ok": ok, "message": message}
 
     # ── activation ───────────────────────────────────────────────────────────
 
@@ -698,6 +878,8 @@ class Core:
         self.prints = PrintsAPI(self)
         self.printers = PrintersAPI(self)
         self.tasks = TasksAPI(self)
+        self.settings = SettingsAPI(self)
+        self.storage = StorageAPI(self)
 
     def on(self, name: str, handler):
         """Register a handler for one signal. The only core→plugin path."""
@@ -851,7 +1033,87 @@ class TasksAPI:
         return task
 
 
+class SettingsAPI:
+    """A plugin's declared public settings and write-only secrets."""
+
+    def __init__(self, core: Core):
+        self._core = core
+        self._data = data_mod.PluginData(core.plugin_id, core._loaded.manifest.settings)
+
+    def get(self, key: str):
+        self._core._check()
+        return self._data.get(key)
+
+    def all(self) -> dict:
+        self._core._check()
+        return self._data.all()
+
+    def set(self, key: str, value) -> None:
+        self._core._check()
+        self._data.set_public(key, value)
+        # The plugin knows what it wrote; other plugins may care.
+        self._core._host.schedule_settings_changed(
+            self._core.plugin_id, [key], exclude=self._core.plugin_id)
+
+    def secret(self, key: str) -> str | None:
+        self._core._check()
+        return self._data.secret(key)
+
+    def set_secret(self, key: str, value: str | None) -> None:
+        self._core._check()
+        self._data.set_secret(key, value)
+
+
+class StorageAPI:
+    """The plugin's own bounded KV store and files namespace."""
+
+    def __init__(self, core: Core):
+        self._core = core
+        self._data = data_mod.PluginData(core.plugin_id, core._loaded.manifest.settings)
+
+    def get(self, key: str, default=None):
+        self._core._check()
+        return self._data.storage_get(key, default)
+
+    def set(self, key: str, value) -> None:
+        self._core._check()
+        self._data.storage_set(key, value)
+
+    def delete(self, key: str) -> None:
+        self._core._check()
+        self._data.storage_delete(key)
+
+    def keys(self, prefix: str = "") -> list[str]:
+        self._core._check()
+        return self._data.storage_keys(prefix)
+
+    def path(self, name: str) -> Path:
+        self._core._check()
+        return self._data.storage_path(name)
+
+
 # ── helpers ─────────────────────────────────────────────────────────────────
+
+def _version_key(value: object):
+    """A small ordering helper for the downgrade record (the plugin still gets
+    lifecycle:upgrade and decides what to do). Numeric dotted versions compare
+    numerically; a pre-release suffix sorts before the release."""
+    if not isinstance(value, str):
+        return ((), 0, "")
+    base = value.split("+", 1)[0]
+    main, _, pre = base.partition("-")
+    parts = []
+    for piece in main.split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    return (tuple(parts), 0 if pre else 1, pre)
+
+
+def _is_downgrade(old: object, new: object) -> bool:
+    return _version_key(new) < _version_key(old)
+
 
 def _refuse_forbidden_imports(m: manifest_mod.Manifest) -> None:
     """The import check the draft asks the loader to enforce (§10)."""

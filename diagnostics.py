@@ -44,6 +44,29 @@ _LONG_TOKEN = re.compile(r"\b[0-9A-Za-z_\-]{24,}\b")
 _COOKIE = re.compile(r"(?i)(token|cookie|authorization|api[_-]?key|password|access[_-]?code)(\"?\s*[:=]\s*\"?)[^\s\"',;}]+")
 _SENSITIVE_ATTR_KEYS = ("serial", "mainboard", "hostname", "mac", "uuid", "sn")
 
+# Literal plugin secret values (at most 4096 each) registered by the plugin
+# host when they are decrypted or typed into a settings form. Short values are
+# refused by the settings contract (minimum 6 characters) and never registered:
+# replacing every "123" in a report would redact ordinary numbers and words.
+# Kept here as a set the host adds to, so diagnostics does not import plugins.
+_plugin_secrets: set[str] = set()
+_plugin_secrets_lock = threading.Lock()
+MIN_SECRET_LENGTH = 6
+
+
+def register_plugin_secret(value: str | None) -> None:
+    """Make a plugin secret literal part of the report/record redaction."""
+    if not isinstance(value, str) or len(value) < MIN_SECRET_LENGTH:
+        return
+    with _plugin_secrets_lock:
+        _plugin_secrets.add(value)
+
+
+def clear_plugin_secrets() -> None:
+    """Forget registered plugin secrets (tests call this between cases)."""
+    with _plugin_secrets_lock:
+        _plugin_secrets.clear()
+
 
 class _Tee:
     """Wraps a text stream, keeping a copy of every complete line."""
@@ -83,7 +106,8 @@ def recent_log_lines() -> list:
 def _known_secrets() -> list:
     """Literal values that must never appear in a report, longest first so
     a value that contains another one is replaced whole."""
-    secrets = set()
+    with _plugin_secrets_lock:
+        secrets = set(_plugin_secrets)
     for p in list(state.printers.values()):
         for v in (p.ip, p.access_code, p.mainboard_id, p.name):
             if v and len(str(v)) >= 3:

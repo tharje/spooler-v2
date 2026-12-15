@@ -41,6 +41,14 @@ log = logging.getLogger(__name__)
 
 BACKUP_DIR = DATA_DIR / "backups"
 
+# Plugin data layout (#144 §7). Kept here as plain names so backup.py does not
+# import the plugin host/data modules (prints imports backup, the host imports
+# prints: importing plugins here would close a cycle).
+PLUGIN_DATA_DIRNAME = "plugin-data"
+PLUGIN_INSTANCE_KEY = "instance.key"
+PLUGIN_FILES_DIR = "files"
+PLUGIN_MAX_FILES_BYTES = 50 * 1024 * 1024
+
 # The SQLite store is a binary file and is snapshotted with VACUUM INTO instead
 # of copied as-is (a live WAL file is not a consistent copy).
 STORE_NAME = "spooler.db"
@@ -72,6 +80,7 @@ BACKUP_FILES = [
     "gcode_meta.json",            # what the slicer wrote in files sent from Spooler (filament estimates)
     "queue/queue.json",           # the print queue: jobs, projects, notes, priorities, due dates, references
     "requests/requests.json",     # print requests
+    "instance.key",               # plugin-secret key (omitted by "Include plugin secrets")
 ]
 
 # Large content, only in a backup made with include_files: (pattern, what it is).
@@ -98,7 +107,7 @@ BACKUP_EXCLUDED = {
     ".last_daily_backup": "marker for the daily backup",
     "cc2_serial_*.txt": "a CC2's serial number, asked from the printer again when missing",
     "plugins/": "installed plugin code, put there by hand; reinstall it after a restore "
-                "(plugin data joins the backup with the storage contract, #144 round two)",
+                "(plugin-data/ and instance.key are backed up)",
 }
 
 
@@ -123,8 +132,57 @@ def _optional_present() -> list:
     return found
 
 
+_PLUGIN_ID_RE = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])")
+
+
+def _plugin_data_name(name) -> bool:
+    """A member under plugin-data/<id>/ (settings/secrets/storage or files/...)."""
+    if not isinstance(name, str) or "\\" in name or "\x00" in name:
+        return False
+    parts = name.split("/")
+    if len(parts) < 3 or parts[0] != "plugin-data" or not _PLUGIN_ID_RE.fullmatch(parts[1]):
+        return False
+    if len(parts) == 3:
+        return parts[2] in ("settings.json", "secrets.json", "storage.json")
+    if parts[2] != "files" or len(parts) < 4:
+        return False
+    return all(part not in ("", ".", "..") for part in parts[3:])
+
+
 def _known(name) -> bool:
-    return name in BACKUP_FILES or _optional_match(name)
+    return (name in BACKUP_FILES or _optional_match(name)
+            or name == PLUGIN_INSTANCE_KEY or _plugin_data_name(name))
+
+
+def _plugin_data_present() -> list[str]:
+    """Every file under DATA_DIR/plugin-data with a safe backup member name."""
+    root = DATA_DIR / PLUGIN_DATA_DIRNAME
+    if not root.is_dir():
+        return []
+    found = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        name = path.relative_to(DATA_DIR).as_posix()
+        if _plugin_data_name(name):
+            found.append(name)
+    return found
+
+
+def _plugin_files_total(plugin_id: str) -> int:
+    root = DATA_DIR / PLUGIN_DATA_DIRNAME / plugin_id / PLUGIN_FILES_DIR
+    if not root.is_dir():
+        return 0
+    total = 0
+    for path in root.rglob("*"):
+        try:
+            if path.is_file() and not path.is_symlink():
+                total += path.stat().st_size
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            raise RuntimeError(f"Cannot measure plugin {plugin_id!r} files/: {e}") from e
+    return total
 
 # Fields inside specific files to redact when a backup is created without
 # secrets. Printer access codes are the only credential-shaped data in the
@@ -188,25 +246,37 @@ def _remove_store_files() -> None:
     (DATA_DIR / STORE_NAME).unlink(missing_ok=True)
 
 
-def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_files: bool = False) -> dict:
+def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_files: bool = False,
+                      include_plugin_secrets: bool = True) -> dict:
     """Write a backup zip to dest_path. Returns the manifest dict written.
 
     Streamed to disk via a temp file and zipfile's own chunked I/O rather
     than building the archive in memory, as include_files can add large
     files (g-code, pictures). Those are written from disk as they are.
+
+    ``include_plugin_secrets=False`` leaves out ``instance.key`` so the
+    encrypted plugin secrets cannot be decrypted after a restore; every one
+    then has to be entered again. ``plugin-data/<id>/files`` is included in
+    every backup, capped at 50 MiB per plugin: an over-cap folder is left out
+    of the zip (with a manifest ``skipped`` note and a warning) so one plugin
+    cannot stop automatic backups or a restore.
     """
     manifest: dict[str, Any] = {
         "spooler_version": current_version(),
         "created_at":      time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "includes_secrets": include_secrets,
+        "includes_plugin_secrets": include_plugin_secrets,
         "includes_files": include_files,
         "files": [],
+        "skipped": [],
     }
     tmp_fd, tmp_name = tempfile.mkstemp(dir=dest_path.parent, prefix=".backup.", suffix=".zip.tmp")
     os.close(tmp_fd)
     try:
         with zipfile.ZipFile(tmp_name, "w", zipfile.ZIP_DEFLATED) as zf:
             for name in BACKUP_FILES:
+                if name == PLUGIN_INSTANCE_KEY and not include_plugin_secrets:
+                    continue
                 if name == STORE_NAME:
                     snapshot = _store_snapshot(dest_path.parent)
                     if snapshot is None:
@@ -222,10 +292,34 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
                 if not path.exists():
                     continue
                 raw = path.read_bytes()
-                if not include_secrets:
+                if not include_secrets and name != PLUGIN_INSTANCE_KEY:
                     raw = _redact(name, raw)
                 zf.writestr(name, raw)
                 manifest["files"].append({"name": name, "sha256": _sha256(raw)})
+            plugin_names = _plugin_data_present()
+            over_cap: set[str] = set()
+            for plugin_id in sorted({name.split("/")[1] for name in plugin_names}):
+                if _plugin_files_total(plugin_id) > PLUGIN_MAX_FILES_BYTES:
+                    over_cap.add(plugin_id)
+                    if PLUGIN_MAX_FILES_BYTES % (1024 * 1024) == 0:
+                        limit = f"{PLUGIN_MAX_FILES_BYTES // (1024 * 1024)} MiB"
+                    else:
+                        limit = f"{PLUGIN_MAX_FILES_BYTES} bytes"
+                    reason = f"over {limit}"
+                    skipped_name = f"{PLUGIN_DATA_DIRNAME}/{plugin_id}/{PLUGIN_FILES_DIR}/"
+                    manifest["skipped"].append({"name": skipped_name, "reason": reason})
+                    log.warning("[Backup] Skipped plugin %s files/: %s", plugin_id, reason)
+            for name in plugin_names:
+                plugin_id = name.split("/")[1]
+                if plugin_id in over_cap and name.split("/")[2:3] == [PLUGIN_FILES_DIR]:
+                    continue
+                path = DATA_DIR / name
+                h = hashlib.sha256()
+                with open(path, "rb") as src, zf.open(name, "w", force_zip64=True) as dst:
+                    for chunk in iter(lambda: src.read(1 << 20), b""):
+                        h.update(chunk)
+                        dst.write(chunk)
+                manifest["files"].append({"name": name, "sha256": h.hexdigest()})
             if include_files:
                 for name in _optional_present():
                     path = DATA_DIR / name
@@ -367,18 +461,27 @@ def restore_from_zip(zip_path: Path) -> dict:
                         continue          # validated above and swapped in below
                     dest = DATA_DIR / name        # name matched BACKUP_FILES or a strict pattern
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    if name in BACKUP_FILES:
+                    if name in BACKUP_FILES or name == PLUGIN_INSTANCE_KEY or (
+                            _plugin_data_name(name) and name.split("/")[2:3] != ["files"]):
                         # Every file here is this instance's own credentials/identity
-                        # (auth hash, printer access codes, VAPID private key, ...) --
-                        # restore must not leave any of them world-readable, same as
-                        # when they're first written outside of a restore.
-                        _atomic_write(dest, zf.read(name).decode("utf-8"), mode=0o600)
+                        # (auth hash, printer access codes, VAPID private key, plugin
+                        # settings/secrets/instance key) -- restore must not leave any
+                        # of them world-readable, same as when they're first written.
+                        _atomic_write(dest, zf.read(name), mode=0o600)
                     else:
                         tmp = dest.with_name(dest.name + ".restoring")
                         with zf.open(name) as src, open(tmp, "wb") as out:
                             for chunk in iter(lambda: src.read(1 << 20), b""):
                                 out.write(chunk)
                         os.replace(tmp, dest)
+
+                # A backup made without "Include plugin secrets" carries the
+                # encrypted secrets.json but not instance.key. Leave no current
+                # key behind to decrypt them: every secret must be set again.
+                if (PLUGIN_INSTANCE_KEY not in names
+                        and any(_plugin_data_name(n) and n.endswith("/secrets.json")
+                                for n in names)):
+                    (DATA_DIR / PLUGIN_INSTANCE_KEY).unlink(missing_ok=True)
 
                 if restoring_store or legacy_only:
                     # Nothing may reopen the old database while its file

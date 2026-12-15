@@ -702,6 +702,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self._handle_my_channels_get()
         elif self.path == "/api/features":
             self._json(describe_all_features())
+        elif (self.path.split("?")[0].startswith("/api/plugins/")
+              and self.path.split("?")[0].endswith("/settings")):
+            if self._require("settings.manage"):
+                path = self.path.split("?")[0]
+                rest = path[len("/api/plugins/"):-len("/settings")]
+                if "/" in rest or not rest:
+                    self._json({"error": "Not found"}, 404)
+                else:
+                    self._handle_plugin_settings_get(urllib.parse.unquote(rest))
         elif self.path.split("?")[0] == "/api/diagnostics":
             self._handle_diagnostics()
         elif self.path == "/api/integrations":
@@ -835,6 +844,16 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         if self.path == "/api/features":
             if self._require("settings.manage"):
                 self._handle_patch_features()
+            return
+        plugin_settings = self.path.split("?")[0]
+        if (plugin_settings.startswith("/api/plugins/")
+                and plugin_settings.endswith("/settings")):
+            if self._require("settings.manage"):
+                rest = plugin_settings[len("/api/plugins/"):-len("/settings")]
+                if "/" in rest or not rest:
+                    self._json({"error": "Not found"}, 404)
+                else:
+                    self._handle_plugin_settings_patch(urllib.parse.unquote(rest))
             return
         if self.path == "/api/integrations":
             if self._require("settings.manage"):
@@ -1004,6 +1023,18 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         elif self.path == "/api/restore":
             if self._require("backup.manage"):
                 self._handle_restore()
+        elif (self.path.split("?")[0].startswith("/api/plugins/")
+              and "/actions/" in self.path.split("?")[0]):
+            if self._require("settings.manage"):
+                path = self.path.split("?")[0]
+                rest = path[len("/api/plugins/"):]
+                plugin_id, _, action_key = rest.partition("/actions/")
+                if (not plugin_id or not action_key or "/" in plugin_id
+                        or "/" in action_key):
+                    self._json({"error": "Not found"}, 404)
+                else:
+                    self._handle_plugin_action(urllib.parse.unquote(plugin_id),
+                                               urllib.parse.unquote(action_key))
         elif proxy_spoolman_enabled() and self.path.startswith("/api/v1/"):
             self._proxy_spoolman_ui("POST", self.path, self._read_body())
         elif self.path.startswith("/api/spoolman"):

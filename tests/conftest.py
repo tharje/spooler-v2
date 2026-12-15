@@ -15,6 +15,7 @@ import features
 import gcode
 import job_queue
 import control
+import diagnostics
 import persistence
 import prints
 import push
@@ -80,6 +81,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "tray_choices", {})
     monkeypatch.setattr(prints, "_subscribers", [])
     records.reset()
+    diagnostics.clear_plugin_secrets()
     monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
     monkeypatch.setattr(spoolman, "_spool_snapshot", {})
     monkeypatch.setattr(spoolman, "_spool_snapshot_at", 0.0)

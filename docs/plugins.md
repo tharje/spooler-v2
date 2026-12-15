@@ -1,11 +1,10 @@
 # Writing a plugin
 
-> Round one of the plugin contract (issue #144). UI slots, settings, secrets,
-> notifications and plugin storage are reviewed separately and are not part of
-> `api_version` 1 yet (`core.storage` arrives with them); HTTP routes belong to
-> the transport work (#184), so `core.http` is not here either. A manifest
-> declaring `[settings]`, `[[ui]]` or `[notify]` is refused with that reason
-> rather than loaded half-way.
+> The plugin contract (issue #144). Settings, secrets and plugin storage (§7)
+> are in `api_version` 1. UI slots and notifications (`[[ui]]`, `[notify]`)
+> are reviewed separately; HTTP routes belong to the transport work (#184), so
+> `core.http` is not here either. A manifest declaring `[[ui]]` or `[notify]`
+> is refused with that reason rather than loaded half-way.
 
 A plugin is a directory under `DATA_DIR/plugins/<id>/` with a `plugin.toml` and a
 Python entry module. Spooler validates the manifest, orders plugins by what they
@@ -103,6 +102,167 @@ static `import`/`from ... import` of the modules in `FORBIDDEN_IMPORTS`
 and driver modules, and more), but `importlib.import_module`, `__import__` or
 `sys.modules` can get past it, and so can `core._host`. Treat the plugin
 directory as trusted code; the check stops accidents, not an attacker.
+
+## Settings
+
+A plugin declares its settings form in `plugin.toml` under `[settings]`.
+Fields are validated by the core; the browser form (`GET
+/api/plugins/<id>/settings`) receives their declaration order, groups and
+`visible_if` conditions as rendering hints, never a secret value.
+
+```toml
+[settings]
+schema = 1
+
+[[settings.groups]]
+key = "connection"
+label = "Connection"
+
+[[settings.fields]]
+key = "url"
+type = "url"                 # string | url | int | float | bool | choice | password
+label = "Server URL"
+placeholder = "https://..."
+required = true
+group = "connection"
+
+[[settings.fields]]
+key = "mode"
+type = "choice"
+label = "Mode"
+choices = ["simple", "advanced"]
+default = "simple"
+
+[[settings.fields]]
+key = "timeout"
+type = "int"
+label = "Timeout (s)"
+default = 10
+min = 1
+max = 300
+visible_if = [{ field = "mode", equals = "advanced" }]
+
+[[settings.fields]]
+key = "token"
+type = "password"
+label = "API token"
+required = true
+group = "connection"
+
+[settings.actions.test]
+label = "Test connection"
+fields = ["url", "token"]
+```
+
+- Field and group keys match `[a-z][a-z0-9_]{0,39}`. A `choice` field has
+  1–32 unique choices; `min`/`max` apply to `int`/`float`; a `url` default or
+  value must be `http://` or `https://` (an optional field may be empty).
+- A `password` field cannot declare a default. `visible_if` conditions
+  (`{field, equals}` or `{field, in = [...]}`) may only read declared public
+  fields, and all conditions must hold.
+- Limits: 48 fields, 12 groups, 32 password fields, labels 60 characters,
+  help/description 300, action labels 40. Unknown keys and duplicate keys are
+  refused with the field named.
+- `core.settings.get(key)` returns a public value (stored value, else its
+  default; `None` for a password field). `all()` returns every public field.
+  `core.settings.set(key, value)` validates and writes a public field without
+  sending `lifecycle:settings_changed` back to the plugin that called it.
+- `core.settings.secret(key)` returns a decrypted secret or `None` when it is
+  unset or cannot be decrypted; `core.settings.set_secret(key, value)` encrypts
+  and writes it, and `None`/`""` deletes it. Only `password` fields are
+  allowed.
+- The browser writes through `PATCH /api/plugins/<id>/settings` (permission
+  `settings.manage`) with `{"values": {...}, "clear": [...]}`. A blank password
+  value means "leave unchanged"; a key in `clear` removes a stored public
+  value (back to its default) or deletes a secret. A successful change
+  dispatches `lifecycle:settings_changed` with `{"plugin_id", "keys"}` — key
+  names only (a secret's name included, so the plugin knows to re-read it),
+  never a value.
+- Action buttons (`[settings.actions.<key>]`) call `core.on("action:<key>",
+  handler)` with `{"values": {...}, "secrets": {...}}` for the fields named in
+  the action. A password left blank passes the saved value; a typed value is
+  passed as the new, unsaved value (and registered with the diagnostics
+  scrubber). An optional public field with no value passes `None`. The handler
+  may return `{"ok": bool, "message": str}`; the page shows it. The HTTP route
+  is `POST /api/plugins/<id>/actions/<key>` (same permission); returning `None`
+  becomes `{"ok": true, "message": ""}`. Actions have a 15 s deadline and a
+  timeout or exception comes back as `{"ok": false, "message": "..."}`; it
+  does not count toward the plugin's failure breaker or disable it.
+- `GET /api/plugins/<id>/settings` exposes the form metadata. A disabled plugin's
+  view still carries its state and `error`, so the page can say why it is not
+  running. Settings are stored in `DATA_DIR/plugin-data/<id>/settings.json`;
+  values for fields the current manifest no longer declares are preserved so
+  a downgrade does not delete them.
+
+`core.settings.*` and `core.storage.*` are synchronous and each write fsyncs
+its file; call them from a sync handler, or wrap them in `asyncio.to_thread`
+for frequent writes from an async handler.
+
+### Secrets
+
+`DATA_DIR/plugin-data/<id>/secrets.json` (mode `0600`) holds one encrypted
+envelope per secret:
+
+```json
+{"token": {"v": 1, "nonce": "<base64 12 bytes>", "ct": "<base64 ciphertext+tag>"}}
+```
+
+A random 32-byte instance key lives at `DATA_DIR/instance.key` (mode `0600`)
+and is created atomically (`O_CREAT | O_EXCL`) on the first secret write. Each
+plugin's key is `HKDF-SHA256(instance_key, salt=SHA256(plugin_id),
+info="spooler/plugin-secrets/v1")`; values use AES-256-GCM with a fresh
+12-byte nonce and AAD `"<plugin_id>:<key>:v1"`. A value copied to another
+plugin or key fails to decrypt. Secret values are at least 6 characters and at
+most 4096 bytes; shorter values are refused because literal redaction would
+otherwise replace ordinary words in a report.
+
+Secrets are never returned to the browser (a saved one shows `{"set": true}`
+with a Clear button). Decrypted values, values typed into a test action and
+values set through the API are registered with the diagnostics scrubber, which
+redacts them from records, the log tee and the report. A failed decrypt is an
+actionable error ("the instance key changed or the value is damaged; set it
+again"), never a crash, and the ciphertext is never logged. Deleting
+`instance.key` gives every secret that state; there is no automatic re-encryption.
+
+**Threat model:** this protects against casual reading of files, secrets leaking
+into logs/reports/bug reports, and secrets reaching the browser. It does not
+protect against root, the `DATA_DIR` owner, or a stolen backup that includes
+the key. Per-plugin keys keep plugins from reading each other's secrets *by
+accident*, not on purpose: a plugin is trusted code in the same process and
+can read `instance.key`. Do not treat this as isolation between plugins. The
+core does not police how a plugin uses a secret in its own code; the
+diagnostics scrubber is the boundary for secrets that would otherwise leave in
+a report, record or log.
+
+### Storage
+
+`core.storage` is a per-plugin namespace in `DATA_DIR/plugin-data/<id>/`:
+
+- `get(key, default=None)`, `set(key, value)`, `delete(key)`, `keys(prefix="")`
+  use `storage.json`. Keys match `[a-z0-9][a-z0-9_.-]{0,63}` and values must be
+  JSON-serialisable. Reads return deep copies. `storage.json` is capped at 1 MiB
+  per plugin and one value at 64 KiB; exceeding either is an actionable error,
+  never a silent trim.
+- `path(name)` returns a path in `plugin-data/<id>/files/` for binary or larger
+  data, refusing traversal and any symlink that leaves the namespace. The
+  folder itself is not size-capped by the core; a backup leaves it out when it
+  exceeds 50 MiB, is not stopped by that plugin, and records the skip in its
+  manifest and log.
+- Writes are atomic and serialised per plugin. `plugins/` (code) is not backed
+  up; `plugin-data/` and `instance.key` are.
+
+### Upgrades, downgrades and uninstall
+
+Replacing `plugins/<id>/` never touches `plugin-data/<id>/`. Any version change
+delivers `lifecycle:upgrade` with `{from, version}`; the plugin decides what to
+do (the host does not parse semver for policy). A lower version is also
+recorded as a `plugin/downgraded` diagnostics record so it is visible without
+the log. Uninstall keeps the data namespace; deleting it is an explicit
+`remove_data` choice, never implied by removing the code files.
+
+`plugin-data/` and `instance.key` travel in backups; the **Include plugin
+secrets** checkbox (on by default) decides whether the key goes with them.
+Without the key a restore forces every secret to be entered again.
 
 ## Try it
 

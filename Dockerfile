@@ -14,7 +14,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir websockets==17.1 aiomqtt bcrypt pywebpush
+RUN pip install --no-cache-dir websockets==17.1 aiomqtt bcrypt pywebpush cryptography==50.0.2
 
 # Glob rather than an explicit file list -- an explicit list silently drops
 # new top-level modules when one is added and this file isn't updated to
