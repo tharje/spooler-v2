@@ -8,6 +8,9 @@
 /** How long the window may be out of focus before the feed is opened again on return (s). */
 export const AWAY_S = 10;
 
+/** Two return events this close together (focus and pageshow, in either order) are one return (s). */
+export const SAME_RETURN_S = 1;
+
 export type FeedEvent = 'hidden' | 'visible' | 'blur' | 'focus' | 'pageshow';
 
 export interface Feed {
@@ -17,10 +20,19 @@ export interface Feed {
 	generation: number;
 	/** When the window lost focus (s), or null while it has it. */
 	blurredAt: number | null;
+	/** When the stream was last opened again (s), so one return opens it only once. */
+	reconnectedAt: number | null;
 }
 
 export function startFeed(visible: boolean): Feed {
-	return { show: visible, generation: 0, blurredAt: null };
+	return { show: visible, generation: 0, blurredAt: null, reconnectedAt: null };
+}
+
+/** Show the stream and open it again, unless it was just opened again for this same return. */
+function reconnect(f: Feed, now: number): Feed {
+	const again = f.reconnectedAt !== null && now - f.reconnectedAt < SAME_RETURN_S;
+	if (again) return { ...f, show: true, blurredAt: null };
+	return { show: true, generation: f.generation + 1, blurredAt: null, reconnectedAt: now };
 }
 
 export function nextFeed(f: Feed, ev: FeedEvent, now: number): Feed {
@@ -29,19 +41,19 @@ export function nextFeed(f: Feed, ev: FeedEvent, now: number): Feed {
 			return { ...f, show: false };
 		case 'visible':
 			// Coming back from hidden always reconnects; the focus that follows then finds nothing to do.
-			return f.show ? f : { show: true, generation: f.generation + 1, blurredAt: null };
+			return f.show ? f : reconnect(f, now);
 		case 'blur':
 			return f.blurredAt === null ? { ...f, blurredAt: now } : f;
 		case 'focus': {
 			const away = f.blurredAt !== null && now - f.blurredAt >= AWAY_S;
-			return { ...f, blurredAt: null, generation: away && f.show ? f.generation + 1 : f.generation };
+			return away && f.show ? reconnect(f, now) : { ...f, blurredAt: null };
 		}
 		case 'pageshow':
-			return { ...f, show: true, generation: f.generation + 1 };
+			return reconnect(f, now);
 	}
 }
 
 /** The stream's address: a new one after each reconnect, so the browser opens it afresh. */
 export function feedSrc(src: string, f: Feed): string {
-	return f.generation ? `${src}${src.includes('?') ? '&' : '?'}r=${f.generation}` : src;
+	return f.generation ? `${src}${src.includes('?') ? '&' : '?'}reconnect=${f.generation}` : src;
 }

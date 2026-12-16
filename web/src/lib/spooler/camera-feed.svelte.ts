@@ -1,10 +1,15 @@
 // The page-wide camera feed state (#318): the browser events that drop and reopen
 // every card's camera stream. The rules are in camera-feed.ts.
-import { nextFeed, startFeed, type Feed, type FeedEvent } from './camera-feed';
+import { feedSrc, nextFeed, startFeed, type Feed, type FeedEvent } from './camera-feed';
 
 class CameraFeed {
 	feed = $state<Feed>(startFeed(true));
 	#started = false;
+
+	/** The address to show a camera at right now, or null while the tab is hidden. */
+	srcFor(src: string | null): string | null {
+		return src && this.feed.show ? feedSrc(src, this.feed) : null;
+	}
 
 	start() {
 		if (this.#started || typeof document === 'undefined') return;
@@ -19,4 +24,5 @@ class CameraFeed {
 	}
 }
 
+export { CameraFeed };
 export const cameraFeed = new CameraFeed();
