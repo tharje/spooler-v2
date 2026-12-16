@@ -132,9 +132,14 @@ export function timeLeft(p: Printer): number {
  *  clock starts, for the start dialog: "+ ~9m to get ready". Null until the printer
  *  has a few prints to learn it from (#315). */
 export function readyText(p: Printer, leveling: boolean): string | null {
-	const w = p.warmup;
-	const s = (leveling ? w?.levelled : w?.plain) ?? w?.any;
+	const s = readySeconds(p, leveling);
 	return s ? `+ ~${Math.max(1, Math.round(s / 60))}m to get ready` : null;
+}
+
+/** The learned seconds to get ready, with or without levelling; null until known. */
+export function readySeconds(p: Printer, leveling: boolean): number | null {
+	const w = p.warmup;
+	return (leveling ? w?.levelled : w?.plain) ?? w?.any ?? null;
 }
 
 /** How the print keeps to the slicer's plan: "on schedule" within 5 %. */

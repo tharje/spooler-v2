@@ -46,6 +46,13 @@ def wire() -> None:
     _wire_records()
     _wire_canvas_autolink()
     _wire_filament_check()
+    _wire_planned()
+
+
+def _wire_planned() -> None:
+    """A planned start (#313) is called off when another print starts on its printer."""
+    import planned
+    planned.wire()
 
 
 _bridge_hook_removers: list = []     # this channel's listeners, taken back on re-wire

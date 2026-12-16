@@ -11,6 +11,7 @@ import asyncio
 import config
 import diagnostics
 import job_queue
+import planned
 import json
 import re
 import notifiers
@@ -528,6 +529,49 @@ class AdminMixin(HandlerBase):
         except Exception as e:
             log.warning(f"[Queue] confirm failed for {printer_id}: {e}")
             self._json({"error": f"Could not start the print: {e}"}, 500)
+
+    def _handle_planned(self, method: str):
+        """POST /api/planned/<printer id> {filename | job_id, print_opts?, start_at, finish_at?}
+        plans a start (#313): the plate is clear, start it then. DELETE calls the plan off.
+        The browser has turned a "finish by" into start_at already."""
+        printer_id = urllib.parse.unquote(self.path.split("?")[0][len("/api/planned/"):])
+        printer = state.printers.get(printer_id)
+        if printer is None or not self._can_see_printer(printer_id):
+            self._json({"error": "Printer not found"}, 404)
+            return
+        if method == "DELETE":
+            plan = planned.remove(printer_id)
+            if plan is not None:
+                log.info(f"[Planned] {plan.filename} on {printer.name} cancelled by {current_user(self) or '?'}")
+            self._json({"ok": True})
+            return
+        try:
+            body = json.loads(self._read_body() or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+            filename = str(body.get("filename") or "").strip()
+            job_id = body.get("job_id") if isinstance(body.get("job_id"), str) else None
+            start_at = float(body["start_at"])
+            finish_at = float(body["finish_at"]) if body.get("finish_at") is not None else None
+        except (ValueError, TypeError, KeyError):
+            self._json({"error": "Bad request"}, 400)
+            return
+        if filename and ".." in filename.replace("\\", "/").split("/"):
+            self._json({"error": "Bad filename"}, 400)
+            return
+        if printer.to_dict().get("state") not in planned.FREE:
+            self._json({"error": "The printer is busy. Plan a start once it is free and the plate is clear."}, 400)
+            return
+        plan = planned.Plan(printer_id=printer_id, filename=filename, job_id=job_id,
+                            print_opts=job_queue.clean_print_opts(body.get("print_opts")),
+                            start_at=start_at, finish_at=finish_at, by=current_user(self) or "")
+        try:
+            planned.validate(plan, time.time())
+            planned.add(plan)
+        except planned.PlanError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        self._json({"ok": True, "planned": planned.view(printer_id)})
 
     @requires_feature("backup")
     def _handle_backup_download(self):

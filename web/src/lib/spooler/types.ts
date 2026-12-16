@@ -95,6 +95,8 @@ export type Printer = {
 	/** How long this printer takes to get ready before its own clock starts, learned from its
 	 *  recent prints (null until it has a few); while it gets ready, what is left of that and the
 	 *  time to the finish (#315). */
+	/** A print planned to start later on this printer (#313). */
+	planned?: { start_at: number; finish_at: number | null; filename: string; job_id: string | null; by: string } | null;
 	warmup?: {
 		levelled: number | null;
 		plain: number | null;

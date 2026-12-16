@@ -14,6 +14,7 @@ import time
 
 import eta
 import gcode
+import planned
 import warmup
 import state
 from capabilities import CONTROL_CAPABILITIES
@@ -570,6 +571,8 @@ class PrinterConnection:
             # starts, learned from recent prints ({levelled, plain, any}: seconds or
             # None), and while it gets ready, how much of that is still to come.
             "warmup":             self._warmup_view(pi),
+            # #313: a print planned to start later on this printer, or None.
+            "planned":            planned.view(self.id),
             # Canonical numeric state: protocol key differences end here.
             # Consumers (bridge now, future channels) read these keys and
             # own no per-protocol logic; the browser still reads the raw

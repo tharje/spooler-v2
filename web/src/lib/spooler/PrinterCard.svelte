@@ -4,7 +4,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
-	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb } from '@lucide/svelte';
+	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
@@ -12,6 +12,10 @@
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
 	import { ISSUES_URL } from './project';
+	import { plannedText } from './planned';
+	import { ask } from './confirm.svelte';
+	import { queueCall } from './queue-api';
+	import { toast } from 'svelte-sonner';
 	import { ago, badgeText, cameraSrc, doneAt, duration, paceText, timeLeft, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
 
 	// The card lays itself out from its own width: a wide card puts the camera beside the details,
@@ -31,6 +35,18 @@
 	const done = $derived(doneAt(p));
 	// While idle, the newest finished print for this printer (history is newest first).
 	const last = $derived(lastPrint(history.list, p.id));
+	// A print planned to start later here (#313), and whether this user may call it off.
+	const planned = $derived(plannedText(p));
+	const canStart = $derived(live.perms.includes('print.start') || !live.user);
+	async function cancelPlan() {
+		if (!(await ask({ title: 'Cancel the planned start?', description: `${p.planned?.filename.split('/').pop() ?? ''} · ${planned}`, action: 'Cancel start' }))) return;
+		try {
+			await queueCall('DELETE', `/api/planned/${encodeURIComponent(p.id)}`);
+			toast('Planned start cancelled');
+		} catch (e) {
+			toast.error((e as Error).message);
+		}
+	}
 	// The same finish time without the "Done " prefix: a flag icon says it.
 	const eta = $derived(done ? done.replace(/^Done /, '') : null);
 	// How the print keeps to the slicer's plan, when the finish comes from the file (#158).
@@ -241,6 +257,15 @@
 						<div class="h-1.5" aria-hidden="true"></div>
 						{@render statsRow('—', '—', Clock, '—')}
 					{/if}
+				</Card.Content>
+			{/if}
+			{#if planned}
+				<Card.Content class="border-t py-2.5">
+					<div class="flex items-center gap-2 text-sm">
+						<CalendarClock class="text-info size-4 shrink-0" aria-hidden="true" />
+						<span class="min-w-0 flex-1"><span class="font-medium">{planned}</span><span class="text-muted-foreground block truncate text-xs">{p.planned?.filename.split('/').pop()}</span></span>
+						{#if canStart}<Button size="xs" variant="secondary" aria-label="Cancel the planned start" onclick={cancelPlan}>Cancel</Button>{/if}
+					</div>
 				</Card.Content>
 			{/if}
 		</div>

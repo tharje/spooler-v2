@@ -890,6 +890,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             if self._require("maintenance"):
                 self._handle_service_delete()
             return
+        if self.path.startswith("/api/planned/"):
+            if self._require("print.start"):
+                self._handle_planned("DELETE")
+            return
         if self.path.startswith("/api/queue/"):
             self._handle_queue_delete()
             return
@@ -1020,6 +1024,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         elif self.path.startswith("/api/queue/") and self.path.endswith("/confirm"):
             if self._require("print.start"):
                 self._handle_queue_confirm()
+        elif self.path.startswith("/api/planned/"):
+            if self._require("print.start"):
+                self._handle_planned("POST")
         elif self.path == "/api/requests":
             self._handle_requests_create()
         elif self.path.startswith("/api/requests/") and self.path.split("?")[0].endswith("/files"):
