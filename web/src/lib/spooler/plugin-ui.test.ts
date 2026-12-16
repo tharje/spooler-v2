@@ -75,6 +75,24 @@ describe('the settings form (§7)', () => {
 		expect(settingsPatch(fields, { url: 'http://a', mode: 'simple', token: 'secret-1' }, ['mode'])).toEqual({ values: { token: 'secret-1' }, clear: ['mode'] });
 	});
 
+	it('leaves an untouched optional choice out, so saving does not send an empty choice (#323 review)', () => {
+		const fields = [f({ key: 'url', type: 'url', value: 'http://a' }), f({ key: 'mode', type: 'choice', choices: ['simple', 'advanced'] })];
+		// the form shows an unset choice as ''
+		expect(settingsPatch(fields, { url: 'http://a', mode: '' }, [])).toEqual({ values: {}, clear: [] });
+		expect(settingsPatch(fields, { url: 'http://b', mode: '' }, [])).toEqual({ values: { url: 'http://b' }, clear: [] });
+	});
+
+	it('clears a stored choice when — is picked, instead of sending an empty one (#323 review)', () => {
+		const fields = [f({ key: 'mode', type: 'choice', choices: ['simple', 'advanced'], value: 'simple' })];
+		expect(settingsPatch(fields, { mode: '' }, [])).toEqual({ values: {}, clear: ['mode'] });
+		expect(settingsPatch(fields, { mode: 'advanced' }, [])).toEqual({ values: { mode: 'advanced' }, clear: [] });
+	});
+
+	it('clears a stored number that was emptied, instead of sending null', () => {
+		const fields = [f({ key: 'timeout', type: 'int', value: 10 })];
+		expect(settingsPatch(fields, { timeout: '' }, [])).toEqual({ values: {}, clear: ['timeout'] });
+	});
+
 	it('turns a typed number back into a number', () => {
 		const fields = [f({ key: 'timeout', type: 'int', value: 10 }), f({ key: 'ratio', type: 'float', value: 0.5 })];
 		expect(settingsPatch(fields, { timeout: '20', ratio: '0.5' }, [])).toEqual({ values: { timeout: 20 }, clear: [] });

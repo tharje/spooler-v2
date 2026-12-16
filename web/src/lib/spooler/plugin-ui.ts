@@ -165,14 +165,18 @@ export function typed(field: SettingsField, v: unknown): Value {
 		const n = Number(v);
 		return Number.isFinite(n) ? n : (v as string);
 	}
+	// the form shows an unset choice as '': that is no value, never an empty choice
+	if (field.type === 'choice' && v === '') return null;
 	return v === undefined ? null : (v as Value);
 }
 
 /** The PATCH body: changed public values, typed passwords, and the keys to clear.
  *  A blank password means "leave it as it is"; a password typed after Clear is the
- *  new one, so it is sent and not cleared. */
+ *  new one, so it is sent and not cleared. A stored value emptied in the form (an
+ *  optional choice set to —, a number deleted) is cleared, never sent as null. */
 export function settingsPatch(fields: SettingsField[], form: Record<string, unknown>, clear: string[]): { values: Record<string, Value>; clear: string[] } {
 	const values: Record<string, Value> = {};
+	const emptied: string[] = [];
 	const typedSecret = (key: string) => typeof form[key] === 'string' && form[key] !== '';
 	for (const field of fields) {
 		if (!(field.key in form)) continue;
@@ -182,9 +186,11 @@ export function settingsPatch(fields: SettingsField[], form: Record<string, unkn
 		}
 		if (clear.includes(field.key)) continue;
 		const v = typed(field, form[field.key]);
-		if (v !== (field.value ?? null)) values[field.key] = v;
+		if (v === (field.value ?? null)) continue;
+		if (v === null) emptied.push(field.key);
+		else values[field.key] = v;
 	}
-	return { values, clear: clear.filter((key) => !(key in values)) };
+	return { values, clear: [...new Set([...clear, ...emptied])].filter((key) => !(key in values)) };
 }
 
 /** The values a settings action is run with: the form as it stands (saved or
