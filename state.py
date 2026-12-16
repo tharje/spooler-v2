@@ -66,6 +66,9 @@ filament_notices: dict[str, str] = {}
 # #315: per printer, how long it takes to get ready (warmup.py's view, read by
 # the printer's to_dict). Written only by warmup.py.
 warmups: dict[str, dict] = {}
+# #313: per printer, the print planned to start there later (planned.py's view,
+# read by the printer's to_dict). Written only by planned.py.
+planned: dict[str, dict] = {}
 
 # What the loaded spools have left now, during a print (#148): printer id ->
 # {str(spool id): grams}, only for spools the print is known to draw from.

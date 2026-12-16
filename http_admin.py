@@ -11,7 +11,10 @@ import asyncio
 import config
 import diagnostics
 import job_queue
+import planned
+import printer_actions
 import json
+import math
 import re
 import notifiers
 import notify
@@ -47,6 +50,25 @@ from spoolman import get_spoolman_db, get_spoolman_url, test_spoolman_connection
 log = logging.getLogger(__name__)
 
 
+
+
+# Why a printer can't get a planned start now (#313), by its state.
+_NOT_FREE = {
+    "offline": "The printer is offline. Plan a start once it is back.",
+    "error":   "The printer reports an error. Plan a start once it is cleared.",
+    "busy":    "The printer is busy. Plan a start once it is free and the plate is clear.",
+}
+
+
+def _time_field(v) -> float:
+    """A time from a request body: a finite number of seconds, or ValueError.
+    JSON lets NaN and Infinity through, and float() takes them."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("not a number")
+    f = float(v)
+    if not math.isfinite(f):
+        raise ValueError("not finite")
+    return f
 
 class AdminMixin(HandlerBase):
     @requires_feature("notify_webpush")
@@ -528,6 +550,53 @@ class AdminMixin(HandlerBase):
         except Exception as e:
             log.warning(f"[Queue] confirm failed for {printer_id}: {e}")
             self._json({"error": f"Could not start the print: {e}"}, 500)
+
+    def _handle_planned(self, method: str):
+        """POST /api/planned/<printer id> {filename | job_id, print_opts?, start_at, finish_at?}
+        plans a start (#313): the plate is clear, start it then. DELETE calls the plan off.
+        The browser has turned a "finish by" into start_at already."""
+        printer_id = urllib.parse.unquote(self.path.split("?")[0][len("/api/planned/"):])
+        printer = state.printers.get(printer_id)
+        if printer is None or not self._can_see_printer(printer_id):
+            self._json({"error": "Printer not found"}, 404)
+            return
+        if method == "DELETE":
+            plan = planned.remove(printer_id)
+            if plan is not None:
+                log.info(f"[Planned] {plan.filename} on {printer.name} cancelled by {current_user(self) or '?'}")
+            self._json({"ok": True})
+            return
+        raw = self._read_body()
+        if raw is None and int(self.headers.get("Content-Length", 0) or 0) > 0:
+            return      # refused (413) and answered already
+        try:
+            body = json.loads(raw or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+            filename = str(body.get("filename") or "").strip()
+            job_id = body.get("job_id") if isinstance(body.get("job_id"), str) else None
+            start_at = _time_field(body["start_at"])
+            finish_at = _time_field(body["finish_at"]) if body.get("finish_at") is not None else None
+        except (ValueError, TypeError, KeyError):
+            self._json({"error": "Bad request"}, 400)
+            return
+        if filename and printer_actions.bad_filename(filename):
+            self._json({"error": "Bad filename"}, 400)
+            return
+        st = printer.to_dict().get("state")
+        if st not in planned.FREE:
+            self._json({"error": _NOT_FREE.get(st, _NOT_FREE["busy"])}, 400)
+            return
+        plan = planned.Plan(printer_id=printer_id, filename=filename, job_id=job_id,
+                            print_opts=job_queue.clean_print_opts(body.get("print_opts")),
+                            start_at=start_at, finish_at=finish_at, by=current_user(self) or "")
+        try:
+            planned.validate(plan, time.time())
+            planned.add(plan)
+        except planned.PlanError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        self._json({"ok": True, "planned": planned.view(printer_id)})
 
     @requires_feature("backup")
     def _handle_backup_download(self):

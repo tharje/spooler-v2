@@ -307,6 +307,7 @@ import threading as _threading
 
 class _Printer:
     def __init__(self, behaviour):
+        self.id = "p1"
         self._pending_owner, self._pending_job_id = None, "stale"
         self._behaviour = behaviour
 
@@ -368,3 +369,15 @@ def test_one_upload_per_printer_at_a_time():
         assert (first, second, other) == (True, False, True)
     with uploads.reserved("p1") as again:
         assert again
+
+
+@pytest.mark.parametrize("start,ok,announced", [(False, True, True), (True, True, False), (False, False, False)])
+def test_a_file_sent_without_starting_it_is_announced(tmp_path, running_loop, monkeypatch, start, ok, announced):
+    # #313: a planned start on that printer can no longer count on its plate.
+    import state
+    seen = []
+    monkeypatch.setattr(state, "publish", lambda event, **kw: seen.append((event, kw.get("printer_id"))))
+    f = tmp_path / "a.gcode"
+    f.write_bytes(b"G28\n")
+    uploads.send(_Printer(lambda: ok), f, "a.gcode", start, "emma", running_loop)
+    assert (("file_sent", "p1") in seen) is announced

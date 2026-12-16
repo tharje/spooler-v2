@@ -63,6 +63,7 @@ import diagnostics
 import spaghetti
 import dataset
 import job_queue
+import planned
 import print_requests
 import idle_guard
 import spoolman
@@ -212,6 +213,7 @@ async def main() -> None:
     asyncio.create_task(spaghetti.watch_loop())
     asyncio.create_task(dataset.collect_loop())
     asyncio.create_task(job_queue.assign_loop())
+    asyncio.create_task(planned.watch_loop())
     asyncio.create_task(print_requests.sync_loop())
     asyncio.create_task(idle_guard.watch_loop())
     asyncio.create_task(update_check.check_loop())

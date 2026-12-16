@@ -576,6 +576,9 @@ class PrinterConnection:
             # starts, as warmup.py learned it ({levelled, plain, any, left_s,
             # finish_in_s}), or None before it has looked. Read here, not computed.
             "warmup":             state.warmups.get(self.id),
+            # #313: a print planned to start later on this printer, as planned.py
+            # keeps it (state.planned), or None. Read here, not computed.
+            "planned":            state.planned.get(self.id),
             # Canonical numeric state: protocol key differences end here.
             # Consumers (bridge now, future channels) read these keys and
             # own no per-protocol logic; the browser still reads the raw

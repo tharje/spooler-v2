@@ -13,6 +13,9 @@ start asked for (print_started). From those this module times each print's
 preparation, adds it to the history entry (print_logging), learns from the
 history (print_record_changed) and puts its view in state.warmups, which the
 printer's state carries as "warmup".
+
+The same history also says how far this printer's prints usually run over the
+slicer's estimate (#308), so a planned "finish by" (#313) starts early enough.
 """
 
 import asyncio
@@ -24,7 +27,7 @@ from persistence import load_history
 
 RECENT = 10        # the newest prints that count
 MIN_PRINTS = 3     # fewer than this teaches nothing: today's behaviour
-NONE_LEARNED = {"levelled": None, "plain": None, "any": None}
+NONE_LEARNED = {"levelled": None, "plain": None, "any": None, "overrun_pct": None}
 
 
 # ── what a printer's history teaches ────────────────────────────────────────
@@ -45,6 +48,23 @@ def learn(history: list[dict], printer_id: str) -> dict:
         "plain":    _median([e["prep_s"] for e in mine if e.get("levelled") is False]),
         "any":      _median([e["prep_s"] for e in mine]),
     }
+
+
+def overrun(history: list[dict], printer_id: str) -> float | None:
+    """How far this printer's prints run over the slicer's estimate, in percent
+    (negative: they finish early): the median of its recent completed prints
+    that kept an estimate and had no pause, like the statistics page's figure
+    (#308). None until there are enough of them."""
+    pcts = []
+    for e in history:
+        est, took = e.get("estimated_time_s"), e.get("print_time_s")
+        if (e.get("printer_id") != printer_id or e.get("completed") is not True or e.get("pauses")
+                or not isinstance(est, (int, float)) or est <= 0
+                or not isinstance(took, (int, float)) or took <= 0):
+            continue
+        pcts.append(100 * (took - est) / est)
+    recent = pcts[-RECENT:]
+    return round(median(recent), 1) if len(recent) >= MIN_PRINTS else None
 
 
 def expected(learned: dict, levelled: bool | None) -> int | None:
@@ -106,7 +126,10 @@ def _view(printer_id: str, printer: dict) -> dict:
 
 async def _relearn(printer_id: str) -> None:
     ask = _learning[printer_id] = _learning.get(printer_id, 0) + 1
-    learned = await asyncio.to_thread(lambda: learn(load_history(), printer_id))
+    def read() -> dict:
+        history = load_history()
+        return {**learn(history, printer_id), "overrun_pct": overrun(history, printer_id)}
+    learned = await asyncio.to_thread(read)
     if _learning.get(printer_id) != ask:            # a newer read may have finished first
         return
     _learned[printer_id] = learned

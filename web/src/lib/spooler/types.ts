@@ -102,9 +102,13 @@ export type Printer = {
 		levelled: number | null;
 		plain: number | null;
 		any: number | null;
+		/** How far this printer's prints usually run over the slicer's estimate, in % (#308). */
+		overrun_pct?: number | null;
 		left_s: number | null;
 		finish_in_s: number | null;
 	} | null;
+	/** A print planned to start later on this printer (#313). */
+	planned?: { start_at: number; finish_at: number | null; filename: string } | null;
 	nozzle_temp: number;
 	nozzle_target: number;
 	bed_temp: number;
