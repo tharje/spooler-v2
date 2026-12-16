@@ -13,8 +13,10 @@
 	import PluginItem from './PluginItem.svelte';
 	import { pluginCall, pluginUi } from './plugin-ui.svelte';
 	import { actionValues, fieldVisible, settingsPatch, TONE_BADGE, type PluginView, type SettingsField, type Tone } from './plugin-ui';
+	import { ask } from './confirm.svelte';
+	import { live as spoolerLive } from './live.svelte';
 
-	let { view = $bindable() }: { view: PluginView } = $props();
+	let { view = $bindable(), onremoved }: { view: PluginView; onremoved?: () => void } = $props();
 
 	const formOf = (v: PluginView) =>
 		Object.fromEntries(v.fields.map((f) => [f.key, f.type === 'password' ? '' : f.type === 'bool' ? (f.value ?? null) : (f.value ?? '')])) as Record<string, unknown>;
@@ -24,6 +26,9 @@
 	let running = $state<string | null>(null);
 	let results = $state<Record<string, { ok: boolean; message: string }>>({});
 	let open = $state(false);
+	let deleteData = $state(false);
+	let removing = $state(false);
+	const canRemove = $derived(spoolerLive.perms.includes('plugins.install') || !spoolerLive.user);
 	// An optional choice left empty: the select needs a value of its own for "none".
 	const NONE = '\u0000none';
 	$effect.pre(() => {
@@ -69,6 +74,26 @@
 		const res = await pluginCall(`${base}/actions/${encodeURIComponent(action.key)}`, 'POST', { values: actionValues(view.fields, form, action) });
 		running = null;
 		results[action.key] = { ok: res.ok, message: res.message };
+	}
+
+	async function removePlugin() {
+		if (!(await ask({
+			title: `Remove ${view.name}?`,
+			description: deleteData
+				? 'Its code, settings, secrets and stored data will be removed.'
+				: 'Its code will be removed. Its settings, secrets and stored data are kept.',
+			action: 'Remove', destructive: true
+		}))) return;
+		removing = true;
+		try {
+			const r = await fetch(`${base}${deleteData ? '?data=1' : ''}`, { method: 'DELETE' }).catch(() => null);
+			const d = await r?.json().catch(() => null);
+			if (!r?.ok) return void toast.error(String(d?.error ?? 'Could not remove the plugin'));
+			toast.success(`${view.name} removed`);
+			onremoved?.();
+		} finally {
+			removing = false;
+		}
 	}
 </script>
 
@@ -150,6 +175,16 @@
 
 		{#if live?.components.length}
 			<div class="border-t pt-4"><PluginItem item={live} /></div>
+		{/if}
+
+		{#if canRemove}
+			<div class="space-y-2 border-t pt-4">
+				<div class="flex items-center justify-between gap-3">
+					<Label for={`pl-${view.id}-delete-data`} class="font-normal">Also delete its data and secrets</Label>
+					<Switch id={`pl-${view.id}-delete-data`} bind:checked={deleteData} />
+				</div>
+				<Button size="sm" variant="destructive" disabled={removing} onclick={removePlugin}>{removing ? 'Removing…' : 'Remove plugin'}</Button>
+			</div>
 		{/if}
 	</Collapsible.Content>
 </Collapsible.Root>

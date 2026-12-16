@@ -5,25 +5,32 @@
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { TriangleAlert } from '@lucide/svelte';
 	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import PluginInstall from '#lib/spooler/PluginInstall.svelte';
 	import PluginSettings from '#lib/spooler/PluginSettings.svelte';
+	import { live } from '#lib/spooler/live.svelte.js';
 	import type { PluginView, RefusedPlugin } from '#lib/spooler/plugin-ui.js';
 
 	let plugins = $state<PluginView[] | null>(null);
 	let refused = $state<RefusedPlugin[]>([]);
 	let failed = $state(false);
+	const canInstall = $derived(live.perms.includes('plugins.install') || !live.user);
 
-	onMount(async () => {
+	async function load() {
 		const r = await fetch('/api/plugins').catch(() => null);
 		const d = await r?.json().catch(() => null);
 		if (!r?.ok || !d) return void (failed = true);
+		failed = false;
 		plugins = d.plugins ?? [];
 		refused = d.refused ?? [];
-	});
+	}
+
+	onMount(load);
 </script>
 
 <SettingsHeader title="Plugins" description="What's installed, whether it runs, and its settings." />
 
 <div class="max-w-2xl space-y-4">
+	{#if canInstall}<PluginInstall oninstalled={load} />{/if}
 	{#if failed}
 		<p class="text-danger text-sm" role="alert">Could not load the plugins.</p>
 	{:else if plugins === null}
@@ -34,7 +41,7 @@
 		{#if plugins.length}
 			<Card.Root class="gap-0 divide-y py-0">
 				{#each plugins as _, i (plugins[i].id)}
-					<PluginSettings bind:view={plugins[i]} />
+					<PluginSettings bind:view={plugins[i]} onremoved={load} />
 				{/each}
 			</Card.Root>
 		{/if}
