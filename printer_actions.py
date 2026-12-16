@@ -9,6 +9,7 @@ router on top of this; nothing here knows about WebSockets.
 import asyncio
 import contextvars
 
+import plugins.checks as plugin_checks
 import control
 import features
 
@@ -119,7 +120,10 @@ async def list_files(printer) -> str | None:
     return None if await printer.request_file_list() else "Could not retrieve file list"
 
 
-async def start_print(printer, filename, print_opts=None) -> str | None:
+async def start_print(printer, filename, print_opts=None, *,
+                      source: str = "direct", job_id: str | None = None,
+                      print_id: str | None = None,
+                      permissions: set[str] | frozenset[str]) -> str | None:
     filename = (filename or "").strip()
     if not filename:
         return ERR_NO_FILENAME
@@ -127,6 +131,11 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
         return ERR_BAD_FILENAME
     if not isinstance(print_opts, dict):
         print_opts = None
+    reason = await plugin_checks.check_print_start(
+        printer_id=printer.id, source=source, job_id=job_id, print_id=print_id,
+        permissions=permissions)
+    if reason is not None:
+        raise plugin_checks.PrintStartBlocked(reason)
     printer.set_pending_print(owner=ACTOR.get() or None)   # who started it, for the history ("Me" page); a direct print is not a queue job
     ok = False
     try:

@@ -10,6 +10,9 @@ import pytest
 import features
 import job_queue
 import state
+import users
+
+PERMS = frozenset(users.PERMISSION_KEYS)
 
 
 class FakePrinter:
@@ -200,9 +203,9 @@ def test_confirm_refuses_when_the_printer_has_another_job_than_the_one_shown(tmp
     job_queue.assign_ready_jobs()
     job_queue.update_job(b["id"], {"move": "up"})      # someone reorders while the dialog is open
     with pytest.raises(job_queue.QueueError):
-        run(job_queue.confirm_plate_cleared("p1", None, a["id"]))
+        run(job_queue.confirm_plate_cleared("p1", None, a["id"], permissions=PERMS))
     assert not printer.uploaded
-    run(job_queue.confirm_plate_cleared("p1", None, b["id"]))
+    run(job_queue.confirm_plate_cleared("p1", None, b["id"], permissions=PERMS))
     assert printer.uploaded
 
 
@@ -437,7 +440,7 @@ def test_confirm_plate_cleared_uploads_and_starts_then_consumes_one_unit(tmp_pat
     state.printers["p1"] = printer
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {"quantity": 2})
     job_queue.assign_ready_jobs()
-    run(job_queue.confirm_plate_cleared("p1"))
+    run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     assert printer.uploaded[2] is True  # start_after
     printing, job = job_queue.list_jobs()
     assert job["quantity"] == 1 and job["status"] == "queued" and job["assigned_printer_id"] is None
@@ -450,7 +453,7 @@ def test_confirm_plate_cleared_leaves_the_job_printing_not_done(tmp_path):
     state.printers["p1"] = FakePrinter("p1")
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {"quantity": 1})
     job_queue.assign_ready_jobs()
-    run(job_queue.confirm_plate_cleared("p1"))
+    run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     job = job_queue.list_jobs()[0]
     assert job["status"] == "printing" and job["assigned_printer_id"] == "p1"
 
@@ -463,7 +466,7 @@ def test_confirm_plate_cleared_hands_the_job_labels_to_the_print(tmp_path):
     job_queue.add_job(_gcode(tmp_path), "a.gcode",
                       {"reference": "ORD-7", "project": "Garmin", "note": "tree support"})
     job_queue.assign_ready_jobs()
-    run(job_queue.confirm_plate_cleared("p1"))
+    run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     assert printer._pending_labels == {"reference": "ORD-7", "project": "Garmin",
                                        "note": "tree support"}
 
@@ -472,7 +475,7 @@ def _printing_on_p1(tmp_path, quantity=1):
     state.printers["p1"] = FakePrinter("p1")
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {"quantity": quantity})
     job_queue.assign_ready_jobs()
-    run(job_queue.confirm_plate_cleared("p1"))
+    run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
 
 
 @pytest.mark.parametrize("end_state, status", [("complete", "done"), ("error", "error"), ("cancelled", "stopped")])
@@ -561,7 +564,7 @@ def test_the_printing_copy_carries_its_own_id_to_the_printer(tmp_path):
     state.printers["p1"] = printer
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {"quantity": 2})
     job_queue.assign_ready_jobs()
-    run(job_queue.confirm_plate_cleared("p1"))
+    run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     printing = next(j for j in job_queue.list_jobs() if j["status"] == "printing")
     assert printing["quantity"] == 1 and printing["run_of"]
     assert printer._pending_job_id == printing["id"]
@@ -644,12 +647,12 @@ def test_finished_jobs_are_listed_newest_first(tmp_path):
 def test_confirm_plate_cleared_refuses_without_an_assigned_job(tmp_path):
     state.printers["p1"] = FakePrinter("p1")
     with pytest.raises(job_queue.QueueError):
-        run(job_queue.confirm_plate_cleared("p1"))
+        run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
 
 
 def test_confirm_plate_cleared_refuses_unknown_printer():
     with pytest.raises(job_queue.QueueError):
-        run(job_queue.confirm_plate_cleared("nope"))
+        run(job_queue.confirm_plate_cleared("nope", permissions=PERMS))
 
 
 def test_add_existing_job_ties_to_that_printer_and_needs_no_file():
@@ -671,7 +674,7 @@ def test_confirm_plate_cleared_starts_an_existing_printer_file_without_uploading
     state.printers["p1"] = printer
     job_queue.add_existing_job("p1", "/local/benchy.gcode", {"quantity": 1})
     job_queue.assign_ready_jobs()
-    run(job_queue.confirm_plate_cleared("p1"))
+    run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     assert printer.uploaded is None  # never uploaded, only started
     assert printer.started == "/local/benchy.gcode"
     assert job_queue.list_jobs()[0]["status"] == "printing"
@@ -684,7 +687,7 @@ def test_confirm_plate_cleared_leaves_job_assigned_when_start_fails(tmp_path):
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
     job_queue.assign_ready_jobs()
     with pytest.raises(job_queue.QueueError):
-        run(job_queue.confirm_plate_cleared("p1"))
+        run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     job = job_queue.list_jobs()[0]
     assert job["status"] == "assigned" and job["error"]
     assert printer._pending_job_id is None and printer._pending_owner is None
@@ -702,7 +705,7 @@ def test_confirm_clears_the_pending_ids_on_an_unexpected_error(tmp_path):
 
     printer.upload_file = boom
     with pytest.raises(RuntimeError):
-        run(job_queue.confirm_plate_cleared("p1"))
+        run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     assert printer._pending_job_id is None and printer._pending_owner is None
     assert printer._pending_labels is None
 
@@ -756,7 +759,7 @@ def test_confirm_plate_cleared_starts_with_the_dialog_choices(tmp_path):
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
     job_queue.assign_ready_jobs()
     opts = {"leveling": True, "timelapse": False, "smooth_plate": False, "slot_map": [{"t": 0, "canvas_id": 0, "tray_id": 1}]}
-    run(job_queue.confirm_plate_cleared("p1", opts))
+    run(job_queue.confirm_plate_cleared("p1", opts, permissions=PERMS))
     assert printer.uploaded[2] is False   # uploaded, then started with the options
     assert printer.started == "a.gcode" and printer.started_opts == opts
     assert job_queue.list_jobs()[0]["status"] == "printing"
@@ -769,10 +772,14 @@ def test_confirm_route_passes_the_dialog_choices(monkeypatch):
     h.path = "/api/queue/p1/confirm"
     h._can_see_printer = lambda pid: True
     h._read_body = lambda: b'{"print_opts": {"leveling": true}}'
+    h.headers = {}
     got = []
     h._json = lambda body, code=200: got.append((code, body))
 
-    async def confirm(printer_id, print_opts=None, job_id=None):
+    kwargs_seen = {}
+
+    async def confirm(printer_id, print_opts=None, job_id=None, **kwargs):
+        kwargs_seen.update(kwargs)
         return {"printer": printer_id, "opts": print_opts}
     monkeypatch.setattr(job_queue, "confirm_plate_cleared", confirm)
     loop = asyncio.new_event_loop()
@@ -781,6 +788,7 @@ def test_confirm_route_passes_the_dialog_choices(monkeypatch):
     h._handle_queue_confirm()
     loop.call_soon_threadsafe(loop.stop)
     assert got == [(200, {"ok": True, "job": {"printer": "p1", "opts": {"leveling": True, "timelapse": False, "smooth_plate": False}}})]
+    assert "permissions" in kwargs_seen
 
 
 def test_confirm_route_answers_503_before_the_ws_loop_exists(monkeypatch):
@@ -893,7 +901,7 @@ def test_a_model_mismatch_on_confirm_refuses_the_send(tmp_path):
     jobs[0]["assigned_printer_id"] = "p1"
     job_queue._save(jobs)
     with pytest.raises(job_queue.QueueError, match="does not look compatible"):
-        run(job_queue.confirm_plate_cleared("p1"))
+        run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
     assert job_queue.list_jobs()[0]["status"] == "assigned"
 
 
@@ -904,7 +912,7 @@ def test_a_missing_queue_file_refuses_the_send(tmp_path):
     job_queue.assign_ready_jobs()
     (job_queue.QUEUE_DIR / f"{job['id']}.gcode").unlink()
     with pytest.raises(job_queue.QueueError, match="missing"):
-        run(job_queue.confirm_plate_cleared("p1"))
+        run(job_queue.confirm_plate_cleared("p1", permissions=PERMS))
 
 
 async def test_upload_with_options_uploads_then_starts_separately(tmp_path):
@@ -913,7 +921,7 @@ async def test_upload_with_options_uploads_then_starts_separately(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"printer_id": "p1"})
     job_queue.assign_ready_jobs()
     opts = {"leveling": True}
-    await job_queue.confirm_plate_cleared("p1", opts)
+    await job_queue.confirm_plate_cleared("p1", opts, permissions=PERMS)
     p = state.printers["p1"]
     assert p.uploaded is not None and p.uploaded[2] is False     # uploaded without start_after
     assert p.started_opts == opts                                # started separately, options passed
@@ -927,7 +935,7 @@ async def test_upload_failing_leaves_the_job_assigned(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"printer_id": "p1"})
     job_queue.assign_ready_jobs()
     with pytest.raises(job_queue.QueueError, match=r"Could not upload the file to the printer\."):
-        await job_queue.confirm_plate_cleared("p1")     # was: "upload succeeded but starting failed" — a lie
+        await job_queue.confirm_plate_cleared("p1", permissions=PERMS)     # was: "upload succeeded but starting failed" — a lie
     assert job_queue.list_jobs()[0]["status"] == "assigned"
     assert p.started is None
 
@@ -940,7 +948,7 @@ async def test_start_failing_after_a_good_upload_says_so(tmp_path):
     job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"printer_id": "p1"})
     job_queue.assign_ready_jobs()
     with pytest.raises(job_queue.QueueError, match=r"Upload succeeded but starting the print failed\."):
-        await job_queue.confirm_plate_cleared("p1", {"leveling": False})
+        await job_queue.confirm_plate_cleared("p1", {"leveling": False}, permissions=PERMS)
     assert job_queue.list_jobs()[0]["status"] == "assigned"
     assert p.uploaded is not None and p.started is not None
 
@@ -1144,3 +1152,25 @@ def test_print_labels_reads_the_jobs_copy_in_print_field_names():
                                            "verdict": "ok"}
     # A hand-edited queue.json cannot hand on a verdict outside ok/failed.
     assert job_queue.print_labels({"result": "complete"}) == {}
+
+
+def test_confirm_route_returns_a_plugin_block_as_400(monkeypatch):
+    import http_admin
+    import http_handler
+    h = http_handler.SPHandler.__new__(http_handler.SPHandler)
+    h.path = "/api/queue/p1/confirm"
+    h._can_see_printer = lambda pid: True
+    h._read_body = lambda: b'{}'
+    h.headers = {}
+    got = []
+    h._json = lambda body, code=200: got.append((code, body))
+
+    async def confirm(*args, **kwargs):
+        raise job_queue.QueueError("Plate not clear")
+    monkeypatch.setattr(job_queue, "confirm_plate_cleared", confirm)
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    monkeypatch.setattr(http_admin.http_common, "ws_loop", lambda: loop)
+    h._handle_queue_confirm()
+    loop.call_soon_threadsafe(loop.stop)
+    assert got == [(400, {"error": "Plate not clear"})]
