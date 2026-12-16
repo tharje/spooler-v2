@@ -14,7 +14,6 @@ import dataset
 import features
 import job_queue
 import mqtt_bridge
-import notify
 import prints
 import spoolman
 import state
@@ -117,118 +116,11 @@ def _wire_tray_inventory() -> None:
 
 
 def _wire_filament_check() -> None:
-    """#141: a print that starts on spools with too little left for it gets a
-    notice on its card and a spool_short notification. A warning only: the
-    print is already running, and may not be Spooler's. The notice goes with
-    the print.
-
-    #148: while it runs, the check is made again each time the progress moves
-    on 5 %, against what the spools have left now (Spoolman's weight less what
-    the print used of them). A spool that won't last the rest of the print gets
-    the same notice and notification, once per print; a spool that goes under
-    the spool_low threshold gets a spool_low notification, once per spool. The
-    card shows the estimate until the print ends."""
-    # printer id -> {print_id, start_ids, step, short_sent, low_sent}
-    running: dict[str, dict] = {}
-
-    async def started(payload: dict) -> None:
-        pr = state.printers.get(payload["printer_id"])
-        if pr is None:
-            return
-        d = payload.get("printer") or {}
-        print_id = (payload.get("data") or {}).get("print_id")
-        running.pop(pr.id, None)
-        state.spool_estimates.pop(pr.id, None)
-        msg, loaded = await asyncio.to_thread(_start_check, pr, d)
-        # Spoolman can be slow: the print may have ended, or another started,
-        # meanwhile. Only the print still running gets (or loses) the notice.
-        if print_id is not None and pr.print_context().get("print_id") != print_id:
-            return
-        running[pr.id] = {"print_id": print_id, "start_ids": {sp.get("id") for sp in loaded},
-                          "step": None, "short_sent": msg is not None, "low_sent": set()}
-        if msg is None:
-            state.filament_notices.pop(pr.id, None)
-            return
-        state.filament_notices[pr.id] = msg
-        state.publish("spool_short", printer_id=pr.id, printer=d,
-                      data={"message": msg, "filename": d.get("filename")})
-
-    async def status(payload: dict) -> None:
-        pr = state.printers.get(payload["printer_id"])
-        d = payload.get("printer") or {}
-        if pr is None or not d.get("filament_planned_g") or not d.get("progress"):
-            return
-        print_id = pr.print_context().get("print_id")
-        track = running.get(pr.id)
-        if track is None or track["print_id"] != print_id:
-            # A print Spooler did not see start (it was restarted mid-print):
-            # follow it from here, with the spools loaded now.
-            track = running[pr.id] = {"print_id": print_id, "start_ids": None, "step": None,
-                                      "short_sent": pr.id in state.filament_notices, "low_sent": set()}
-        step = int(float(d["progress"]) // 5)
-        if step == track["step"]:
-            return
-        track["step"] = step
-        found = await asyncio.to_thread(_mid_print_check, pr, d, track)
-        if running.get(pr.id) is not track or pr.print_context().get("print_id") != print_id:
-            return      # the print ended or another started while Spoolman answered
-        msg, estimates, low = found
-        if estimates:
-            state.spool_estimates[pr.id] = estimates
-        else:
-            state.spool_estimates.pop(pr.id, None)
-        if msg and not track["short_sent"]:
-            track["short_sent"] = True
-            state.filament_notices[pr.id] = msg
-            state.publish("spool_short", printer_id=pr.id, printer=d,
-                          data={"message": msg, "filename": d.get("filename")})
-        for sp in low:
-            if sp.get("id") in track["low_sent"]:
-                continue
-            track["low_sent"].add(sp.get("id"))
-            await asyncio.to_thread(spoolman.notify_spool_low_now, sp, pr.id)
-
-    async def ended(payload: dict) -> None:
-        running.pop(payload["printer_id"], None)
-        state.filament_notices.pop(payload["printer_id"], None)
-        state.spool_estimates.pop(payload["printer_id"], None)
-
-    async def spools_changed(payload: dict) -> None:
-        # A spool swapped in or relinked: weigh again at the next status.
-        track = running.get(payload.get("printer_id") or "")
-        if track is not None:
-            track["step"] = None
-
-    state.subscribe("print_started", started)
-    state.subscribe("status_update", status)
-    state.subscribe("print_ended", ended)
-    state.subscribe("tray_map_changed", spools_changed)
-
-
-def _start_check(pr, d: dict) -> tuple:
-    """The #141 start check and the spools it was made with. Blocking."""
-    msg = job_queue.check_print_start(pr, d.get("filename") or "", d.get("filament_planned_g"))
-    return msg, job_queue.loaded_spools(pr)
-
-
-def _mid_print_check(pr, d: dict, track: dict) -> tuple:
-    """(won't-last message or None, {str(spool id): grams left now}, spools
-    gone under the spool_low threshold) for a running print. Blocking."""
-    from gcode import cached_meta
-    spools = job_queue.loaded_spools(pr)
-    if track["start_ids"] is None:
-        track["start_ids"] = {sp.get("id") for sp in spools}
-    meta = cached_meta(d.get("filename") or "") if d.get("filename") else {}
-    need, used = d.get("filament_planned_g"), d.get("filament_g") or 0
-    now = job_queue.spools_left_now(meta, need, used, spools, track["start_ids"])
-    estimates = {str(sp.get("id")): round(sp["remaining_g"]) for was, sp in zip(spools, now)
-                 if sp.get("remaining_g") is not None and sp["remaining_g"] != was.get("remaining_g")}
-    msg = job_queue.shortfall_mid_print(meta, need, used, pr.name, spools, track["start_ids"])
-    low = []
-    if notify.key_wanted("spool_low"):
-        threshold = float((spoolman.load_notif_settings().get("spool_low") or {}).get("threshold", 100))
-        low = job_queue.spools_gone_low(spools, now, threshold)
-    return msg, estimates, low
+    """#141 and #148: the filament on a running print, weighed at its start and
+    while it prints (spool_watch.py)."""
+    import spool_watch
+    spool_watch.reset()
+    spool_watch.wire()
 
 
 def _wire_canvas_autolink() -> None:

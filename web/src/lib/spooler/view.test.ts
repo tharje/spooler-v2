@@ -438,8 +438,8 @@ describe('what a spool has left during a print (#148)', () => {
 		expect(s).toMatchObject({ grams: 211, pct: 21, estimated: true });
 	});
 
-	it("shows Spoolman's weight when there is no estimate", () => {
-		const s = slots(printer({ tray_slots: 1, canvas, tray_spools: linked, spool_estimates: {} }))[0];
+	it.each([null, {}])("shows Spoolman's weight when there is no estimate (%o)", (spool_estimates) => {
+		const s = slots(printer({ tray_slots: 1, canvas, tray_spools: linked, spool_estimates }))[0];
 		expect(s).toMatchObject({ grams: 291, pct: 29 });
 		expect(s.estimated).toBeFalsy();
 	});

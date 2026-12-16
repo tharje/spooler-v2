@@ -503,22 +503,6 @@ def _notify_spool_level(
             ))
 
 
-def notify_spool_low_now(spool: dict, printer_id: str) -> None:
-    """spool_low during a print (#148), from the estimate of what the spool has
-    left now: Spoolman's own weight only moves when the print ends. spool is a
-    loaded_spools entry with remaining_g already reduced. Blocking."""
-    printer = _state.printers.get(printer_id)
-    where = printer.name if printer is not None else printer_id
-    name = spool.get("name") or f"Spool {spool.get('id', '?')}"
-    left = round(spool.get("remaining_g") or 0)
-    notify.notify(notify.Notification(
-        event="spool_low", printer_id=printer_id,
-        title=f"Spool almost empty — {name}",
-        body=f"About {left}g left on {where}, while it prints.",
-        extra={"spool_id": spool.get("id"), "remaining_g": left},
-    ))
-
-
 def spoolman_use(spool_id: int, grams: float) -> dict:
     """Tell Spoolman that `grams` were used from a spool (PUT /spool/{id}/use).
     Not idempotent on Spoolman's side, so callers must only call it once per

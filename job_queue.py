@@ -19,6 +19,7 @@ Layout: DATA_DIR/queue/<job id>.gcode (the file, "upload" jobs only) and
 queue.json (the job list, in the same shape list_jobs() returns).
 """
 
+from dataclasses import dataclass
 import asyncio
 import json
 import logging
@@ -332,7 +333,7 @@ def shortfall_at_start(meta: dict, need_g, printer_name: str, spools: list) -> s
 
 
 def _shortfall(meta: dict, need_g, printer_name: str, spools: list, share: float, what: str) -> str | None:
-    """shortfall_at_start for `share` of the print (1.0 the whole, 0.25 the last quarter)."""
+    """shortfall_at_start for `share` of need_g and of each colour's grams (1.0 the whole print)."""
     info = print_info(meta)
     tools = [t for t in info["color_map"] if t.get("g")]
     if len(tools) > 1:
@@ -346,7 +347,7 @@ def _shortfall(meta: dict, need_g, printer_name: str, spools: list, share: float
     return _too_little(need_g * share if need_g else need_g, wanted, printer_name, spools, what)
 
 
-def _short_colours(tools: list, printer_name: str, spools: list, what: str = "this print") -> str | None:
+def _short_colours(tools: list, printer_name: str, spools: list, what: str) -> str | None:
     """shortfall_at_start for a multicolour print: one clause per short colour."""
     need: dict = {}         # the matching spools' indexes -> grams the tools need from them
     for matching, tool in _colour_groups(tools, spools):
@@ -372,59 +373,111 @@ def _colour_groups(tools: list, spools: list) -> list:
     return groups
 
 
-def spools_left_now(meta: dict, need_g, used_g, spools: list, start_ids) -> list:
-    """The loaded spools with remaining_g as it is now, during a print (#148):
-    Spoolman's weight, which does not move until the print ends, less what this
-    print has used of the spool so far. Only a spool that was loaded at the start
-    and was the only one that could feed its material (or colour) is charged;
-    with two, which one fed the print can't be told, and a spool loaded after
-    the start has given nothing to it yet. A multicolour print charges each
-    colour its share of the grams used. Never below 0. Pure."""
-    left = [dict(sp) for sp in spools]
-    if not need_g or not used_g or need_g <= 0:
-        return left
-    done = min(float(used_g) / float(need_g), 1.0)
+@dataclass
+class SpoolSeen:
+    """A loaded spool as a running print first met it (#148)."""
+    weight: float | None    # Spoolman's remaining_g then: it doesn't move again until the print ends
+    used_at: float          # what the print had used by then; it is charged only for use after
+    from_start: bool        # loaded when Spooler first looked at the print
+
+
+def note_spools(seen: dict, spools: list, used_g: float) -> dict:
+    """The ledger of spools for a running print after a look at the loaded
+    spools (#148): {spool id: SpoolSeen}. On the first look (seen empty) the
+    spools are taken as loaded from the start. A spool met later (swapped in)
+    is charged from now. A spool whose Spoolman weight changed was edited or
+    relinked: weighed again, and charged from now. A spool gone is dropped. Pure."""
+    first = not seen
+    out = {}
+    for sp in spools:
+        sid, weight = sp.get("id"), sp.get("remaining_g")
+        was = seen.get(sid)
+        if was is not None and was.weight == weight:
+            out[sid] = was
+        else:
+            out[sid] = SpoolSeen(weight, 0.0 if first else float(used_g or 0), first)
+    return out
+
+
+def _charges(meta: dict, spools: list) -> list:
+    """(index of a loaded spool, its share of what the print uses) for each
+    spool that alone can feed its material, or its colour in a multicolour
+    print. With two that could, which one fed the print can't be told."""
     info = print_info(meta)
     tools = [t for t in info["color_map"] if t.get("g")]
     if len(tools) > 1:
-        charges = [(matching, float(tool["g"]) * done) for matching, tool in _colour_groups(tools, spools)]
-    else:
-        wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
-                                 "print_info": info})
-        fitting = tuple(i for i, sp in enumerate(spools)
-                        if not wanted or _same_material(sp.get("material"), wanted[0]))
-        charges = [(fitting, float(used_g))] if len(wanted) <= 1 else []
-    for matching, grams in charges:
-        at_start = [i for i in matching if spools[i].get("id") in start_ids]
-        if len(at_start) == 1 and len(matching) == 1 and left[at_start[0]].get("remaining_g") is not None:
-            sp = left[at_start[0]]
-            sp["remaining_g"] = max(0.0, sp["remaining_g"] - grams)
+        total = sum(float(t["g"]) for t in tools)
+        share: dict = {}
+        for matching, tool in _colour_groups(tools, spools):
+            if len(matching) == 1:
+                share[matching[0]] = share.get(matching[0], 0.0) + float(tool["g"]) / total
+        return list(share.items())
+    wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
+                             "print_info": info})
+    if len(wanted) > 1:
+        return []
+    fitting = [i for i, sp in enumerate(spools) if not wanted or _same_material(sp.get("material"), wanted[0])]
+    return [(fitting[0], 1.0)] if len(fitting) == 1 else []
+
+
+def spools_left_now(meta: dict, used_g, spools: list, seen: dict) -> list:
+    """The loaded spools with remaining_g as it is now, during a print (#148):
+    Spoolman's weight less the spool's share of what the print used since the
+    spool was met (note_spools). used_g is the printer's own extrusion counter
+    in grams, so this needs no slicer figure. Never below 0. Pure."""
+    left = [dict(sp) for sp in spools]
+    for i, share in _charges(meta, spools):
+        sp, met = left[i], seen.get(spools[i].get("id"))
+        if met is None or sp.get("remaining_g") is None:
+            continue
+        sp["remaining_g"] = max(0.0, sp["remaining_g"] - share * max(0.0, float(used_g or 0) - met.used_at))
     return left
 
 
-def shortfall_mid_print(meta: dict, need_g, used_g, printer_name: str, spools: list, start_ids) -> str | None:
+PROJECT_FROM = 10       # % done before the pace so far is trusted to say what the rest will use
+
+
+def rest_of_print_g(need_g, used_g, progress) -> float | None:
+    """What the rest of a running print will use, in grams: the larger of the
+    slicer's plan for the part not yet printed and what the rest takes at the
+    pace so far (once PROJECT_FROM % is done). None when neither is known. Pure."""
+    p = min(max(float(progress or 0), 0.0), 100.0) / 100
+    planned = float(need_g) * (1 - p) if need_g and need_g > 0 else None
+    projected = (float(used_g) * (1 - p) / p
+                 if used_g and p * 100 >= PROJECT_FROM else None)
+    known = [g for g in (planned, projected) if g is not None]
+    return max(known) if known else None
+
+
+def shortfall_mid_print(meta: dict, need_g, used_g, progress, printer_name: str, spools_now: list) -> str | None:
     """shortfall_at_start for the rest of a running print (#148), weighed
-    against what the spools have left now (spools_left_now). None when the
-    print has used what it planned, or nothing can be told. Pure."""
-    if not need_g or need_g <= 0:
+    against what the spools have left now (spools_left_now). The rest is
+    rest_of_print_g, so a print that uses more than it planned is caught as it
+    happens. A multicolour print is weighed per colour, each its planned share
+    of the rest. None when it can't be told. Pure."""
+    rest = rest_of_print_g(need_g, used_g, progress)
+    if not rest or rest <= 0:
         return None
-    rest = float(need_g) - float(used_g or 0)
-    if rest <= 0:
-        return None
-    now = spools_left_now(meta, need_g, used_g, spools, start_ids)
-    return _shortfall(meta, need_g, printer_name, now, rest / float(need_g), "the rest of this print")
+    tools_g = sum(float(t["g"]) for t in print_info(meta)["color_map"] if t.get("g"))
+    whole = float(need_g) if need_g and need_g > 0 else (tools_g or rest)
+    return _shortfall(meta, whole, printer_name, spools_now, rest / whole, "the rest of this print")
 
 
-def spools_gone_low(before: list, now: list, threshold: float) -> list:
-    """The spools (as in `now`) that were above the spool_low threshold at the
-    start of the print and are at or under it now (#148). One already under it
-    at the start is left to the warning at the end of the print. Pure."""
-    gone = []
-    for was, sp in zip(before, now):
-        a, b = was.get("remaining_g"), sp.get("remaining_g")
-        if a is not None and b is not None and a > threshold >= b:
-            gone.append(sp)
-    return gone
+def spools_gone_low(seen: dict, spools_now: list, threshold: float) -> list:
+    """The spools (as in spools_now) at or under the spool_low threshold now
+    (#148), but not one that was already under it when the print started: its
+    warning came at the end of the print that took it there. A spool met later
+    in the print (swapped in, or its weight edited) is named even when it came
+    in under the threshold. Pure."""
+    low = []
+    for sp in spools_now:
+        met, now = seen.get(sp.get("id")), sp.get("remaining_g")
+        if met is None or now is None or now > threshold:
+            continue
+        if met.from_start and met.weight is not None and met.weight <= threshold:
+            continue
+        low.append(sp)
+    return low
 
 
 def check_print_start(printer, filename: str, need_g) -> str | None:
