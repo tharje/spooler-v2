@@ -62,6 +62,11 @@ def history(printer_id: str, name: str, now: float, rng: random.Random) -> list[
         share = 1.0 if outcome == "complete" else rng.uniform(0.1, 0.8)
         seconds = int(minutes * 60 * share * rng.uniform(0.95, 1.1))
         started = t - seconds
+        # Getting ready before the printer's clock (#315): mostly levelled starts.
+        # Its own generator, so the rest of the seeded data stays as it was.
+        prep = random.Random(int(t))
+        levelled = prep.random() < 0.8
+        prep_s = round(prep.uniform(480, 560) if levelled else prep.uniform(90, 130))
         entries.append({
             "id": f"{int(t):x}{rng.randrange(16**6):06x}",
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t)),
@@ -69,6 +74,7 @@ def history(printer_id: str, name: str, now: float, rng: random.Random) -> list[
             "printer_id": printer_id, "printer_name": name, "filename": filename,
             "filament_g": round(grams * share, 1), "filament_mm": round(grams * share / 0.00298, 1),
             "print_time_s": seconds, "estimated_time_s": minutes * 60,
+            "prep_s": prep_s, "levelled": levelled,
             "completed": outcome == "complete", "end_state": outcome,
             "stop_reason": {"cancelled": "user", "error": "nozzle_clog"}.get(outcome),
             "error_code": "103" if outcome == "error" else None,

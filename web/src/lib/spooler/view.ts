@@ -121,10 +121,20 @@ function clockText(p: Printer, seconds: number, now: number): string {
 	return c.ahead <= 0 ? c.time : c.ahead === 1 ? `tomorrow ${c.time}` : `${c.date}, ${c.time}`;
 }
 
-/** The time left: the file's own figure at the print's measured pace (#158)
+/** The time left: while the printer gets ready, the rest of that and the whole
+ *  print (#315); then the file's own figure at the print's measured pace (#158)
  *  when Spooler has one, else the printer's, which can jump by minutes (#154). */
 export function timeLeft(p: Printer): number {
-	return p.eta?.remaining_s ?? p.time_remaining;
+	return p.warmup?.finish_in_s ?? p.eta?.remaining_s ?? p.time_remaining;
+}
+
+/** What getting ready (heating, levelling, homing) adds before the printer's own
+ *  clock starts, for the start dialog: "+ ~9m to get ready". Null until the printer
+ *  has a few prints to learn it from (#315). */
+export function readyText(p: Printer, leveling: boolean): string | null {
+	const w = p.warmup;
+	const s = (leveling ? w?.levelled : w?.plain) ?? w?.any;
+	return s ? `+ ~${Math.max(1, Math.round(s / 60))}m to get ready` : null;
 }
 
 /** How the print keeps to the slicer's plan: "on schedule" within 5 %. */

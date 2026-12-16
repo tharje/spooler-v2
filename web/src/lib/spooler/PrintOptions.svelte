@@ -12,7 +12,7 @@
 	import { live } from './live.svelte';
 	import { ask } from './confirm.svelte';
 	import { queueCall } from './queue-api';
-	import { swatchInk } from './view';
+	import { readyText, swatchInk } from './view';
 	import type { PrinterFile } from './types';
 
 	const job = $derived(live.printJob);
@@ -34,6 +34,8 @@
 	let smooth = $state(false);
 	let timelapse = $state(false);
 	let leveling = $state(false);
+	// Heating, levelling and homing before the printer's clock starts, learned per printer (#315).
+	const ready = $derived(p ? readyText(p, leveling) : null);
 	let thumbOk = $state(true);
 	// What the file says: from the file list, then from file_info (CC2) when it arrives.
 	const info = $derived(live.fileInfo && p && live.fileInfo.printer_id === p.id && live.fileInfo.filename === name ? live.fileInfo : null);
@@ -192,7 +194,7 @@
 
 		{#if stats.time || stats.grams != null || stats.mm != null || stats.layers != null}
 			<div class="text-muted-foreground flex flex-wrap gap-x-5 gap-y-1 text-sm">
-				<span class="flex items-center gap-1.5"><Clock class="size-4 shrink-0" aria-hidden="true" />{hms(stats.time)}</span>
+				<span class="flex items-center gap-1.5"><Clock class="size-4 shrink-0" aria-hidden="true" />{hms(stats.time)}{#if ready}<span class="text-xs">{ready}</span>{/if}</span>
 				<span class="flex items-center gap-1.5"><Package class="size-4 shrink-0" aria-hidden="true" />{stats.grams != null ? `${Number(stats.grams).toFixed(2)}g` : stats.mm != null ? `${Math.round(stats.mm)}mm` : '--'}</span>
 				<span class="flex items-center gap-1.5"><Layers class="size-4 shrink-0" aria-hidden="true" />{stats.layers ?? '--'}</span>
 			</div>
