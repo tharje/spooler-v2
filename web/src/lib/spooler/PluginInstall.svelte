@@ -10,9 +10,9 @@
 	import { live } from './live.svelte';
 	import { installAction, installHeading, parseInstallPreview, permissionText, uiEntryText, type InstallPreview } from './plugin-install';
 
-	let { oninstalled }: { oninstalled?: () => void } = $props();
+	let { oninstalled, enabled = true }: { oninstalled?: () => void; enabled?: boolean } = $props();
 
-	let fileInput: HTMLInputElement | undefined;
+	let fileInput = $state<HTMLInputElement | undefined>();
 	let uploading = $state(false);
 	let confirming = $state(false);
 	let preview = $state<InstallPreview | null>(null);
@@ -86,13 +86,19 @@
 	<Card.Content class="flex flex-wrap items-center gap-3">
 		<div class="min-w-0 flex-1">
 			<div class="font-medium">Install from .zip</div>
-			<p class="text-muted-foreground text-xs">Upload a plugin’s .zip to see its name, version and what it asks for before installing. No restart needed.</p>
-			{#if error}<p class="text-danger mt-1 text-xs break-words" role="alert">{error}</p>{/if}
+			{#if enabled}
+				<p class="text-muted-foreground text-xs">Upload a plugin’s .zip to see its name, version and what it asks for before installing. No restart needed.</p>
+				{#if error}<p class="text-danger mt-1 text-xs break-words" role="alert">{error}</p>{/if}
+			{:else}
+				<p class="text-muted-foreground text-xs">Plugin uploads are turned off on this server. Set <code>SPOOLER_PLUGIN_UPLOAD=1</code> with login on to install or upgrade plugins from here.</p>
+			{/if}
 		</div>
-		<input bind:this={fileInput} class="sr-only" type="file" accept=".zip,application/zip" aria-label="Plugin .zip file" onchange={choose} />
-		<Button variant="secondary" disabled={uploading} onclick={() => fileInput?.click()}>
-			<Upload />{uploading ? 'Checking…' : 'Choose .zip'}
-		</Button>
+		{#if enabled}
+			<input bind:this={fileInput} class="sr-only" type="file" accept=".zip,application/zip" aria-label="Plugin .zip file" onchange={choose} />
+			<Button variant="secondary" disabled={uploading} onclick={() => fileInput?.click()}>
+				<Upload />{uploading ? 'Checking…' : 'Choose .zip'}
+			</Button>
+		{/if}
 	</Card.Content>
 </Card.Root>
 
@@ -144,16 +150,17 @@
 					</section>
 				{/if}
 
-				{#if preview.asks.ui.length}
-					<section class="space-y-1.5">
-						<h3 class="text-muted-foreground text-xs font-medium uppercase tracking-wider">What it adds</h3>
+				<section class="space-y-1.5">
+					<h3 class="text-muted-foreground text-xs font-medium uppercase tracking-wider">What it adds</h3>
+					{#if preview.asks.ui.length}
 						<ul class="list-disc space-y-1 pl-4">
 							{#each preview.asks.ui as entry, i (i)}
 								<li>{uiEntryText(entry)}</li>
 							{/each}
 						</ul>
-					</section>
-				{/if}
+					{/if}
+					<p class="text-muted-foreground text-xs">While it runs, it can also add live items to printer cards and print pages.</p>
+				</section>
 
 				{#if preview.asks.permissions.length}
 					<section class="space-y-1.5">

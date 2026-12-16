@@ -439,3 +439,83 @@ def test_remove_removes_code_and_keeps_or_deletes_data(host, login):
     assert status == 200 and result["ok"] is True
     assert not data_dir.exists()
     assert _call("DELETE", "/api/plugins/missing", login["boss"])[0] == 404
+
+
+# ── refused folders, required plugins and the access switch (#334 review) ──
+
+def _refuse_folder(host, name="broken"):
+    folder = host.directory / name
+    folder.mkdir()
+    (folder / "plugin.toml").write_text('id = "broken"\nname = "Broken"\n')
+    asyncio.run(host.load_all())
+    assert any(item["directory"] == name for item in host.refused_plugins())
+
+
+def test_a_valid_upload_replaces_a_refused_folder_of_the_same_id(host, login):
+    _refuse_folder(host)
+    status, preview = _upload(login["boss"], plugin_zip("broken", name="Fixed"))
+    assert status == 200, preview
+    assert preview["upgrade_from"] is None
+    status, result = _confirm(login["boss"], preview["token"])
+    assert status == 200 and result["state"] == "started"
+    assert host.plugins["broken"].manifest.name == "Fixed"
+    assert host.refused_plugins() == []
+
+
+def test_a_refused_folder_can_be_removed_from_the_api_and_ui_list(host, login):
+    _refuse_folder(host, "stuck")
+    status, data = _call("DELETE", "/api/plugins/stuck", login["boss"])
+    assert status == 200 and data["ok"] is True
+    assert not (host.directory / "stuck").exists()
+    assert host.refused_plugins() == []
+    records = [r for r in diagnostics.recent_records() if r["subsystem"] == "plugin"]
+    assert any(r["code"] == "removed" and "refused folder stuck" in r["message"]
+               and "boss" in r["message"] for r in records)
+
+
+def test_removing_a_plugin_another_installed_plugin_requires_is_refused(host, login):
+    status, preview = _upload(login["boss"], plugin_zip("alpha"))
+    assert status == 200 and _confirm(login["boss"], preview["token"])[0] == 200
+    beta = plugin_zip("beta", extra_manifest='requires = ["plugin:alpha"]\n')
+    status, preview = _upload(login["boss"], beta)
+    assert status == 200 and _confirm(login["boss"], preview["token"])[0] == 200
+
+    status, data = _call("DELETE", "/api/plugins/alpha", login["boss"])
+    assert status == 400 and "beta requires plugin" in data["error"]
+    assert "alpha" in host.plugins and (host.directory / "alpha").exists()
+
+    assert _call("DELETE", "/api/plugins/beta", login["boss"])[0] == 200
+    assert _call("DELETE", "/api/plugins/alpha", login["boss"])[0] == 200
+    assert host.plugins == {}
+
+
+def test_plugin_install_and_removal_need_login_and_the_list_reports_upload_enabled(
+        host, login, monkeypatch):
+    status, preview = _upload(login["boss"], plugin_zip())
+    assert status == 200 and _confirm(login["boss"], preview["token"])[0] == 200
+    status, data = _call("GET", "/api/plugins", login["boss"])
+    assert status == 200 and data["upload_enabled"] is True
+
+    monkeypatch.setattr(auth, "AUTH_ENABLED", False)
+    monkeypatch.setattr(http_handler, "AUTH_ENABLED", False, raising=False)
+    status, data = _upload(login["boss"], plugin_zip("other"))
+    assert status == 403 and "login" in data["error"].lower()
+    status, data = _call("DELETE", "/api/plugins/example", login["boss"])
+    assert status == 403 and "login" in data["error"].lower()
+    assert "example" in host.plugins
+    status, data = _call("GET", "/api/plugins", login["boss"])
+    assert status == 200 and data["upload_enabled"] is False
+
+
+def test_macos_archive_junk_is_ignored(host, login):
+    data = make_zip({
+        "macjunk/plugin.toml": plugin_toml("macjunk", "Mac junk"),
+        "macjunk/plugin.py": "def setup(core):\n    pass\n",
+        "__MACOSX/macjunk/._plugin.toml": b"junk",
+        "macjunk/.DS_Store": b"junk",
+    })
+    status, preview = _upload(login["boss"], data)
+    assert status == 200, preview
+    status, result = _confirm(login["boss"], preview["token"])
+    assert status == 200 and result["state"] == "started"
+    assert "macjunk" in host.plugins

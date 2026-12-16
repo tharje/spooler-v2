@@ -3,7 +3,10 @@
 	// and settings, and the plugin folders Spooler refused to load, with why.
 	import { onMount } from 'svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import { TriangleAlert } from '@lucide/svelte';
+	import { toast } from 'svelte-sonner';
+	import { ask } from '#lib/spooler/confirm.svelte.js';
 	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
 	import PluginInstall from '#lib/spooler/PluginInstall.svelte';
 	import PluginSettings from '#lib/spooler/PluginSettings.svelte';
@@ -13,6 +16,7 @@
 	let plugins = $state<PluginView[] | null>(null);
 	let refused = $state<RefusedPlugin[]>([]);
 	let failed = $state(false);
+	let uploadEnabled = $state(true);
 	const canInstall = $derived(live.perms.includes('plugins.install') || !live.user);
 
 	async function load() {
@@ -20,17 +24,31 @@
 		const d = await r?.json().catch(() => null);
 		if (!r?.ok || !d) return void (failed = true);
 		failed = false;
+		uploadEnabled = d.upload_enabled !== false;
 		plugins = d.plugins ?? [];
 		refused = d.refused ?? [];
 	}
 
 	onMount(load);
+
+	async function removeRefused(r: RefusedPlugin) {
+		if (!(await ask({
+			title: `Remove the folder “${r.directory}”?`,
+			description: 'It was refused and never loaded. Its folder and files will be deleted.',
+			action: 'Remove folder', destructive: true
+		}))) return;
+		const res = await fetch(`/api/plugins/${encodeURIComponent(r.directory)}`, { method: 'DELETE' }).catch(() => null);
+		const d = await res?.json().catch(() => null);
+		if (!res?.ok) return void toast.error(String(d?.error ?? 'Could not remove the folder'));
+		toast.success(`${r.directory} removed`);
+		load();
+	}
 </script>
 
 <SettingsHeader title="Plugins" description="What's installed, whether it runs, and its settings." />
 
 <div class="max-w-2xl space-y-4">
-	{#if canInstall}<PluginInstall oninstalled={load} />{/if}
+	{#if canInstall}<PluginInstall enabled={uploadEnabled} oninstalled={load} />{/if}
 	{#if failed}
 		<p class="text-danger text-sm" role="alert">Could not load the plugins.</p>
 	{:else if plugins === null}
@@ -52,7 +70,8 @@
 					{#each refused as r (r.directory)}
 						<div class="flex items-start gap-3 px-4 py-3 text-sm">
 							<TriangleAlert class="text-warning mt-0.5 size-4 shrink-0" aria-hidden="true" />
-							<div class="min-w-0"><div class="font-medium break-words">{r.directory}</div><div class="text-muted-foreground break-words">{r.error}</div></div>
+							<div class="min-w-0 flex-1"><div class="font-medium break-words">{r.directory}</div><div class="text-muted-foreground break-words">{r.error}</div></div>
+							{#if canInstall}<Button size="sm" variant="secondary" onclick={() => removeRefused(r)}>Remove folder</Button>{/if}
 						</div>
 					{/each}
 				</Card.Root>

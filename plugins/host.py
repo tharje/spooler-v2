@@ -150,6 +150,10 @@ class PluginNotFound(LookupError):
     """No loaded plugin with that id (an HTTP 404, distinct from a KeyError bug)."""
 
 
+class PluginRequired(RuntimeError):
+    """Another installed plugin requires this one, so it cannot be removed."""
+
+
 class ActionNotFound(data_mod.PluginDataError):
     """No settings action or UI button with that key for the plugin."""
 
@@ -480,6 +484,30 @@ class PluginHost:
                 f"{m.id}: requires plugin {missing[0]!r}, which is not installed")
         self._loop = asyncio.get_running_loop()
         return await self._load_one(m, previous_version=previous)
+
+    async def remove_refused(self, name: str) -> bool:
+        """Delete a refused plugin folder (one that never loaded) by directory name."""
+        if not isinstance(name, str) or not name or "/" in name or "\\" in name \
+                or name in (".", "..") or name.startswith("."):
+            return False
+        root = self.directory
+        path = root / name
+        if path.is_symlink() or not path.is_dir():
+            return False
+        try:
+            resolved = path.resolve()
+            root_resolved = root.resolve()
+        except OSError:
+            return False
+        if resolved in {p.manifest.directory.resolve() for p in self.plugins.values()}:
+            return False
+        refused = [(p, m) for p, m in self.errors
+                   if p.name == name and p.parent.resolve() == root_resolved]
+        if not refused:
+            return False
+        await asyncio.to_thread(shutil.rmtree, path)
+        self.errors = [(p, m) for p, m in self.errors if p.resolve() != resolved]
+        return True
 
     async def discard(self, plugin_id: str) -> None:
         """Drop a plugin entry without uninstall signals (failed install rollback)."""
@@ -828,6 +856,12 @@ class PluginHost:
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
             return
+        dependents = sorted(p.id for p in self.plugins.values()
+                            if p.id != plugin_id and plugin_id in p.manifest.plugin_requires)
+        if dependents:
+            raise PluginRequired(
+                f"{', '.join(dependents)} requires plugin {plugin_id!r}; "
+                "remove the dependent plugin first.")
         if loaded.state != STOPPED:
             await self.stop(plugin_id)
         await self._run_control(loaded, "lifecycle:uninstall", {}, timeout=self.short_timeout)

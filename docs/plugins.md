@@ -413,13 +413,16 @@ install, upgrade and removal is written to diagnostics as `plugin/installed`,
 `plugin/upgraded` or `plugin/removed` with the plugin id, version and user.
 Set `SPOOLER_PLUGIN_UPLOAD=0` to turn zip uploads off for an install that
 manages plugins by files only (the settings, list and remove actions stay on
-the permission).
+the permission). Plugin install and removal are refused while login is off,
+because without login any page on the LAN could delete a plugin or its data.
+`GET /api/plugins` reports `upload_enabled` so the page can explain the switch.
 
 The upload is staged and checked first; nothing is written to
 `plugins/<id>/` until you confirm:
 
 - `plugin.toml` must be at the zip's root or inside one top-level folder that
-  wraps everything else. The id comes from the manifest, never the file name.
+  wraps everything else (macOS `__MACOSX/` and `.DS_Store` entries are ignored).
+  The id comes from the manifest, never the file name.
 - Absolute paths, `..`, backslashes, symlinks, device/FIFO entries, encrypted
   zips, duplicate names and files outside these types are refused: `.py`,
   `.toml`, `.json`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`,
@@ -443,16 +446,22 @@ The web flow is:
    stopped; the new folder replaces it (old folder kept aside until it loads),
    starts and receives `lifecycle:upgrade` from the old version; failure puts
    the old folder back and starts it again. The response is
-   `{ok, state, id, version}`. The token is one-use.
+   `{ok, state, id, version}`. The token is one-use. A folder the loader refused
+   can be replaced by a valid upload with the same id; the old folder is kept
+   aside for rollback until the new copy starts.
 3. `DELETE /api/plugins/install/<token>` discards a staged upload.
 4. `DELETE /api/plugins/<id>` removes a plugin's code (`host.uninstall`); its
-   `plugin-data/<id>/` is kept unless `?data=1` is given.
+   `plugin-data/<id>/` is kept unless `?data=1` is given. A plugin another
+   installed plugin requires is refused until the dependent is removed.
+   The same route removes a refused folder from the "Not loaded" list.
 
 A plugin added while Spooler runs is loaded with the same loader and
 lifecycle signals as at startup; other plugins and their state are left
 alone. On upgrade the old copy's in-flight handlers and `core.tasks` are
 cancelled and awaited before the new copy starts, so no old handler receives
-events after the upgrade.
+events after the upgrade. **Rollback restores code, not data:** a migration an
+upgrade writes into `plugin-data/<id>/` must remain readable by the previous
+version, or the plugin must back its data up before migrating.
 
 ## Try it
 

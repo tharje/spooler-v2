@@ -652,6 +652,7 @@ class AdminMixin(HandlerBase):
             self._json({
                 "plugins": plugin_host.host.list_settings_views(),
                 "refused": plugin_host.host.refused_plugins(),
+                "upload_enabled": plugin_install.upload_enabled() and auth.AUTH_ENABLED,
             })
         except Exception as e:
             self._plugin_error(e)
@@ -734,17 +735,9 @@ class AdminMixin(HandlerBase):
         async def run():
             return await plugin_host.host.run_resolved_action(resolved, values)
 
-        loop = http_common.ws_loop()
         try:
-            if loop is not None and loop.is_running():
-                future = asyncio.run_coroutine_threadsafe(run(), loop)
-                try:
-                    result = future.result(timeout=plugin_host.host.action_timeout + 5.0)
-                except TimeoutError:
-                    future.cancel()
-                    raise
-            else:
-                result = asyncio.run(run())
+            result = self._run_plugin_coroutine(
+                run(), timeout=plugin_host.host.action_timeout + 5.0)
         except plugin_host.PluginNotFound:
             self._json({"error": "Plugin not found"}, 404)
         except TimeoutError:
@@ -767,9 +760,18 @@ class AdminMixin(HandlerBase):
                 raise
         return asyncio.run(coro)
 
-    def _handle_plugin_install_upload(self):
+    def _require_plugin_upload(self) -> bool:
+        """Login and the zip-upload switch gate the install routes."""
+        if not auth.AUTH_ENABLED:
+            self._json({"error": "Turn login on to install or remove plugins."}, 403)
+            return False
         if not plugin_install.upload_enabled():
             self._json({"error": "Plugin upload is disabled (SPOOLER_PLUGIN_UPLOAD=0)."}, 403)
+            return False
+        return True
+
+    def _handle_plugin_install_upload(self):
+        if not self._require_plugin_upload():
             return
         body = None
         try:
@@ -809,8 +811,7 @@ class AdminMixin(HandlerBase):
                 body.unlink(missing_ok=True)
 
     def _handle_plugin_install_confirm(self, token: str):
-        if not plugin_install.upload_enabled():
-            self._json({"error": "Plugin upload is disabled (SPOOLER_PLUGIN_UPLOAD=0)."}, 403)
+        if not self._require_plugin_upload():
             return
         try:
             result = self._run_plugin_coroutine(
@@ -827,8 +828,7 @@ class AdminMixin(HandlerBase):
             self._json(result)
 
     def _handle_plugin_install_discard(self, token: str):
-        if not plugin_install.upload_enabled():
-            self._json({"error": "Plugin upload is disabled (SPOOLER_PLUGIN_UPLOAD=0)."}, 403)
+        if not self._require_plugin_upload():
             return
         if plugin_install.discard(token):
             self._json({"ok": True})
@@ -836,6 +836,9 @@ class AdminMixin(HandlerBase):
             self._json({"error": "No such upload"}, 404)
 
     def _handle_plugin_uninstall(self, plugin_id: str, remove_data: bool):
+        if not auth.AUTH_ENABLED:
+            self._json({"error": "Turn login on to install or remove plugins."}, 403)
+            return
         try:
             result = self._run_plugin_coroutine(
                 plugin_install.uninstall(plugin_host.host, plugin_id,
@@ -843,6 +846,8 @@ class AdminMixin(HandlerBase):
                                          user=current_user(self) or ""))
         except plugin_host.PluginNotFound:
             self._json({"error": "Plugin not found"}, 404)
+        except (plugin_host.PluginRequired, plugin_install.PluginInstallError) as e:
+            self._json({"error": str(e)}, 400)
         except Exception as e:
             log.error("[Plugins] uninstall failed: %s", diagnostics.redact(str(e)),
                       exc_info=(type(e), e, e.__traceback__))

@@ -30,7 +30,7 @@ from typing import Any
 import diagnostics
 
 from . import manifest as manifest_mod
-from .host import PluginHost, PluginLoadError, PluginNotFound, STARTED, is_downgrade
+from .host import PluginHost, PluginLoadError, PluginNotFound, PluginRequired, STARTED, is_downgrade
 
 log = logging.getLogger(__name__)
 
@@ -201,6 +201,8 @@ def _extract_zip(zip_path: Path, dest: Path) -> None:
             if info.flag_bits & 0x1:
                 raise _bad("Encrypted zips are not supported.")
             is_dir, parts = _member_parts(info.filename)
+            if parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
+                continue                    # macOS archive junk beside the plugin
             _check_mode(info, is_dir)
             if tuple(parts) in seen:
                 raise _bad("The zip contains duplicate file names.")
@@ -312,8 +314,9 @@ def _preview(token: str, m: manifest_mod.Manifest, host: PluginHost,
     return out
 
 
-def _existing_for(m: manifest_mod.Manifest, host: PluginHost) -> Any:
-    """The loaded plugin this id replaces, refusing conflicting folders."""
+def _existing_for(m: manifest_mod.Manifest, host: PluginHost) -> tuple[Any, bool]:
+    """(loaded plugin this id replaces or None, whether an old folder must be
+    moved aside). A refused folder of this id is replaced by a validated upload."""
     existing = host.plugins.get(m.id)
     target = host.directory / m.id
     if existing is not None:
@@ -327,25 +330,34 @@ def _existing_for(m: manifest_mod.Manifest, host: PluginHost) -> Any:
                 f"{existing.manifest.directory.name!r}.")
         if not target.is_dir():
             raise _bad(f"the installed folder for {m.id!r} is missing.")
-        return existing
-    if target.exists():
-        raise _bad(
-            f"a folder named {m.id!r} already exists in plugins but is not a loaded plugin; "
-            "remove it first.")
-    return None
+        return existing, True
+    if target.exists() or target.is_symlink():
+        if target.is_symlink() or not target.is_dir():
+            raise _bad(f"a file named {m.id!r} already exists in plugins; remove it first.")
+        return None, True
+    return None, False
 
 
 def _checked_manifest(host: PluginHost, directory: Path) -> manifest_mod.Manifest:
     try:
         m = host.validate_manifest(directory)
-    except manifest_mod.PluginError as e:
-        raise _bad(str(e)) from e
-    except PluginLoadError as e:
+    except (manifest_mod.PluginError, PluginLoadError) as e:
         raise _bad(str(e)) from e
     missing = host.missing_plugin_requires(m)
     if missing:
         raise _bad(f"{m.id!r} requires plugin {missing[0]!r}, which is not installed.")
     return m
+
+
+def _prepare_install(host: PluginHost, directory: Path) -> tuple[manifest_mod.Manifest, Any, bool]:
+    """Manifest/dependency/folder checks, all blocking: run in a thread."""
+    m = _checked_manifest(host, directory)
+    existing, replace = _existing_for(m, host)
+    return m, existing, replace
+
+
+def _mkdir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
 
 
 def stage(host: PluginHost, zip_path: Path, filename: str) -> dict:
@@ -364,7 +376,7 @@ def stage(host: PluginHost, zip_path: Path, filename: str) -> dict:
         stage_dir.mkdir(parents=False, exist_ok=False)
         _extract_zip(zip_path, plugin_dir)
         m = _checked_manifest(host, plugin_dir)
-        existing = _existing_for(m, host)
+        existing, _replace = _existing_for(m, host)
         preview = _preview(token, m, host, existing)
         staged = Staged(token=token, root=stage_dir, plugin_dir=plugin_dir,
                         created=time.time(), filename=filename)
@@ -407,22 +419,19 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
     backup = staged.root / "old"
     try:
         try:
-            m = await asyncio.to_thread(host.validate_manifest, staged.plugin_dir)
-        except manifest_mod.PluginError as e:
-            raise PluginInstallError(str(e)) from e
-        except PluginLoadError as e:
-            raise PluginInstallError(str(e)) from e
-        missing = host.missing_plugin_requires(m)
-        if missing:
-            raise PluginInstallError(
-                f"{m.id!r} requires plugin {missing[0]!r}, which is not installed.")
-        existing = _existing_for(m, host)
+            m, existing, replace = await asyncio.to_thread(
+                _prepare_install, host, staged.plugin_dir)
+        except PluginInstallError:
+            raise
         target = host.directory / m.id
-        target.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(_mkdir, target.parent)
         moved_old = moved_new = False
         try:
             if existing is not None:
                 await host.stop(m.id)
+                await asyncio.to_thread(os.replace, target, backup)
+                moved_old = True
+            elif replace:
                 await asyncio.to_thread(os.replace, target, backup)
                 moved_old = True
             await asyncio.to_thread(os.replace, staged.plugin_dir, target)
@@ -436,17 +445,19 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
                     f"plugin {m.id!r} did not start: {loaded.error or loaded.state}")
         except BaseException as e:
             rollback_error = None
+            old_loaded = existing is not None
             try:
-                if host.plugins.get(m.id) is not None and (moved_new or existing is not None):
+                if host.plugins.get(m.id) is not None and (moved_new or old_loaded):
                     await host.discard(m.id)
                 if moved_new and target.exists():
                     await asyncio.to_thread(_remove_tree, target)
                 if moved_old and backup.exists():
                     await asyncio.to_thread(os.replace, backup, target)
-                    restored = await host.load_one(target)
-                    if restored.state != STARTED:
-                        rollback_error = restored.error or str(restored.state)
-                elif existing is not None and not moved_old and target.exists():
+                    if old_loaded:
+                        restored = await host.load_one(target)
+                        if restored.state != STARTED:
+                            rollback_error = restored.error or str(restored.state)
+                elif old_loaded and not moved_old and target.exists():
                     restored = await host.load_one(target)
                     if restored.state != STARTED:
                         rollback_error = restored.error or str(restored.state)
@@ -465,6 +476,14 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
             diagnostics.record(
                 "plugin", "installed",
                 f"{m.id} {m.version} installed by {user or '?'}")
+        elif existing.manifest.version == m.version:
+            diagnostics.record(
+                "plugin", "reinstalled",
+                f"{m.id} {m.version} reinstalled by {user or '?'}")
+        elif is_downgrade(existing.manifest.version, m.version):
+            diagnostics.record(
+                "plugin", "downgraded",
+                f"{m.id} {existing.manifest.version} -> {m.version} downgraded by {user or '?'}")
         else:
             diagnostics.record(
                 "plugin", "upgraded",
@@ -489,9 +508,17 @@ async def _uninstall(host: PluginHost, plugin_id: str, *, remove_data: bool = Fa
                      user: str = "") -> dict:
     loaded = host.plugins.get(plugin_id)
     if loaded is None:
+        if await host.remove_refused(plugin_id):
+            diagnostics.record(
+                "plugin", "removed",
+                f"refused folder {plugin_id} removed by {user or '?'}")
+            return {"ok": True, "refused": True}
         raise PluginNotFound(plugin_id)
     version = loaded.manifest.version
-    await host.uninstall(plugin_id, remove_files=True, remove_data=remove_data)
+    try:
+        await host.uninstall(plugin_id, remove_files=True, remove_data=remove_data)
+    except PluginRequired as e:
+        raise PluginInstallError(str(e)) from e
     diagnostics.record(
         "plugin", "removed",
         f"{plugin_id} {version} removed by {user or '?'}"
