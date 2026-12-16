@@ -979,3 +979,120 @@ async def test_suspend_cancels_a_pending_print_change(plugins_root):
     await asyncio.sleep(0)
     assert all(task.cancelled() for task in pending)
     assert loaded.module.seen == []
+
+
+# ── hot load, reload and a full stop (#324) ─────────────────────────────────
+
+async def test_load_one_adds_a_plugin_without_touching_the_others(plugins_root):
+    make_plugin(plugins_root, "alpha", entry="seen = []\ndef setup(core):\n    seen.append('a')\n")
+    h = make_host(plugins_root)
+    await h.load_all()
+
+    beta = make_plugin(plugins_root, "beta",
+                       entry="seen = []\ndef setup(core):\n    seen.append('b')\n")
+    loaded = await h.load_one(beta)
+
+    assert loaded.id == "beta" and loaded.state == host_mod.STARTED
+    assert set(h.plugins) == {"alpha", "beta"}
+    assert h.plugins["alpha"].state == host_mod.STARTED
+    assert h.plugins["beta"].module.seen == ["b"]
+
+
+async def test_load_one_refuses_a_duplicate_id_and_a_missing_plugin_requirement(plugins_root):
+    make_plugin(plugins_root, "alpha")
+    h = make_host(plugins_root)
+    await h.load_all()
+    duplicate = make_plugin(plugins_root, "other")
+    (duplicate / "plugin.toml").write_text(
+        (duplicate / "plugin.toml").read_text().replace('id = "other"', 'id = "alpha"'))
+    with pytest.raises(host_mod.PluginLoadError, match="already installed"):
+        await h.load_one(duplicate)
+
+    dependent = make_plugin(plugins_root, "needs", requires=["plugin:missing"])
+    with pytest.raises(host_mod.PluginLoadError, match="not installed"):
+        await h.load_one(dependent)
+    assert "needs" not in h.plugins
+
+
+async def test_stop_cancels_and_awaits_in_flight_handlers_and_tasks(plugins_root):
+    entry = """
+        import asyncio
+        started = set()
+        async def slow(payload):
+            started.add(1)
+            await asyncio.sleep(60)
+            started.add("after")
+        def setup(core):
+            core.on("event:print_started", slow)
+            core.tasks.spawn(asyncio.sleep(60))
+    """
+    make_plugin(plugins_root, entry=entry)
+    h = make_host(plugins_root)
+    await h.load_all()
+    loaded = h.plugins["example"]
+    assert loaded.module.started == set()
+    in_flight = asyncio.create_task(
+        h.dispatch("event:print_started", {"printer_id": "p1"}))
+    for _ in range(50):
+        if loaded.module.started:
+            break
+        await asyncio.sleep(0.01)
+    assert loaded.module.started == {1}
+    task = next(iter(loaded.tasks))
+
+    await h.stop("example")
+
+    assert loaded.state == host_mod.STOPPED
+    assert in_flight.done() and task.cancelled()
+    assert loaded.module.started == {1}
+
+
+async def test_reload_upgrades_in_place_without_a_restart(plugins_root):
+    d = make_plugin(plugins_root, "example", version="1.0.0", entry="""
+        import asyncio
+        seen = []
+        async def slow(payload):
+            seen.append(("old", payload["printer_id"]))
+            await asyncio.sleep(60)
+            seen.append(("old-done", payload["printer_id"]))
+        def on_stop(payload):
+            seen.append(("stop", payload.get("reason")))
+        def setup(core):
+            core.on("event:print_started", slow)
+            core.on("lifecycle:stop", on_stop)
+    """)
+    other = make_plugin(plugins_root, "other",
+                        entry="def setup(core):\n    pass\n")
+    h = make_host(plugins_root)
+    await h.load_all()
+    old = h.plugins["example"].module
+    in_flight = asyncio.create_task(
+        h.dispatch("event:print_started", {"printer_id": "p1"}))
+    for _ in range(50):
+        if old.seen:
+            break
+        await asyncio.sleep(0.01)
+
+    (d / "plugin.toml").write_text((d / "plugin.toml").read_text().replace("1.0.0", "1.1.0"))
+    (d / "plugin.py").write_text(textwrap.dedent("""
+        seen = []
+        def setup(core):
+            core.on("lifecycle:upgrade", lambda p: seen.append(("upgrade", p["from"], p["version"])))
+            core.on("event:print_started", lambda p: seen.append(("new", p["printer_id"])))
+    """))
+    loaded = await h.reload("example")
+    await in_flight
+    await h.dispatch("event:print_started", {"printer_id": "p2"})
+
+    assert loaded.state == host_mod.STARTED and loaded.manifest.version == "1.1.0"
+    assert loaded.module.seen == [("upgrade", "1.0.0", "1.1.0"), ("new", "p2")]
+    assert ("old-done", "p1") not in old.seen
+    assert ("stop", None) in old.seen or any(item[0] == "stop" for item in old.seen)
+    assert h.plugins["other"].state == host_mod.STARTED
+    assert other.exists()
+
+
+async def test_reload_of_an_unknown_plugin_is_refused(plugins_root):
+    h = make_host(plugins_root)
+    with pytest.raises(host_mod.PluginNotFound):
+        await h.reload("missing")

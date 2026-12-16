@@ -358,6 +358,57 @@ as the payload, and returns `{ok, message}` for a toast. A card action whose
 `when` no longer matches returns `{"ok": false, "message": "..."}` without
 running; settings actions are unchanged.
 
+## Installing from a zip (#324)
+
+Settings → Plugins can install a plugin by uploading its `.zip`; the folder
+lands under `DATA_DIR/plugins/<id>/` and is loaded hot, without a restart.
+Installing code is a separate permission, **`plugins.install`**, held by the
+admin role only by default and not implied by `settings.manage`. Every
+install, upgrade and removal is written to diagnostics as `plugin/installed`,
+`plugin/upgraded` or `plugin/removed` with the plugin id, version and user.
+Set `SPOOLER_PLUGIN_UPLOAD=0` to turn zip uploads off for an install that
+manages plugins by files only (the settings, list and remove actions stay on
+the permission).
+
+The upload is staged and checked first; nothing is written to
+`plugins/<id>/` until you confirm:
+
+- `plugin.toml` must be at the zip's root or inside one top-level folder that
+  wraps everything else. The id comes from the manifest, never the file name.
+- Absolute paths, `..`, backslashes, symlinks, device/FIFO entries, encrypted
+  zips, duplicate names and files outside these types are refused: `.py`,
+  `.toml`, `.json`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`,
+  `.svg`, `.ico`.
+- Limits: 20 MB zip, 50 MB unpacked, 2000 entries. A staged upload expires
+  after 10 minutes; `plugins/.staging/` is skipped by discovery and excluded
+  from backups.
+- The manifest goes through the startup loader's checks (`api_version`,
+  `requires`, capabilities, `[settings]`, `[[ui]]`, `[[check]]`, forbidden
+  imports) and every `plugin:<id>` dependency must already be installed. An
+  upgrade keeps `plugin-data/<id>/` (settings, secrets, storage and files).
+
+The web flow is:
+
+1. `POST /api/plugins/install` with the `.zip` as multipart form data returns
+   `{token, manifest, asks, upgrade_from, downgrade, reinstall, expires_in_s}`.
+   `asks` lists the required capabilities and the activation report (printers
+   missing them), the static UI entries, all permissions the plugin's UI and
+   checks demand, and the plugin requirements.
+2. `POST /api/plugins/install/<token>` confirms: the previous copy (if any) is
+   stopped; the new folder replaces it (old folder kept aside until it loads),
+   starts and receives `lifecycle:upgrade` from the old version; failure puts
+   the old folder back and starts it again. The response is
+   `{ok, state, id, version}`. The token is one-use.
+3. `DELETE /api/plugins/install/<token>` discards a staged upload.
+4. `DELETE /api/plugins/<id>` removes a plugin's code (`host.uninstall`); its
+   `plugin-data/<id>/` is kept unless `?data=1` is given.
+
+A plugin added while Spooler runs is loaded with the same loader and
+lifecycle signals as at startup; other plugins and their state are left
+alone. On upgrade the old copy's in-flight handlers and `core.tasks` are
+cancelled and awaited before the new copy starts, so no old handler receives
+events after the upgrade.
+
 ## Try it
 
 `examples/plugins/print-log/` is a working plugin. Copy it into
