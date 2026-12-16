@@ -58,7 +58,8 @@ def _schedule_light_refresh(printer) -> None:
     _light_refresh_tasks[printer.id] = asyncio.create_task(_run_light_refresh(printer))
 
 
-def _bad_filename(filename: str) -> bool:
+def bad_filename(filename: str) -> bool:
+    """A file name that climbs out of its folder (..), refused everywhere a name comes in."""
     return ".." in filename.replace("\\", "/").split("/")
 
 
@@ -123,7 +124,7 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
     filename = (filename or "").strip()
     if not filename:
         return ERR_NO_FILENAME
-    if _bad_filename(filename):
+    if bad_filename(filename):
         return ERR_BAD_FILENAME
     if not isinstance(print_opts, dict):
         print_opts = None
@@ -156,7 +157,7 @@ async def delete_files(printer, files) -> str | None:
 
 async def delete_file(printer, filename) -> str | None:
     filename = (filename or "").strip()
-    if not filename or _bad_filename(filename):
+    if not filename or bad_filename(filename):
         return ERR_BAD_FILENAME
     if printer.printer_type == "cc2":
         await printer.delete_files([filename])

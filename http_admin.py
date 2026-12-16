@@ -12,7 +12,9 @@ import config
 import diagnostics
 import job_queue
 import planned
+import printer_actions
 import json
+import math
 import re
 import notifiers
 import notify
@@ -48,6 +50,25 @@ from spoolman import get_spoolman_db, get_spoolman_url, test_spoolman_connection
 log = logging.getLogger(__name__)
 
 
+
+
+# Why a printer can't get a planned start now (#313), by its state.
+_NOT_FREE = {
+    "offline": "The printer is offline. Plan a start once it is back.",
+    "error":   "The printer reports an error. Plan a start once it is cleared.",
+    "busy":    "The printer is busy. Plan a start once it is free and the plate is clear.",
+}
+
+
+def _time_field(v) -> float:
+    """A time from a request body: a finite number of seconds, or ValueError.
+    JSON lets NaN and Infinity through, and float() takes them."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("not a number")
+    f = float(v)
+    if not math.isfinite(f):
+        raise ValueError("not finite")
+    return f
 
 class AdminMixin(HandlerBase):
     @requires_feature("notify_webpush")
@@ -545,22 +566,26 @@ class AdminMixin(HandlerBase):
                 log.info(f"[Planned] {plan.filename} on {printer.name} cancelled by {current_user(self) or '?'}")
             self._json({"ok": True})
             return
+        raw = self._read_body()
+        if raw is None and int(self.headers.get("Content-Length", 0) or 0) > 0:
+            return      # refused (413) and answered already
         try:
-            body = json.loads(self._read_body() or b"{}")
+            body = json.loads(raw or b"{}")
             if not isinstance(body, dict):
                 raise ValueError
             filename = str(body.get("filename") or "").strip()
             job_id = body.get("job_id") if isinstance(body.get("job_id"), str) else None
-            start_at = float(body["start_at"])
-            finish_at = float(body["finish_at"]) if body.get("finish_at") is not None else None
+            start_at = _time_field(body["start_at"])
+            finish_at = _time_field(body["finish_at"]) if body.get("finish_at") is not None else None
         except (ValueError, TypeError, KeyError):
             self._json({"error": "Bad request"}, 400)
             return
-        if filename and ".." in filename.replace("\\", "/").split("/"):
+        if filename and printer_actions.bad_filename(filename):
             self._json({"error": "Bad filename"}, 400)
             return
-        if printer.to_dict().get("state") not in planned.FREE:
-            self._json({"error": "The printer is busy. Plan a start once it is free and the plate is clear."}, 400)
+        st = printer.to_dict().get("state")
+        if st not in planned.FREE:
+            self._json({"error": _NOT_FREE.get(st, _NOT_FREE["busy"])}, 400)
             return
         plan = planned.Plan(printer_id=printer_id, filename=filename, job_id=job_id,
                             print_opts=job_queue.clean_print_opts(body.get("print_opts")),

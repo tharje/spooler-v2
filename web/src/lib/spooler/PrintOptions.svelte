@@ -55,7 +55,7 @@
 	);
 	const planError = $derived(plan && 'error' in plan ? plan.error : null);
 	const planLine = $derived(
-		plan && !('error' in plan) && p ? plannedText({ ...p, planned: { ...plan, filename: '', job_id: null, by: '' } }) : null
+		plan && !('error' in plan) && p ? plannedText({ ...p, planned: { ...plan, filename: '' } }) : null
 	);
 	// A queue job has the slicer's own preview (the largest picture in the file),
 	// which shows the filament colours where they go on the print.

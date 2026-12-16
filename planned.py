@@ -10,15 +10,23 @@ When the time comes the print starts as if the person had pressed start then:
 their permission and the printer's visibility are checked again, and the
 filament check (#141) runs as for any start. Anything that makes the moment
 wrong calls the plan off with a notification instead of starting it: the printer
-was used meanwhile, is offline or reports an error, or Spooler was down at the
-time and came back more than LATE_S later. A plan never starts late.
+was used meanwhile (a print started or a file sent), is offline or reports an
+error, or the time was missed by more than LATE_S. A plan never starts late.
 
-Stored in DATA_DIR/planned_starts.json, so it survives a restart.
+The plate is only known to be clear while Spooler watches the printer. A restart
+means it may have been used unseen, so on startup every plan is called off, with
+a notification (that is why plans are kept in DATA_DIR/planned_starts.json).
+
+planned.py is a consumer on the event bus, wired in channels.wire(); its view is
+state.planned, which the printer's state only reads. One owner changes a plan:
+every change takes _lock, and the loop claims a plan before starting it, so a
+cancel or a new plan in between is never overwritten or started in its place.
 """
 
 import asyncio
 import json
 import logging
+import math
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -30,6 +38,8 @@ log = logging.getLogger(__name__)
 
 LATE_S = 5 * 60              # past this, a missed time is called off, never started late
 MAX_AHEAD_S = 7 * 86400      # a week ahead at most
+MIN_AHEAD_S = 30             # sooner than this is "now": start it instead
+MAX_PRINT_S = 30 * 86400     # a finish further than this after the start is not a time
 TICK_S = 10
 
 # A printer in one of these states is free; complete/cancelled count, since the
@@ -41,6 +51,8 @@ REASONS = {
     "offline": "The printer was offline at the planned time.",
     "error":   "The printer reported an error at the planned time.",
     "busy":    "The printer was used for another print.",
+    "sent":    "Another file was sent to the printer.",
+    "restart": "Spooler restarted, so it can't tell whether the plate is still clear.",
     "denied":  "The person who planned it may no longer start prints on this printer.",
 }
 
@@ -86,7 +98,16 @@ def _load() -> dict[str, Plan]:
 def _read(path) -> dict[str, Plan]:
     try:
         raw = json.loads(path.read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        # Never quietly: say so, and keep the file aside so a new plan can't overwrite it.
+        log.error(f"[Planned] could not read {path.name} ({type(e).__name__}: {e}); "
+                  "its plans are not used")
+        try:
+            path.rename(path.with_name(f"{path.name}.unreadable-{int(time.time())}"))
+        except OSError:
+            pass
         return {}
     out = {}
     for d in raw if isinstance(raw, list) else []:
@@ -109,12 +130,20 @@ def get(printer_id: str) -> Plan | None:
 
 
 def validate(plan: Plan, now: float) -> None:
+    """Refuse a plan that is not a real time: the HTTP layer passes what a browser sent."""
     if not plan.filename and not plan.job_id:
         raise PlanError("Nothing to print.")
-    if plan.start_at < now + 30:
+    if not math.isfinite(plan.start_at):
+        raise PlanError("The start time is not a time.")
+    if plan.start_at < now:
         raise PlanError("The start time has already passed.")
+    if plan.start_at < now + MIN_AHEAD_S:
+        raise PlanError("The start time is too soon. Start the print now instead.")
     if plan.start_at > now + MAX_AHEAD_S:
         raise PlanError("A print can be planned at most a week ahead.")
+    if plan.finish_at is not None and not (
+            math.isfinite(plan.finish_at) and plan.start_at < plan.finish_at <= plan.start_at + MAX_PRINT_S):
+        raise PlanError("The finish time must come after the start time.")
 
 
 def add(plan: Plan) -> None:
@@ -126,27 +155,29 @@ def add(plan: Plan) -> None:
         _save(plans)
     log.info(f"[Planned] {plan.filename} on {plan.printer_id} at "
              f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(plan.start_at))} (by {plan.by or '?'})")
-    _changed(plan.printer_id)
+    _show(plan.printer_id)
 
 
-def remove(printer_id: str) -> Plan | None:
+def remove(printer_id: str, only: Plan | None = None) -> Plan | None:
+    """Take the printer's plan away and return it. With `only`, just that plan:
+    one cancelled or replaced meanwhile is left alone and None comes back."""
     with _lock:
         plans = _load()
-        plan = plans.pop(printer_id, None)
-        if plan is not None:
-            _save(plans)
-    if plan is not None:
-        _changed(printer_id)
+        plan = plans.get(printer_id)
+        if plan is None or (only is not None and plan != only):
+            return None
+        del plans[printer_id]
+        _save(plans)
+    _show(printer_id)
     return plan
 
 
 def view(printer_id: str) -> dict | None:
-    """What the printer's state carries: enough for the card's line."""
+    """What the printer's state carries: what the card's line shows."""
     plan = get(printer_id)
     if plan is None:
         return None
-    return {"start_at": plan.start_at, "finish_at": plan.finish_at, "filename": plan.filename,
-            "job_id": plan.job_id, "by": plan.by}
+    return {"start_at": plan.start_at, "finish_at": plan.finish_at, "filename": plan.filename}
 
 
 def decide(plan: Plan, now: float, printer: dict) -> str:
@@ -170,8 +201,8 @@ def _shown(filename: str) -> str:
     return filename.rsplit("/", 1)[-1]
 
 
-def call_off(printer_id: str, reason: str) -> None:
-    plan = remove(printer_id)
+def call_off(printer_id: str, reason: str, only: Plan | None = None) -> None:
+    plan = remove(printer_id, only)
     if plan is None:
         return
     log.info(f"[Planned] called off on {printer_id}: {reason}")
@@ -222,10 +253,12 @@ async def tick(now: float | None = None) -> None:
         if verdict == "start" and not _allowed(plan):
             verdict = "denied"
         if verdict != "start":
-            call_off(printer_id, REASONS[verdict])
+            call_off(printer_id, REASONS[verdict], only=plan)
             continue
-        # Gone before it starts, so its own print_started isn't taken for another print.
-        remove(printer_id)
+        # Claimed before it starts: a plan cancelled or replaced since the snapshot
+        # is not this one, and its own print_started isn't taken for another print.
+        if remove(printer_id, only=plan) is None:
+            continue
         log.info(f"[Planned] starting {plan.filename} on {printer_id}")
         try:
             err = await _start(plan)
@@ -239,13 +272,22 @@ async def tick(now: float | None = None) -> None:
 
 async def on_print_started(payload: dict) -> None:
     """Another print on a printer with a plan: the printer was used, call it off."""
-    printer_id = payload.get("printer_id")
-    if printer_id and get(printer_id) is not None:
-        call_off(printer_id, REASONS["busy"])
+    if payload.get("printer_id"):
+        call_off(payload["printer_id"], REASONS["busy"])
 
 
-def _changed(printer_id: str) -> None:
-    """The card shows the plan: send the printer's state to the browsers again."""
+async def on_file_sent(payload: dict) -> None:
+    """A file sent to a printer with a plan, without starting it: the plate is
+    no longer known to be clear, so call it off."""
+    if payload.get("printer_id"):
+        call_off(payload["printer_id"], REASONS["sent"])
+
+
+_tasks: set = set()      # broadcasts in flight (strong refs, like state's _dispatched)
+
+
+def _show(printer_id: str) -> None:
+    """Put the plan in state.planned and send the printer's state to the browsers again."""
     v = view(printer_id)
     if v is None:
         state.planned.pop(printer_id, None)
@@ -254,23 +296,43 @@ def _changed(printer_id: str) -> None:
     printer = state.printers.get(printer_id)
     if printer is None:
         return
-    msg = {"type": "printer_update", "printer": printer.to_dict()}
+    _broadcast_printer_state({"type": "printer_update", "printer": printer.to_dict()})
+
+
+def _broadcast_printer_state(msg: dict) -> None:
     try:
-        asyncio.get_running_loop().create_task(state.broadcast_to_browsers(msg))
-    except RuntimeError:      # an HTTP thread: hand it to the server's loop
-        loop = state.main_loop()
-        if loop is not None:
-            asyncio.run_coroutine_threadsafe(state.broadcast_to_browsers(msg), loop)
+        task = asyncio.get_running_loop().create_task(state.broadcast_to_browsers(msg))
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+        return
+    except RuntimeError:
+        pass
+    loop = state.main_loop()      # an HTTP thread: hand it to the server's loop
+    if loop is not None and not loop.is_closed():
+        asyncio.run_coroutine_threadsafe(state.broadcast_to_browsers(msg), loop)
+    else:
+        log.debug("[Planned] no event loop: the browsers see the plan on the next update")
 
 
 def wire() -> None:
     state.subscribe("print_started", on_print_started)
+    state.subscribe("file_sent", on_file_sent)
     state.planned.clear()
     for printer_id in _load():
-        state.planned[printer_id] = view(printer_id)
+        v = view(printer_id)
+        if v is not None:
+            state.planned[printer_id] = v
+
+
+def call_off_after_restart() -> None:
+    """On startup: a plan made before may meet a plate used while Spooler was not
+    watching, so none of them starts; each is called off with a notification."""
+    for printer_id, plan in _load().items():
+        call_off(printer_id, REASONS["restart"], only=plan)
 
 
 async def watch_loop() -> None:
+    call_off_after_restart()
     while True:
         try:
             await tick()

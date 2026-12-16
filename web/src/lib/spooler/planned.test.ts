@@ -44,9 +44,9 @@ describe('the card’s line', () => {
 	const p = (planned: Printer['planned']) => ({ planned }) as Printer;
 	it('says when it starts and when it should be done', () => {
 		const t = (s: number) => new Date(s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-		expect(plannedText(p({ start_at: at(15, 42), finish_at: at(17, 0), filename: 'a.gcode', job_id: null, by: 'emma' }), NOW))
+		expect(plannedText(p({ start_at: at(15, 42), finish_at: at(17, 0), filename: 'a.gcode' }), NOW))
 			.toBe(`Starts ${t(at(15, 42))} · done ~${t(at(17, 0))}`);
-		expect(plannedText(p({ start_at: at(5, 42, 1), finish_at: null, filename: 'a.gcode', job_id: null, by: 'emma' }), NOW))
+		expect(plannedText(p({ start_at: at(5, 42, 1), finish_at: null, filename: 'a.gcode' }), NOW))
 			.toBe(`Starts tomorrow ${t(at(5, 42, 1))}`);
 		expect(plannedText(p(null), NOW)).toBeNull();
 	});
