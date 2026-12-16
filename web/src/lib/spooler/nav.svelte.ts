@@ -1,12 +1,14 @@
 // The menu, shared by the sidebar (wide screens), the slide-in menu and the
 // tab bar (phones).
-import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, CircleUser } from '@lucide/svelte';
+import { LayoutGrid, ChartColumn, Disc3, Wrench, ListOrdered, Heart, Settings, CircleUser, Plug } from '@lucide/svelte';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { live } from './live.svelte';
 import { requestsBadge } from './requests';
 import { requests } from './requests.svelte';
 import { service } from './service.svelte';
+import { pluginUi } from './plugin-ui.svelte';
+import { pluginIcon } from './plugin-icons';
 
 export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; active: boolean; count?: number; tab?: boolean };
 
@@ -38,8 +40,20 @@ export function navItems(): NavItem[] {
 		...on('spoolman', item(Disc3, 'Spools', resolve('/spools'), { tab: true, count: live.ledgerAttention || undefined })),
 		...on('statistics', item(ChartColumn, 'Stats', resolve('/stats'))),
 		...on('service_log', item(Wrench, 'Service', resolve('/service'), { count: service.dueTotal || undefined })),
+		...pluginPages(),
 		item(Settings, 'Settings', resolve('/settings'))
 	];
+}
+
+// A plugin's own page (nav.page, #182): one entry per plugin, at /plugin?id=<plugin>.
+function pluginPages(): NavItem[] {
+	const open = page.url.pathname.replace(/\/$/, '') === resolve('/plugin') ? page.url.searchParams.get('id') : null;
+	return pluginUi.of('nav.page').map((p) => ({
+		icon: (pluginIcon(p.icon) ?? Plug) as NavItem['icon'],
+		label: p.label ?? p.plugin_id,
+		href: `${resolve('/plugin')}?id=${encodeURIComponent(p.plugin_id)}`,
+		active: open === p.plugin_id
+	}));
 }
 
 export const meItem = (): NavItem => item(CircleUser, 'Me', resolve('/me'));

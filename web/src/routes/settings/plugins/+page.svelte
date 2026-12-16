@@ -1,0 +1,55 @@
+<script lang="ts">
+	// Settings → Plugins (#144 §7, #182): every installed plugin with its state
+	// and settings, and the plugin folders Spooler refused to load, with why.
+	import { onMount } from 'svelte';
+	import * as Card from '#lib/components/ui/card/index.js';
+	import { TriangleAlert } from '@lucide/svelte';
+	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
+	import PluginSettings from '#lib/spooler/PluginSettings.svelte';
+	import type { PluginView, RefusedPlugin } from '#lib/spooler/plugin-ui.js';
+
+	let plugins = $state<PluginView[] | null>(null);
+	let refused = $state<RefusedPlugin[]>([]);
+	let failed = $state(false);
+
+	onMount(async () => {
+		const r = await fetch('/api/plugins').catch(() => null);
+		const d = await r?.json().catch(() => null);
+		if (!r?.ok || !d) return void (failed = true);
+		plugins = d.plugins ?? [];
+		refused = d.refused ?? [];
+	});
+</script>
+
+<SettingsHeader title="Plugins" description="What's installed, whether it runs, and its settings." />
+
+<div class="max-w-2xl space-y-4">
+	{#if failed}
+		<p class="text-danger text-sm" role="alert">Could not load the plugins.</p>
+	{:else if plugins === null}
+		<p class="text-muted-foreground text-sm">Loading…</p>
+	{:else if !plugins.length && !refused.length}
+		<Card.Root><Card.Content><p class="text-muted-foreground text-sm">No plugins are installed. A plugin is a folder in the plugins directory; see docs/plugins.md.</p></Card.Content></Card.Root>
+	{:else}
+		{#if plugins.length}
+			<Card.Root class="gap-0 divide-y py-0">
+				{#each plugins as _, i (plugins[i].id)}
+					<PluginSettings bind:view={plugins[i]} />
+				{/each}
+			</Card.Root>
+		{/if}
+		{#if refused.length}
+			<section class="space-y-2">
+				<h2 class="text-muted-foreground px-1 text-xs font-medium uppercase tracking-wider">Not loaded</h2>
+				<Card.Root class="gap-0 divide-y py-0">
+					{#each refused as r (r.directory)}
+						<div class="flex items-start gap-3 px-4 py-3 text-sm">
+							<TriangleAlert class="text-warning mt-0.5 size-4 shrink-0" aria-hidden="true" />
+							<div class="min-w-0"><div class="font-medium break-words">{r.directory}</div><div class="text-muted-foreground break-words">{r.error}</div></div>
+						</div>
+					{/each}
+				</Card.Root>
+			</section>
+		{/if}
+	{/if}
+</div>
