@@ -1,6 +1,7 @@
 """backup.py — zip creation, validation, restore, and auto-backup scheduling."""
 
 import json
+import os
 import stat
 import time
 import zipfile
@@ -653,3 +654,81 @@ def test_plugin_data_member_names_outside_the_pattern_are_refused(name):
     _make_manifest_zip(path, manifest, extra_members={name: "x"})
     with pytest.raises(backup.RestoreError, match="Unrecognised"):
         backup.validate_backup_zip(path)
+
+
+# ── private backup database copies and staging (#274) ──────────────────────
+
+def _make_store_row():
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode", "printer_id": "p1"})
+
+
+def test_a_store_snapshot_is_private_while_it_exists():
+    _make_store_row()
+    snap_dir = persistence.DATA_DIR / "snapdir"
+    snap_dir.mkdir()
+    snap = backup._store_snapshot(snap_dir)
+    try:
+        assert snap is not None
+        assert stat.S_IMODE(snap.stat().st_mode) == 0o600
+        # VACUUM INTO creates its target itself; its directory is private too.
+        assert stat.S_IMODE(snap.parent.stat().st_mode) == 0o700
+    finally:
+        if snap is not None:
+            snap.unlink(missing_ok=True)
+            snap.parent.rmdir()
+
+
+def test_create_backup_zip_leaves_no_snapshot_file_or_directory_behind():
+    _make_store_row()
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+    assert "spooler.db" in {f["name"] for f in backup.validate_backup_zip(zip_path)["files"]}
+    assert list(persistence.DATA_DIR.glob(".backup-db.*")) == []
+    assert stat.S_IMODE(zip_path.stat().st_mode) == 0o600
+
+
+def test_restore_stages_the_database_with_mode_0600(monkeypatch):
+    _make_store_row()
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+    # A stale staging file must not keep its old permissions when reused.
+    stale = persistence.DATA_DIR / "spooler.db.restoring"
+    stale.write_bytes(b"old")
+    os.chmod(stale, 0o644)
+
+    seen = {}
+    real = backup.store.check_restore_file
+
+    def spy(path):
+        seen["mode"] = stat.S_IMODE(path.stat().st_mode)
+        return real(path)
+
+    monkeypatch.setattr(backup.store, "check_restore_file", spy)
+    backup.restore_from_zip(zip_path)
+
+    assert seen["mode"] == 0o600
+    assert stat.S_IMODE((persistence.DATA_DIR / "spooler.db").stat().st_mode) == 0o600
+    assert not stale.exists()
+
+
+def test_the_backups_directory_is_private_and_an_existing_one_is_tightened():
+    backup.BACKUP_DIR.mkdir(parents=True)
+    os.chmod(backup.BACKUP_DIR, 0o755)
+    backup.ensure_backup_dir()
+    assert stat.S_IMODE(backup.BACKUP_DIR.stat().st_mode) == 0o700
+
+    backup.BACKUP_DIR.rmdir()
+    backup.ensure_backup_dir()
+    assert stat.S_IMODE(backup.BACKUP_DIR.stat().st_mode) == 0o700
+
+
+def test_restore_tightens_an_existing_backups_directory():
+    _make_store_row()
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+    backup.BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(backup.BACKUP_DIR, 0o755)
+    backup.restore_from_zip(zip_path)
+    assert stat.S_IMODE(backup.BACKUP_DIR.stat().st_mode) == 0o700
+    for item in backup.BACKUP_DIR.glob("pre-restore-*.zip"):
+        assert stat.S_IMODE(item.stat().st_mode) == 0o600

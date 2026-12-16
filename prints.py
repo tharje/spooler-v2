@@ -323,7 +323,7 @@ def _pre_repair_copy() -> Path | None:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     dest = backup.BACKUP_DIR / f"pre-repair-{stamp}.db"
     try:
-        backup.BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        backup.ensure_backup_dir()
         n = 1
         while dest.exists():                # a retry inside the same second
             dest = backup.BACKUP_DIR / f"pre-repair-{stamp}-{n}.db"
