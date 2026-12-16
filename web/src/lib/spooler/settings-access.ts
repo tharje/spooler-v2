@@ -4,7 +4,8 @@ const NEEDS: Record<string, string> = {
 	'/settings/users': 'users.manage',
 	'/settings/api': 'apitokens.manage',
 	'/settings/backup': 'backup.manage',
-	'/settings/integrations': 'settings.manage'
+	'/settings/integrations': 'settings.manage',
+	'/settings/plugins': 'settings.manage'
 };
 
 export function settingsNeeds(pathname: string): string | null {

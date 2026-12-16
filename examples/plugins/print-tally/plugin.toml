@@ -1,0 +1,22 @@
+# An example plugin with UI (#182): a page in the menu, a live section and a
+# setting on Settings → Plugins. See tally.py.
+id = "print-tally"
+name = "Print tally"
+version = "1.0.0"
+api_version = 1
+entry = "tally.py"
+
+[settings]
+schema = 1
+
+[[settings.fields]]
+key = "count_cancelled"
+type = "bool"
+label = "Count cancelled prints"
+default = true
+
+[[ui]]
+slot = "nav.page"
+label = "Tally"
+icon = "activity"
+permission = "view"

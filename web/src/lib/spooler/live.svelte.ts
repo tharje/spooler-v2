@@ -6,6 +6,7 @@ import { ask } from './confirm.svelte';
 import { controlAvailable as controlPanelAvailable } from './control';
 import { service } from './service.svelte';
 import { history } from './history.svelte';
+import { pluginUi } from './plugin-ui.svelte';
 import type { HistoryMessage } from './stats';
 import type { LedgerItem } from './spools';
 import type { PowerMessage, Feature, FileInfo, Printer, PrinterFile, QueueJob, Spool, SpoolerButton } from './types';
@@ -128,6 +129,7 @@ class Live {
 		this.loadLedger();
 		if (history.loaded) history.load();
 		this.loadService();
+		pluginUi.load();
 	}
 
 	handle(msg: { type: string; [k: string]: unknown }) {
@@ -234,6 +236,9 @@ class Live {
 			case 'history_update':
 			case 'history_snapshot':
 				history.apply(msg as unknown as HistoryMessage);
+				break;
+			case 'ui_update':
+				pluginUi.apply(msg);
 				break;
 		}
 	}

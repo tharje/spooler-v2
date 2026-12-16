@@ -555,3 +555,36 @@ async def test_print_items_use_history_visibility_for_removed_printers(plugins_r
     monkeypatch.setattr(host_mod.prints, "get", lambda print_id: {"id": "print-1"})
     snapshot = h.ui_snapshot({"view"}, set())
     assert print_slots(snapshot) == [ui_mod.PRINT_SECTION]
+
+
+# ── the example plugin with UI (examples/plugins/print-tally) ───────────────
+
+async def test_the_ui_example_plugin_fills_its_page_and_resets(plugins_root):
+    import shutil
+    from pathlib import Path
+    state.printers["p1"] = FakePrinter("p1")
+    source = Path(__file__).resolve().parent.parent / "examples" / "plugins" / "print-tally"
+    shutil.copytree(source, plugins_root / "print-tally")
+    h = make_host(plugins_root)
+    try:
+        assert await h.load_all() == ["print-tally"]
+        await h.dispatch("event:print_complete", {"printer_id": "p1", "data": {}})
+        await h.dispatch("event:print_cancelled", {"printer_id": "p1", "data": {}})
+
+        def page():
+            snap = h.ui_snapshot(_all_perms(), {"p1"})
+            return {item["slot"]: item for item in snap["slots"]}
+
+        nav = page()[ui_mod.NAV_PAGE]
+        assert nav["label"] == "Tally" and nav["icon"] == "activity"
+        table = next(c for c in nav["components"] if c["component"] == "table")
+        assert table["data"]["rows"] == [["Printer p1", "1", "1", "0"]]
+        assert ui_mod.SETTINGS_PLUGIN in page()
+
+        resolved = h.resolve_action("print-tally", "reset")
+        assert (await h.run_resolved_action(resolved))["ok"] is True
+        nav = page()[ui_mod.NAV_PAGE]
+        assert not any(c["component"] == "table" for c in nav["components"])
+    finally:
+        state.printers.pop("p1", None)
+        await h.stop("print-tally")
