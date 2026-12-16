@@ -2,8 +2,9 @@
 
 A name is namespaced by what it announces: ``lifecycle:`` for the core's own
 moments, ``event:`` for a printer or system occurrence, ``action:`` for
-something the plugin itself offers (a settings test, a card button). The
-registry is data only and imports nothing from this project.
+something the plugin itself offers (a settings test, a card button), and
+``check:`` for a decision the core asks before an action. The registry is data
+only and imports nothing from this project.
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ EVENTS: frozenset[str] = frozenset({
     "bed_cooled", "printer_online", "printer_offline", "startup_complete",
     "tray_map_changed", "tray_inventory_updated",
 })
+
+#: Checks the core asks a plugin to answer before an action. Checks have their
+#: own contract (not the UI slot contract); `print_start` is contract 1.
+CHECKS: frozenset[str] = frozenset({"print_start"})
 
 ACTION_RE = re.compile(r"[a-z0-9](?:[a-z0-9_.-]{0,38}[a-z0-9])?")
 
@@ -55,6 +60,7 @@ EVENT_REQUIRED: dict[str, tuple[str, ...]] = {
 SIGNALS: dict[str, Signal] = {
     **{f"lifecycle:{n}": Signal(required=("plugin_id",)) for n in LIFECYCLE},
     **{f"event:{n}": Signal(required=EVENT_REQUIRED[n]) for n in EVENTS},
+    **{f"check:{n}": Signal(required=("printer_id", "source")) for n in CHECKS},
 }
 
 
@@ -79,13 +85,18 @@ def validate(name: str) -> str:
         if rest in EVENTS:
             return name
         raise UnknownSignal(f"no event {rest!r}")
+    if prefix == "check":
+        if rest in CHECKS:
+            return name
+        raise UnknownSignal(f"no check {rest!r}")
     if prefix == "action":
         if ACTION_RE.fullmatch(rest):
             return name
         raise UnknownSignal(
             f"invalid action name {rest!r}: lowercase letters, digits, '_', '.' and '-'")
     raise UnknownSignal(
-        f"{name!r} is not namespaced: use lifecycle:<name>, event:<name> or action:<name>")
+        f"{name!r} is not namespaced: use lifecycle:<name>, event:<name>, "
+        f"check:<name> or action:<name>")
 
 
 def signal(name: str) -> Signal:

@@ -18,8 +18,11 @@ import gcode
 import persistence
 import printers.base as base_mod
 import state
+import users
 from printaccount import PrintAccounting
 from printers.base import PrinterConnection, classify_display_state, classify_offline_reason, classify_print_transition
+
+PERMS = frozenset(users.PERMISSION_KEYS)
 
 
 # ── classify_print_transition (pure function) ───────────────────────────────
@@ -1562,7 +1565,7 @@ async def _queue_and_start(printer, monkeypatch, tmp_path, owner, started_by):
     job_queue.add_job(path, "a.gcode", {"owner": owner})
     _set_status(printer, 0)                     # idle: the queue gives it the job
     job_queue.assign_ready_jobs()
-    await job_queue.confirm_plate_cleared(printer.id, None, None, started_by=started_by)
+    await job_queue.confirm_plate_cleared(printer.id, None, None, started_by=started_by, permissions=PERMS)
     _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
     await printer._check_print_transition()
     return job_queue
@@ -1606,7 +1609,7 @@ def test_a_failed_start_leaves_no_started_by_for_the_next_print(tmp_path, monkey
     _set_status(p, 0)
     job_queue.assign_ready_jobs()
     with pytest.raises(job_queue.QueueError, match="upload"):
-        asyncio.run(job_queue.confirm_plate_cleared(p.id, None, None, started_by="polly"))
+        asyncio.run(job_queue.confirm_plate_cleared(p.id, None, None, started_by="polly", permissions=PERMS))
     assert p._pending_started_by is None
 
 
@@ -1621,7 +1624,7 @@ async def test_a_direct_start_after_a_queued_one_does_not_inherit_its_starter(pr
     printer._pending_owner, printer._pending_job_id, printer._pending_started_by = "claude", "j1", "polly"
     token = printer_actions.ACTOR.set("emma")
     try:
-        assert await printer_actions.start_print(printer, "b.gcode") is None
+        assert await printer_actions.start_print(printer, "b.gcode", permissions=PERMS) is None
     finally:
         printer_actions.ACTOR.reset(token)
     _set_status(printer, 2, TotalExtrusion=0, Filename="b.gcode")

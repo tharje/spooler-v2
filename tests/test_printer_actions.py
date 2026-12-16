@@ -6,8 +6,11 @@ import json
 import pytest
 
 import printer_actions as pa
+import users
 import ws_handler
 from printers.protocol import CMD_DELETE_FILES, CMD_LIGHT, CMD_PAUSE, CMD_STOP
+
+PERMS = frozenset(users.PERMISSION_KEYS)
 
 
 class FakePrinter:
@@ -97,13 +100,13 @@ async def test_cc2_speed_between_modes_is_refused(speed):
                                       ("a\\..\\b", pa.ERR_BAD_FILENAME)])
 async def test_start_print_rejects_bad_filenames(name, err):
     p = FakePrinter()
-    assert await pa.start_print(p, name) == err
+    assert await pa.start_print(p, name, permissions=PERMS) == err
     assert p.started == []
 
 
 async def test_start_print_drops_non_dict_options():
     p = FakePrinter()
-    assert await pa.start_print(p, "a.gcode", "oops") is None
+    assert await pa.start_print(p, "a.gcode", "oops", permissions=PERMS) is None
     assert p.started == [("a.gcode", None)]
 
 

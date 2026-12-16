@@ -16,6 +16,7 @@ import features
 import persistence
 import prints
 import state
+import users
 
 
 @pytest.fixture(autouse=True)
@@ -125,7 +126,7 @@ def _queued_printing_job(tmp_path, printer_id="p1"):
     state.printers[printer_id] = QueuePrinter(printer_id)
     add_job(path, "a.gcode", {"quantity": 1})
     assign_ready_jobs()
-    return confirm_plate_cleared(printer_id)      # awaited by the caller
+    return confirm_plate_cleared(printer_id, permissions=set(users.PERMISSION_KEYS))      # awaited by the caller
 
 
 async def test_a_print_event_notifies_the_print_registry():

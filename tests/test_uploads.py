@@ -7,6 +7,9 @@ import pytest
 
 import features
 import uploads
+import users
+
+PERMS = frozenset(users.PERMISSION_KEYS)
 
 
 @pytest.fixture(autouse=True)
@@ -306,6 +309,8 @@ import threading as _threading
 
 
 class _Printer:
+    id = "p1"
+
     def __init__(self, behaviour):
         self._pending_owner, self._pending_job_id = None, "stale"
         self._behaviour = behaviour
@@ -343,7 +348,7 @@ def test_a_send_that_does_not_start_leaves_no_owner(tmp_path, running_loop, beha
     p = _Printer(behaviour)
 
     try:
-        uploads.send(p, f, "a.gcode", True, "emma", running_loop)
+        uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS)
     except OSError:
         pass
 
@@ -357,7 +362,7 @@ def test_a_direct_send_drops_a_queued_starter_left_behind(tmp_path, running_loop
     p = _Printer(behaviour)
     p._pending_started_by = "polly"
 
-    uploads.send(p, f, "a.gcode", True, "emma", running_loop)
+    uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS)
 
     assert p._pending_started_by is None
 
@@ -367,7 +372,7 @@ def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):
     f.write_bytes(b"G28\n")
     p = _Printer(lambda: True)
 
-    assert uploads.send(p, f, "a.gcode", True, "emma", running_loop) is True
+    assert uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS) is True
     assert p._pending_owner == "emma" and p._pending_job_id is None
 
 

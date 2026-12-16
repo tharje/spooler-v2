@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 import uuid
 from pathlib import Path
 
+import plugins.checks as plugin_checks
 import printaccount
 import state
 import stats
@@ -994,7 +995,8 @@ def clean_print_opts(raw) -> dict | None:
 
 
 async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
-                                job_id: str | None = None, started_by: str | None = None) -> dict:
+                                job_id: str | None = None, started_by: str | None = None, *,
+                                permissions: set[str] | frozenset[str]) -> dict:
     """The user has cleared the plate and pressed the button on the card:
     actually upload this printer's assigned job and start it (or job_id, a waiting job
     picked further down, see _take_instead), with the options picked in
@@ -1018,6 +1020,10 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         # later label edits point at the job that actually printed.
         run_id = uuid.uuid4().hex if job["quantity"] > 1 else job["id"]
         labels = planned_labels(job)
+    reason = await plugin_checks.check_print_start(
+        printer_id=printer_id, source="queue", job_id=job["id"], permissions=permissions)
+    if reason is not None:
+        raise QueueError(reason)
     # Carry the job, its owner, who pressed start (when not who queued it) and
     # its planned labels into the print as one handoff: the record has them
     # from its start, so the entry it becomes needs nothing copied onto it (#240).

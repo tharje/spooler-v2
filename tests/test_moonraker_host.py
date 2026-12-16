@@ -228,6 +228,66 @@ def test_a_direct_key_for_a_printer_that_cannot_take_files_is_refused(loop, monk
     assert status == 400 and body["error"] == "This printer can't receive files from Spooler"
 
 
+# ── plugin print-start checks ──────────────────────────────────────────────
+
+def _install_blocking_check(monkeypatch, reason):
+    import asyncio
+    import textwrap
+    import persistence
+    from plugins import host as host_mod
+
+    root = persistence.DATA_DIR / "plugins"
+    d = root / "checker"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "plugin.toml").write_text(
+        'id = "checker"\nname = "Checker"\nversion = "1.0.0"\napi_version = 1\n'
+        'entry = "plugin.py"\n[[check]]\nname = "print_start"\n'
+        'permission = "print.start"\n')
+    (d / "plugin.py").write_text(textwrap.dedent(f"""
+        seen = []
+        def check(payload):
+            seen.append(payload)
+            return {{"ok": False, "reason": {reason!r}}}
+        def setup(core):
+            core.on("check:print_start", check)
+    """))
+    h = host_mod.PluginHost(root, long_timeout=1, short_timeout=1)
+    asyncio.run(h.load_all())
+    monkeypatch.setattr(host_mod, "host", h)
+    return h
+
+
+def test_a_direct_upload_and_print_is_blocked_by_a_plugin_check(loop, monkeypatch):
+    h = _install_blocking_check(monkeypatch, "No room on the plate")
+
+    status, body = _upload(_key("print.start"), print_=True)
+
+    assert status == 409 and body["error"] == "No room on the plate"
+    assert state.printers["p1"].sent == []
+    assert h.plugins["checker"].module.seen == [
+        {"printer_id": "p1", "source": "upload"}]
+
+
+def test_a_direct_upload_without_print_is_not_checked(loop, monkeypatch):
+    h = _install_blocking_check(monkeypatch, "No room on the plate")
+
+    status, body = _upload(_key("print.start"))
+
+    assert status == 201 and body["print_started"] is False
+    assert h.plugins["checker"].module.seen == []
+
+
+def test_a_direct_start_is_blocked_by_a_plugin_check(loop, monkeypatch):
+    h = _install_blocking_check(monkeypatch, "Nozzle is cold")
+
+    status, body = _start(_key("print.start"))
+
+    assert status == 409 and body["error"] == "Nozzle is cold"
+    assert state.printers["p1"].started == []
+    assert h.plugins["checker"].module.seen == [
+        {"printer_id": "p1", "source": "direct"}]
+
+
 # ── print/start and gcode/script ────────────────────────────────────────────
 
 def _start(key, filename="stand.gcode"):
