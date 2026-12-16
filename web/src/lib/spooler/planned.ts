@@ -21,7 +21,7 @@ export type PlanTimes = { start_at: number; finish_at: number | null } | { error
 /** The print's own time, counting how far this printer's prints usually run
  *  over the slicer's estimate (#308). Never less: a printer whose prints finish
  *  early still plans on the slicer's time, so a plan errs on finishing early. */
-function printTime(printS: number, overrunPct?: number | null): number {
+export function printTime(printS: number, overrunPct?: number | null): number {
 	return Math.round(printS * (1 + Math.max(0, overrunPct ?? 0) / 100));
 }
 

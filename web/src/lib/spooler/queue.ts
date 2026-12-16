@@ -2,7 +2,7 @@
 // filters, the texts on a job card, and how jobs split into the list's
 // sections and the board's columns. Pure, so it is tested on its own.
 import type { QueueJob, QueueTool } from './types';
-import { formatClock } from './planned';
+import { formatClock, printTime } from './planned';
 
 /** Only what the queue reads from a printer. */
 export type QueuePrinter = {
@@ -12,8 +12,9 @@ export type QueuePrinter = {
 	state?: string;
 	connected?: boolean;
 	time_remaining?: number;
-	/** How long it takes to get ready before its own clock starts (#315). */
-	warmup?: { any: number | null; finish_in_s: number | null } | null;
+	/** How long it takes to get ready before its own clock starts (#315), and
+	 *  how far its prints usually run over the slicer's estimate (#308). */
+	warmup?: { any: number | null; finish_in_s: number | null; overrun_pct?: number | null } | null;
 };
 type Printers = Record<string, QueuePrinter>;
 
@@ -48,14 +49,14 @@ export function priorityLabel(j: QueueJob): string | null {
 	return PRIORITIES.find(([v]) => v === lvl)![1];
 }
 
-/** Due dates are epoch seconds on the server, "YYYY-MM-DDTHH:MM" local time in an input. */
-export function dueToInput(sec: number | null | undefined): string {
+/** Times are epoch seconds on the server, "YYYY-MM-DDTHH:MM" local time in an input. */
+export function timeToInput(sec: number | null | undefined): string {
 	if (!sec) return '';
 	const d = new Date(sec * 1000);
 	const p = (n: number) => String(n).padStart(2, '0');
 	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-export function dueFromInput(v: string): number | null {
+export function timeFromInput(v: string): number | null {
 	const t = v ? new Date(v).getTime() : NaN;
 	return isNaN(t) ? null : Math.round(t / 1000);
 }
@@ -64,11 +65,12 @@ export function warmupSeconds(p?: QueuePrinter | null): number {
 	return Math.max(0, p?.warmup?.any ?? 0);
 }
 
-/** How long this job occupies its printer: every copy's print time plus the
- *  printer's learned warm-up before each copy (#315, #327). */
+/** How long this job occupies its printer: every copy's slicer estimate plus
+ *  the printer's usual overrun (#308) and learned warm-up (#315, #327). */
 export function jobSeconds(j: QueueJob, p?: QueuePrinter | null): number {
 	const print = j.print_info?.print_time || 0;
-	return (print + warmupSeconds(p)) * Math.max(1, j.quantity || 1);
+	const takes = print ? printTime(print, p?.warmup?.overrun_pct) : 0;
+	return (takes + warmupSeconds(p)) * Math.max(1, j.quantity || 1);
 }
 
 /** Earliest epoch the queue may hand this job to this printer: not_before, or
@@ -105,8 +107,7 @@ export function jobTimeText(j: QueueJob, printers: Printers, now = Date.now() / 
 	const bits: string[] = [];
 	if (start != null) bits.push(`Starts ${formatClock(start, now)}`);
 	if (j.finish_by != null) bits.push(`done ~${formatClock(j.finish_by, now)}`);
-	const waiting = j.status === 'queued' || j.status === 'assigned';
-	const late = j.finish_by != null && waiting && start != null && now > start;
+	const late = j.finish_by != null && j.status === 'queued' && start != null && now > start;
 	return { text: `${late ? 'Late · ' : ''}${bits.join(' · ')}`, late };
 }
 
@@ -159,7 +160,7 @@ export function queueSchedule(jobs: QueueJob[], printers: Printers, now: number)
 		// Each copy also waits for the printer to get ready; which levelling a later
 		// start will ask for is not known yet, so all its prints count (#315).
 		const print = j.print_info?.print_time || 0;
-		const secs = print ? (print + (printers[pid]?.warmup?.any ?? 0)) * (j.quantity || 1) : 0;
+		const secs = print ? jobSeconds(j, printers[pid]) : 0;
 		const sum = out.printers[pid];
 		sum.count += 1;
 		if (!secs) sum.unsure = true;

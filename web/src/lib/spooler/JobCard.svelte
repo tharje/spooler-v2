@@ -16,7 +16,7 @@
 	import { ask } from './confirm.svelte';
 	import type { QueueJob } from './types';
 	import {
-		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, dueFromInput, dueText, dueToInput, finishAt,
+		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, finishAt, timeFromInput, timeToInput, dueText,
 		infoText, isWaiting, jobTimeText, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule,
 		readyPrinterFor
 	} from './queue';
@@ -104,9 +104,9 @@
 		note = j.note ?? '';
 		project = j.project ?? '';
 		reference = j.reference ?? '';
-		dueIn = dueToInput(j.due);
-		notBeforeIn = dueToInput(j.not_before);
-		finishByIn = dueToInput(j.finish_by);
+		dueIn = timeToInput(j.due);
+		notBeforeIn = timeToInput(j.not_before);
+		finishByIn = timeToInput(j.finish_by);
 		priority = String(priorityLevel(j.priority));
 		tie = j.printer_id ?? '';
 		editing = true;
@@ -119,8 +119,8 @@
 		if (canTie && tie !== (j.printer_id ?? '')) {
 			if (!(await patchJob(j.id, { printer_id: tie }))) return;
 		}
-		const patch = { note, project, reference, due: dueFromInput(dueIn),
-			...(waiting ? { not_before: dueFromInput(notBeforeIn), finish_by: dueFromInput(finishByIn) } : {}) };
+		const patch = { note, project, reference, due: timeFromInput(dueIn),
+			...(waiting ? { not_before: timeFromInput(notBeforeIn), finish_by: timeFromInput(finishByIn) } : {}) };
 		if (await patchJob(j.id, patch)) editing = false;
 	}
 

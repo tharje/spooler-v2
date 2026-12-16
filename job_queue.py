@@ -58,10 +58,11 @@ START_TIMEOUT_S = 10 * 60
 NOTE_MAX = 500
 # A project the job belongs to ("Calibration", "Drill guide"), for colour and filtering.
 PROJECT_MAX = 40
-# What can be changed on a job whatever state it is in, also after it has printed.
-# They follow the print into its history entry (reference is the history's own
-# "Reference number", e.g. an order number; result is the person's own verdict
-# on the print, "ok" or "failed", whatever the printer said).
+# What may be written on a job whatever state it is in, also after it has printed
+# (result is the person's verdict on the print; due, not_before and finish_by are
+# queue scheduling fields). note, project, reference and result follow the print
+# into its history entry (reference is the history's own "Reference number", e.g.
+# an order number; result is "ok" or "failed", whatever the printer said).
 LABEL_FIELDS = ("note", "project", "reference", "result", "due", "inbox",
                 "not_before", "finish_by")
 RESULTS = ("ok", "failed")
@@ -599,36 +600,65 @@ def clean_job_time(value, label: str) -> float | None:
     return stamp
 
 
-def _warmup_seconds(printer) -> float:
-    """The printer's learned warm-up in seconds (state.warmups.any), or 0."""
+def _print_time_seconds(job: dict) -> float:
+    return max(0.0, float((job.get("print_info") or {}).get("print_time") or 0))
+
+
+def _warmup_view(printer) -> dict:
+    """A printer's learned warm-up view: its state.warmup (dict) or the
+    live state.warmups entry for a printer connection (#315)."""
     if printer is None:
-        return 0.0
-    try:
-        data = printer if isinstance(printer, dict) else printer.to_dict()
-        warm = (data.get("warmup") or {}).get("any")
-    except Exception:
-        return 0.0
-    try:
-        return max(0.0, float(warm or 0))
-    except (TypeError, ValueError):
-        return 0.0
+        return {}
+    if isinstance(printer, dict):
+        warm = printer.get("warmup")
+    else:
+        pid = getattr(printer, "id", None)
+        warm = state.warmups.get(pid) if isinstance(pid, str) else None
+    return warm if isinstance(warm, dict) else {}
 
 
 def job_seconds(job: dict, printer=None) -> float:
-    """How long this job occupies its printer: every copy's print time plus
-    the printer's learned warm-up before each copy (#315, #327)."""
-    try:
-        print_time = max(0.0, float((job.get("print_info") or {}).get("print_time") or 0))
-    except (TypeError, ValueError):
-        print_time = 0.0
+    """How long this job occupies its printer: every copy's slicer estimate plus
+    the printer's usual overrun (#308) and learned warm-up (#315, #327), the
+    same rule as planned.ts."""
+    print_time = _print_time_seconds(job)
+    warm = _warmup_view(printer)
+    overrun = max(0.0, float(warm.get("overrun_pct") or 0))
+    ready = max(0.0, float(warm.get("any") or 0))
+    takes = int(print_time * (1 + overrun / 100) + 0.5) if print_time else 0
     copies = max(1, int(job.get("quantity") or 1))
-    return (print_time + _warmup_seconds(printer)) * copies
+    return (takes + ready) * copies
+
+
+MIN_FINISH_LEAD_S = 60
+
+
+def _check_finish_by(job: dict, now: float | None = None) -> None:
+    """Refuse a finish-by time the job can't meet: no estimate (as the planned
+    start does), or earlier than the print plus warm-up can finish from now."""
+    finish_by = job.get("finish_by")
+    if finish_by is None:
+        return
+    if not _print_time_seconds(job):
+        raise QueueError("This file has no time estimate, so it can't be planned to finish by a time.")
+    now = time.time() if now is None else now
+    printer_id = job.get("printer_id")
+    if printer_id:
+        printer = state.printers.get(printer_id)
+        candidates = [printer] if printer is not None else []
+    else:
+        candidates = list(state.printers.values())
+        if job.get("printer_type"):
+            candidates = [p for p in candidates if p.printer_type == job["printer_type"]]
+    takes = min((job_seconds(job, p) for p in candidates), default=job_seconds(job, None))
+    if float(finish_by) - takes < now + MIN_FINISH_LEAD_S:
+        raise QueueError("Too soon: the print takes longer than that. Start it now, or pick a later time.")
 
 
 def start_after(job: dict, printer=None) -> float | None:
     """The earliest epoch this job may be handed to `printer`: not_before, or
-    finish_by less the print time and learned warm-up (#327); with both, the
-    later. None when neither time is set."""
+    finish_by less the print time (with the printer's overrun) and learned
+    warm-up (#327); with both, the later. None when neither time is set."""
     bounds = []
     if job.get("not_before") is not None:
         bounds.append(float(job["not_before"]))
@@ -710,6 +740,11 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
     gcode_model = first_value(meta, "printer_model")
     if printer_type == "auto":                  # from the file: what the slicer was set up for
         printer_type = family_of_model(gcode_model)
+    info = print_info(meta)
+    finish_by = clean_job_time(requirements.get("finish_by"), "finish-by")
+    _check_finish_by({"print_info": info, "quantity": quantity,
+                      "printer_type": printer_type, "printer_id": printer_id,
+                      "finish_by": finish_by})
     job_id = uuid.uuid4().hex
     dest = QUEUE_DIR / f"{job_id}.gcode"
     QUEUE_DIR.mkdir(parents=True, exist_ok=True)
@@ -730,7 +765,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "assigned_printer_id": None,
         "gcode_printer_model": gcode_model,
         "gcode_filament_type": first_value(meta, "filament_type"),
-        "print_info": print_info(meta),
+        "print_info": info,
         "thumbnail": thumb,
         "owner": (requirements.get("owner") or "").strip() or None,
         "note": clean_note(requirements.get("note")),
@@ -738,7 +773,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "reference": clean_reference(requirements.get("reference")),
         "due": clean_due(requirements.get("due")),
         "not_before": clean_job_time(requirements.get("not_before"), "not-before"),
-        "finish_by": clean_job_time(requirements.get("finish_by"), "finish-by"),
+        "finish_by": finish_by,
         "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
@@ -787,6 +822,7 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
+    _check_finish_by(job)
     if job["due"]:
         job["priority"] = due_priority(job, time.time())
     with _lock:
@@ -802,7 +838,10 @@ def update_job(job_id: str, changes: dict) -> dict:
     or to a place ({"move_to": n}), tied to a printer ({"printer_id": id or ""})
     or cancelled. The note, project and reference can be changed whatever state
     the job is in, also after it has printed; a job already in the history
-    takes its print's history entry along. Nothing else is editable once a job exists (re-add instead)."""
+    takes its print's history entry along. While it waits, its not_before and
+    finish_by bounds can be changed or cleared; a finish_by needs a print-time
+    estimate and must still be reachable. Nothing else is editable once a job
+    exists (re-add instead)."""
     if "move" in changes or "move_to" in changes:
         with _lock:
             jobs = _load()
@@ -839,6 +878,8 @@ def update_job(job_id: str, changes: dict) -> dict:
                         job["not_before"] = clean_job_time(changes["not_before"], "not-before")
                     if "finish_by" in changes:
                         job["finish_by"] = clean_job_time(changes["finish_by"], "finish-by")
+                        if job["finish_by"] is not None:
+                            _check_finish_by(job)
                 if "result" in changes:
                     if job["status"] not in FINISHED:
                         raise QueueError("Only a finished print can be marked OK or failed.")
@@ -865,6 +906,9 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["status"] = "cancelled"
                     job["assigned_printer_id"] = None
                     job["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                elif (job.get("finish_by") is not None
+                      and {"finish_by", "quantity", "printer_id"} & set(changes)):
+                    _check_finish_by(job)
                 _save(jobs)
                 break
         else:
@@ -969,8 +1013,7 @@ def print_again(job_id: str, owner: str | None = None) -> dict:
     if old["status"] not in FINISHED:
         raise QueueError("That job is still in the queue.")
     requirements = {k: old.get(k) for k in ("printer_type", "printer_id", "material", "colour",
-                                              "note", "project", "reference", "due",
-                                              "not_before", "finish_by")}
+                                              "note", "project", "reference", "due")}
     requirements.update(quantity=1, priority=old.get("priority", 0), owner=owner or old.get("owner"))
     if old.get("source") == "printer_file":
         return add_existing_job(old["printer_id"], old["filename"], requirements)

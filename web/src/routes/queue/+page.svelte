@@ -25,7 +25,7 @@
 	import Board from './Board.svelte';
 	import { inboxRequests, inboxWhat, linkableJobs } from '#lib/spooler/requests.js';
 	import {
-		PRIORITIES, dueFromInput, projectsByState, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule, timeBoundsText
+		PRIORITIES, timeFromInput, projectsByState, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule, timeBoundsText
 	} from '#lib/spooler/queue.js';
 	import type { PrintRequest, QueueJob } from '#lib/spooler/types.js';
 
@@ -89,7 +89,7 @@
 	// ── Add to queue ──
 
 	let q = $state({ printer_type: '', printer_id: '', material: '', colour: '', quantity: '1', priority: '0', due: '', not_before: '', finish_by: '', project: '', reference: '', note: '' });
-	const qTimes = $derived(timeBoundsText(dueFromInput(q.not_before), dueFromInput(q.finish_by), live.now));
+	const qTimes = $derived(timeBoundsText(timeFromInput(q.not_before), timeFromInput(q.finish_by), live.now));
 	let upload = $state<{ pct: number; text: string; failed: boolean } | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let dragOver = $state(false);
@@ -100,7 +100,7 @@
 		if (upload && !upload.failed && upload.pct < 100) return;
 		if (!GCODE.test(file.name)) return toast.error('Only .gcode files can go in the queue');
 		ui.addOpen = true; // show the progress while it uploads
-		const params = new URLSearchParams({ name: file.name, ...q, due: String(dueFromInput(q.due) ?? ''), not_before: String(dueFromInput(q.not_before) ?? ''), finish_by: String(dueFromInput(q.finish_by) ?? '') });
+		const params = new URLSearchParams({ name: file.name, ...q, due: String(timeFromInput(q.due) ?? ''), not_before: String(timeFromInput(q.not_before) ?? ''), finish_by: String(timeFromInput(q.finish_by) ?? '') });
 		const xhr = new XMLHttpRequest();
 		xhr.open('POST', `/api/queue/upload?${params}`);
 		xhr.setRequestHeader('Content-Type', 'application/octet-stream');

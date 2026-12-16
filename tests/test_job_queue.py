@@ -48,15 +48,20 @@ def run(coro):
 @pytest.fixture(autouse=True)
 def setup(monkeypatch):
     monkeypatch.setattr(state, "printers", {})
+    monkeypatch.setattr(state, "warmups", {})
     features.set_enabled("job_queue", True)
     features.set_enabled("file_upload", True)
     yield
 
 
-def _gcode(tmp_path, name="a.gcode", printer_model=None):
+def _gcode(tmp_path, name="a.gcode", printer_model=None, estimate=None):
     path = tmp_path / name
-    body = f"; printer_model = {printer_model}\n".encode() if printer_model else b""
-    path.write_bytes(body + b"x" * 100)
+    head = ""
+    if printer_model:
+        head += f"; printer_model = {printer_model}\n"
+    if estimate:
+        head += f"; estimated printing time (normal mode) = {estimate}\n"
+    path.write_bytes(head.encode() + b"x" * 100)
     return path
 
 
@@ -1074,12 +1079,15 @@ def test_the_list_says_which_free_printer_a_waiting_job_can_start_on(tmp_path):
 # ── queue job time windows (#327) ──────────────────────────────────────────
 
 class WarmPrinter(FakePrinter):
-    def __init__(self, id, warmup=300, **kw):
+    def __init__(self, id, warmup=300, overrun_pct=None, **kw):
         super().__init__(id, **kw)
         self.warmup = warmup
+        self.overrun_pct = overrun_pct
+        state.warmups[id] = {"any": warmup, "overrun_pct": overrun_pct}
 
     def to_dict(self):
         return {"state": self._state, "warmup": {"any": self.warmup,
+                                                 "overrun_pct": self.overrun_pct,
                                                  "levelled": None, "plain": None,
                                                  "left_s": None, "finish_in_s": None}}
 
@@ -1096,7 +1104,7 @@ def test_a_job_has_optional_time_bounds_that_are_null_when_unset(tmp_path):
     plain = job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
     assert plain["not_before"] is None and plain["finish_by"] is None
     start, finish = 2_000_000_000.0, 2_000_003_600.0
-    timed = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode",
+    timed = job_queue.add_job(_gcode(tmp_path, "b.gcode", estimate="1h 0m 0s"), "b.gcode",
                               {"not_before": start, "finish_by": finish})
     assert timed["not_before"] == start and timed["finish_by"] == finish
     assert job_queue.list_jobs()[1]["not_before"] == start
@@ -1134,8 +1142,7 @@ def test_finish_by_holds_a_job_until_its_latest_start_with_the_printers_warmup(t
     monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
     state.printers["p1"] = WarmPrinter("p1", warmup=300)
     finish = now[0] + 4000
-    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"finish_by": finish})
-    _edit_job(job["id"], print_info={"print_time": 3600})
+    job = job_queue.add_job(_gcode(tmp_path, estimate="1h 0m 0s"), "a.gcode", {"finish_by": finish})
     # 1 h print + 5 min getting ready = 65 min; latest start is finish - 3900 s.
     assert job_queue.start_after(job_queue.get_job(job["id"]), state.printers["p1"]) == finish - 3900
     now[0] = finish - 3901
@@ -1186,6 +1193,66 @@ def test_update_job_can_set_and_clear_the_time_bounds_and_reassigns(tmp_path, mo
     assert moved["status"] == "queued" and moved["assigned_printer_id"] is None
 
 
+
+
+def test_finish_by_needs_an_estimate_and_a_feasible_deadline(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    with pytest.raises(job_queue.QueueError, match="no time estimate"):
+        job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode",
+                          {"finish_by": now[0] + 7200})
+    state.printers["p1"] = WarmPrinter("p1", warmup=300, overrun_pct=10)
+    with pytest.raises(job_queue.QueueError, match="Too soon"):
+        job_queue.add_job(_gcode(tmp_path, "b.gcode", estimate="1h 0m 0s"), "b.gcode",
+                          {"finish_by": now[0] + 3960 + 300 + 30})
+    assert job_queue.list_jobs() == []
+    assert not list(job_queue.QUEUE_DIR.glob("*.gcode"))
+    # 1 h plus 10 % = 66 min, plus 5 min getting ready: exactly now + 71 min makes it.
+    job = job_queue.add_job(_gcode(tmp_path, "c.gcode", estimate="1h 0m 0s"), "c.gcode",
+                            {"finish_by": now[0] + 3960 + 300 + 60})
+    assert job["finish_by"] == now[0] + 3960 + 300 + 60
+    with pytest.raises(job_queue.QueueError, match="no time estimate"):
+        job_queue.add_existing_job("p1", "/local/a.gcode", {"finish_by": now[0] + 9000})
+
+
+def test_clean_job_time_refuses_nonsense_and_update_refuses_while_printing_or_late(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    for bad in ("soon", float("nan"), float("inf"), 1.0):
+        with pytest.raises(job_queue.QueueError, match=r"not a sensible date|must be a time"):
+            job_queue.clean_job_time(bad, "finish-by")
+    state.printers["p1"] = WarmPrinter("p1", warmup=0)
+    job = job_queue.add_job(_gcode(tmp_path, estimate="1h 0m 0s"), "a.gcode", {})
+    with pytest.raises(job_queue.QueueError, match="Too soon"):
+        job_queue.update_job(job["id"], {"finish_by": now[0] + 30})
+    assert job_queue.get_job(job["id"])["finish_by"] is None
+    job_queue.update_job(job["id"], {"finish_by": now[0] + 3600 + 60})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    with pytest.raises(job_queue.QueueError, match="only be changed while"):
+        job_queue.update_job(job["id"], {"not_before": now[0] + 100})
+    with pytest.raises(job_queue.QueueError, match="only be changed while"):
+        job_queue.update_job(job["id"], {"finish_by": None})
+
+
+def test_finish_by_counts_the_printers_usual_overrun():
+    state.printers["p1"] = WarmPrinter("p1", warmup=300, overrun_pct=10)
+    job = {"print_info": {"print_time": 3600}, "quantity": 2}
+    # 1 h + 10 % = 3960 s, plus 300 s getting ready; two copies.
+    assert job_queue.job_seconds(job, state.printers["p1"]) == 2 * (3960 + 300)
+    assert job_queue.start_after(dict(job, finish_by=20_000.0), state.printers["p1"]) == 20_000 - 2 * 4260
+    state.printers["p2"] = WarmPrinter("p2", warmup=300, overrun_pct=-8)
+    assert job_queue.job_seconds(job, state.printers["p2"]) == 2 * (3600 + 300)
+
+
+def test_print_again_drops_the_time_bounds(tmp_path, monkeypatch):
+    now = time.time()
+    job = job_queue.add_job(_gcode(tmp_path, estimate="1h 0m 0s"), "a.gcode",
+                            {"not_before": now + 60, "finish_by": now + 7200})
+    job_queue.update_job(job["id"], {"status": "cancelled"})
+    again = job_queue.print_again(job["id"])
+    assert again["not_before"] is None and again["finish_by"] is None
+
+
 def test_the_queue_schedule_respects_time_bounds():
     printers = [{"id": "p1", "printer_type": "cc1", "state": "idle",
                  "warmup": {"any": 100}}]
@@ -1199,3 +1266,14 @@ def test_the_queue_schedule_respects_time_bounds():
     out = job_queue.schedule([by], printers, now=100.0)
     # 100 s print + 100 s warm-up: latest start 700, end 900.
     assert out["a"]["start"] == 700.0 and out["a"]["end"] == 900.0
+
+
+def test_the_queue_schedule_counts_overrun_too():
+    printers = [{"id": "p1", "printer_type": "cc1", "state": "idle",
+                 "warmup": {"any": 100, "overrun_pct": 10}}]
+    by = {"id": "a", "status": "queued", "printer_type": "cc1", "printer_id": None,
+          "assigned_printer_id": None, "print_info": {"print_time": 100}, "quantity": 1,
+          "finish_by": 1000.0, "not_before": None}
+    out = job_queue.schedule([by], printers, now=100.0)
+    # 100 s + 10 % = 110 s printing, plus 100 s warm-up = 210 s.
+    assert out["a"]["start"] == 790.0 and out["a"]["end"] == 1000.0
