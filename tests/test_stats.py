@@ -262,3 +262,30 @@ async def test_reference_update_broadcasts_the_printer_id(monkeypatch):
     assert status == 200
     assert sent == [{"type": "history_update", "id": entry_id,
                      "printer_id": "p1", "fields": {"reference": "7"}}]
+
+
+# ── #157: the slicer's estimate against what the print took ──────────────────
+
+def _est(i, filename, est, took, **kw):
+    return {"id": str(i), "timestamp": f"2026-11-0{i}T10:00:00", "printer_id": "A", "printer_name": "CC1",
+            "filename": filename, "filament_g": 1.0, "print_time_s": took, "estimated_time_s": est,
+            "end_state": "complete", **kw}
+
+
+def test_estimates_compare_completed_prints_without_a_pause():
+    h = [_est(1, "box.gcode", 1000, 1100), _est(2, "box.gcode", 1000, 1300),     # +10 %, +30 %: box +20 %
+         _est(3, "hook.gcode", 2000, 1900),                                     # -5 %
+         _est(4, "cut.gcode", 1000, 400, end_state="cancelled"),                # not finished
+         _est(5, "swap.gcode", 1000, 5000, pauses=[{"duration_s": 3900}]),      # a pause isn't the slicer's
+         _est(6, "old.gcode", None, 1000)]                                      # from before #157
+    e = stats.compute_stats(h)["estimates"]
+    assert e["prints"] == 3
+    assert e["median_pct"] == 10.0
+    assert e["files"] == [
+        {"filename": "box.gcode", "prints": 2, "estimated_s": 1000, "actual_s": 1200, "pct": 20.0},
+        {"filename": "hook.gcode", "prints": 1, "estimated_s": 2000, "actual_s": 1900, "pct": -5.0},
+    ]
+
+
+def test_no_estimates_says_so():
+    assert stats.compute_stats(H)["estimates"] == {"prints": 0, "median_pct": None, "files": []}

@@ -198,7 +198,7 @@ access codes. While a printer is disconnected, `offline_reason` says why as a sh
 `unreachable`, `auth`, `silent` (no status for the protocol's liveness window) or `error` — and `offline_since` is the
 POSIX time the outage began; both are `null` while `connected` is true (and before the first attempt). The `id` matches
 `printer_id` on the prints. `gcode_pauses` are the slicer's pauses for the file on the
-bed (`layer` is 0-based, `z` the height, `pct` the slicer's own time position in percent, or `null` when the file has
+bed (`layer` is 0-based, so the printer's own `layer` is that + 1 when it reaches it, `z` the height, `pct` the slicer's own time position in percent, or `null` when the file has
 no usable time map) and `gcode_layers` the file's layer total, so a client can place the marks on a progress bar; both
 are empty/`null` when Spooler never saw the file (a slicer-direct print). `trays` lists the
 Spoolman spools linked to the printer's Canvas slots (empty for printers without slots or links).

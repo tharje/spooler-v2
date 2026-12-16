@@ -44,6 +44,7 @@ EVENT_SETTING = {
     "nozzle_overheat": "nozzle_printing",
     "layer_reached":   "layer",
     "spool_low":       "spool_low",
+    "spool_short":     "spool_low",     # too little for the print just started (#141)
     "service_due":     "service",
     "spaghetti":       "spaghetti",
     "request_new":     "requests",
@@ -124,6 +125,8 @@ MESSAGES: dict[str, _Message] = {
                         "body": lambda d: f"Nozzle cooled to {round(d['temp'])}°C; the plug was switched off."},
     "nozzle_overheat": {"title": "{printer} — Nozzle overheat",
                         "body": lambda d: f"Nozzle is {round(d['temp'])}°C during print."},
+    "spool_short":     {"title": "{printer} — Too little filament",
+                        "body": lambda d: d.get("message") or "The spool has less left than this print needs."},
     "layer_reached":   {"title": "{printer} — Layer {target} reached",
                         "body": "Currently on layer {layer}."},
     "firmware_changed": {"title": "{printer} — Firmware changed",

@@ -115,6 +115,15 @@ def test_an_older_cached_parse_is_read_again(tmp_path):
     assert "_v" not in gcode.cached_meta("a.gcode")
 
 
+def test_a_parse_cached_before_the_pause_layer_fix_is_read_again(tmp_path):
+    # 7 counted a pause on the layer it was printed in, one too early (#303).
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"; total layer number: 12\n")
+    key = f"a.gcode:{gcode.file_sha256(path)}"
+    gcode._save_cache({key: {"layers": 12, "pauses": [{"layer": 4}], "time_map": None, "_v": 7}})
+    assert gcode.meta_for_file(path, "a.gcode")["pauses"] == []
+
+
 def test_grams_per_filament_and_the_total():
     meta = gcode.parse_gcode_meta(b"", b"; filament used [g] = 40.10, 22.30, 0.00\n; total filament used [g] = 62.40\n")
     assert meta["filament_used_g_tools"] == [40.1, 22.3, 0.0] and meta["filament_used_g"] == 62.4
@@ -181,10 +190,61 @@ def test_scan_pauses_counts_layer_changes_when_there_is_no_per_layer_number(tmp_
     assert [p["layer"] for p in pauses] == [1, 2]
 
 
-def test_a_per_layer_number_still_wins_over_the_layer_change_count(tmp_path):
+# OrcaSlicer 2.5.0's Centauri Carbon 2 profile (and Elegoo's common one) write
+# `;LAYER:{layer_num+1}` in the layer-change G-code: the printer's numbering,
+# from 1, after a `;LAYER:0` in the header. A pause set at layer 3 in the
+# slicer sits after the third `;LAYER_CHANGE`, below `;LAYER:3` (#303).
+CC2_LAYER_SAMPLE = b"""; HEADER_BLOCK_START
+; estimated printing time (normal mode) = 4m 0s
+; HEADER_BLOCK_END
+;LAYER:0
+M73 P0 R4
+;LAYER_CHANGE
+;Z:0.2
+M73 L1
+;LAYER:1
+SET_PRINT_STATS_INFO TOTAL_LAYER=4 CURRENT_LAYER=1
+G1 X1 Y1
+M73 P25 R3
+;LAYER_CHANGE
+;Z:0.4
+M73 L2
+;LAYER:2
+SET_PRINT_STATS_INFO TOTAL_LAYER=4 CURRENT_LAYER=2
+G1 X2 Y2
+M73 P50 R2
+;LAYER_CHANGE
+;Z:0.6
+M73 L3
+;LAYER:3
+SET_PRINT_STATS_INFO TOTAL_LAYER=4 CURRENT_LAYER=3
+;PAUSE_PRINT
+M600
+G1 X3 Y3
+M73 P75 R1
+;LAYER_CHANGE
+;Z:0.8
+M73 L4
+;LAYER:4
+SET_PRINT_STATS_INFO TOTAL_LAYER=4 CURRENT_LAYER=4
+G1 X4 Y4
+M73 P100 R0
+"""
+
+
+def test_a_slicers_own_layer_numbers_from_one_give_the_same_layer_as_the_count(tmp_path):
+    path = tmp_path / "cc2.gcode"
+    path.write_bytes(CC2_LAYER_SAMPLE)
+    meta = gcode.scan_file(path)
+    pause = meta["pauses"][0]
+    assert pause["layer"] == 2 and pause["z"] == "0.6"     # third layer, from 0: the slicer's "layer 3"
+    assert len(meta["time_map"]["layer_start_s"]) == 4      # one start per printed layer, not the header's ;LAYER:0
+
+
+def test_the_layer_change_count_wins_over_a_per_layer_number(tmp_path):
     path = tmp_path / "m.gcode"
-    path.write_bytes(b";LAYER:0\n;LAYER_CHANGE\n;LAYER:5\n;PAUSE_PRINT\nM600\n")
-    assert gcode.scan_pauses(path)[0]["layer"] == 5
+    path.write_bytes(b";LAYER:0\n;LAYER_CHANGE\n;LAYER:1\n;LAYER_CHANGE\n;LAYER:2\n;PAUSE_PRINT\nM600\n")
+    assert gcode.scan_pauses(path)[0]["layer"] == 1
 
 
 M73_SAMPLE = b""";LAYER:0

@@ -693,6 +693,25 @@ async def _sleep_or_wake(timeout: float) -> None:
     _wake.clear()
 
 
+async def _nap_or_lost(client, timeout: float) -> None:
+    """The owner's nap between camera ticks, ended early by a wake, and ended
+    with MqttError when the connection drops (#309). An idle bridge publishes
+    nothing, so nothing else would notice a broker restart: the owner would
+    keep holding a dead client and never log in again. The bridge never
+    subscribes, so the message iterator only ever ends, on a disconnect; its
+    MqttError takes _hold's reconnect path."""
+    lost = asyncio.ensure_future(anext(client.messages))
+    nap = asyncio.ensure_future(_sleep_or_wake(timeout))
+    try:
+        done, _ = await asyncio.wait({lost, nap}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in (lost, nap):
+            t.cancel()
+        await asyncio.gather(lost, nap, return_exceptions=True)
+    if lost in done:
+        lost.result()       # raises MqttError: the connection is gone
+
+
 async def _reconcile() -> None:
     """Bring reality to desire — the only place that connects or clears.
     Returns when reality matches desire, so a spurious wake costs one pass."""
@@ -734,7 +753,7 @@ async def _hold(wanted) -> None:
                 await _announce(client)
                 while _desired_params() == wanted:
                     await _camera_tick(client, wanted)
-                    await _sleep_or_wake(CAMERA_INTERVAL_S)
+                    await _nap_or_lost(client, CAMERA_INTERVAL_S)
         except (aiomqtt.MqttError, TimeoutError) as e:
             if _desired_params() != wanted:
                 break

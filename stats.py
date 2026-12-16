@@ -10,9 +10,11 @@ completed counts as "cancelled" because it can't be told apart from an error.
 
 import csv
 import io
+import statistics
 from datetime import date, datetime, timedelta
 
 UNKNOWN_MATERIAL = "Unknown"
+ESTIMATE_FILES = 5           # files shown under "estimate vs actual" (#157)
 
 
 def _parse_ts(ts):
@@ -117,6 +119,30 @@ def _material_grams(e: dict) -> dict:
     return {material: _grams(e)}
 
 
+def _estimates(entries: list) -> dict:
+    """The slicer's estimate against what the print took (#157): completed
+    prints that kept an estimate and had no pause (the time a pause took is not
+    the slicer's, and whether the printer counts it is not known). The median
+    difference in percent, and per file the totals, those that miss most first."""
+    pcts: list = []
+    files: dict = {}
+    for e in entries:
+        est, took = e.get("estimated_time_s"), _seconds(e)
+        if end_state_of(e) != "complete" or e.get("pauses") or not isinstance(est, int) or est <= 0 or not took:
+            continue
+        pcts.append(100 * (took - est) / est)
+        f = files.setdefault(e.get("filename") or "", {"prints": 0, "est": 0, "took": 0})
+        f["prints"] += 1
+        f["est"] += est
+        f["took"] += took
+    rows = [{"filename": name, "prints": f["prints"], "estimated_s": round(f["est"] / f["prints"]),
+             "actual_s": round(f["took"] / f["prints"]), "pct": round(100 * (f["took"] - f["est"]) / f["est"], 1)}
+            for name, f in files.items()]
+    rows.sort(key=lambda r: -abs(r["pct"]))
+    return {"prints": len(pcts), "median_pct": round(statistics.median(pcts), 1) if pcts else None,
+            "files": rows[:ESTIMATE_FILES]}
+
+
 def compute_stats(history: list, from_ts=None, to_ts=None, printer_id=None) -> dict:
     entries = filter_entries(history, from_ts, to_ts, printer_id)
     times = [_parse_ts(e["timestamp"]) for e in entries]
@@ -178,6 +204,7 @@ def compute_stats(history: list, from_ts=None, to_ts=None, printer_id=None) -> d
 
     n = len(entries)
     return {
+        "estimates":    _estimates(entries),
         "prints": n,
         "results": result,
         "success_rate": round(100 * result["complete"] / n, 1) if n else None,

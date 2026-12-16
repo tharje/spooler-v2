@@ -97,10 +97,12 @@ class QueuePrinter:
     def _tray_spool(self):
         return None
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+        self._pending_started_by = started_by
         self.pending = (owner, job_id, labels)
 
     def clear_pending_print(self):
+        self._pending_started_by = None
         self.pending = None
 
     def set_print_labels(self, job_id, labels):

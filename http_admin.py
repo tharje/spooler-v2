@@ -581,8 +581,8 @@ class AdminMixin(HandlerBase):
     @requires_feature("job_queue")
     def _handle_queue_confirm(self):
         """POST /api/queue/<printer id>/confirm {print_opts?, job_id?} -- the user has cleared
-        the plate; upload and start this printer's assigned job now (refused if job_id is
-        given and it isn't that job any more), with the start dialog's
+        the plate; upload and start this printer's assigned job now, or job_id when that is
+        another waiting job this printer may print (it takes the printer), with the start dialog's
         choices (filament slots, leveling, timelapse, plate)."""
         printer_id = urllib.parse.unquote(self.path[len("/api/queue/"):-len("/confirm")])
         if not self._can_see_printer(printer_id):
@@ -601,7 +601,8 @@ class AdminMixin(HandlerBase):
             return
         try:
             fut = asyncio.run_coroutine_threadsafe(
-                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id), loop)
+                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id,
+                                                started_by=current_user(self)), loop)
             job = fut.result(timeout=120)
             self._json({"ok": True, "job": job})
         except job_queue.QueueError as e:
