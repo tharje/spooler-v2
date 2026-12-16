@@ -61,6 +61,7 @@ PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("backup.manage",   "Create and restore backups"),
     ("apitokens.manage","Manage external API tokens"),
     ("users.manage",    "Manage users and roles"),
+    ("plugins.install", "Install, upgrade and remove plugins"),
 )
 PERMISSION_KEYS: tuple[str, ...] = tuple(k for k, _ in PERMISSIONS)
 
@@ -109,7 +110,8 @@ def _file() -> Path:
 def _blank() -> dict:
     return {"users": {}, "roles": {k: dict(v) for k, v in DEFAULT_ROLES.items()},
             "printers_manage_split": True, "family_role_added": True,
-            "operator_history_edit_added": True}
+            "operator_history_edit_added": True,
+            "plugins_install_added": True}
 
 
 def _load() -> dict:
@@ -164,6 +166,16 @@ def ensure_initialised() -> None:
                     if ALL not in perms and "history.edit" not in perms:
                         role["permissions"] = [*perms, "history.edit"]
                 data["operator_history_edit_added"] = True
+                changed = True
+            # plugins.install came with the zip upload (#324): the admin role
+            # keeps it once, then it is the admin's to edit.
+            if not data.get("plugins_install_added"):
+                role = data["roles"].get(ADMIN_ROLE)
+                if role is not None:
+                    perms = role.get("permissions") or []
+                    if ALL not in perms and "plugins.install" not in perms:
+                        role["permissions"] = [*perms, "plugins.install"]
+                data["plugins_install_added"] = True
                 changed = True
             if changed:
                 _save(data)

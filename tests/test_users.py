@@ -225,3 +225,39 @@ def test_an_older_install_keeps_its_operators_labelling_prints(tmp_path):
     users.ensure_initialised()
     operator = next(r for r in users.list_roles() if r["name"] == "operator")
     assert "history.edit" not in operator["permissions"]
+
+
+def test_plugins_install_is_its_own_admin_permission():
+    users.ensure_initialised()
+    assert "plugins.install" in users.PERMISSION_KEYS
+    users.create_user("root", "secret1", "admin")
+    users.create_user("ops", "secret1", "operator")
+    assert users.has_permission("root", "plugins.install")
+    assert not users.has_permission("ops", "plugins.install")
+    # settings.manage does not imply installing code.
+    users.create_role("settings", ["view", "settings.manage"])
+    users.create_user("cfg", "secret1", "settings")
+    assert not users.has_permission("cfg", "plugins.install")
+
+
+def test_an_older_install_gives_admin_plugin_install_once(tmp_path):
+    # An admin role saved with an explicit permission list gets the new
+    # permission once; afterwards it is the admin's to edit (admin is protected
+    # in practice, but the migration follows the other role migrations).
+    (tmp_path / "users.json").write_text(json.dumps({
+        "users": {}, "printers_manage_split": True, "family_role_added": True,
+        "operator_history_edit_added": True,
+        "roles": {"admin": {"permissions": ["view", "users.manage"], "printers": "*",
+                            "builtin": True, "protected": True}}}))
+    users.ensure_initialised()
+    data = json.loads((tmp_path / "users.json").read_text())
+    assert "plugins.install" in data["roles"]["admin"]["permissions"]
+    assert "view" in data["roles"]["admin"]["permissions"]
+
+    # The one-time flag: if an admin role is later rewritten without it, it
+    # is not added again.
+    data["roles"]["admin"]["permissions"] = ["view"]
+    (tmp_path / "users.json").write_text(json.dumps(data))
+    users.ensure_initialised()
+    data = json.loads((tmp_path / "users.json").read_text())
+    assert "plugins.install" not in data["roles"]["admin"]["permissions"]

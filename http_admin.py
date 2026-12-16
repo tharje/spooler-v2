@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import uploads
+import slicer_upload
 import user_channels
 import users
 import urllib.error
@@ -41,6 +42,7 @@ from features import describe_all as describe_all_features, is_enabled, requires
 from pathlib import Path
 import plugins.checks as plugin_checks
 from plugins import host as plugin_host
+from plugins import install as plugin_install
 import me
 import push
 from push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_subscription, save_notif_settings, send_push_all
@@ -650,6 +652,7 @@ class AdminMixin(HandlerBase):
             self._json({
                 "plugins": plugin_host.host.list_settings_views(),
                 "refused": plugin_host.host.refused_plugins(),
+                "upload_enabled": plugin_install.upload_enabled() and auth.AUTH_ENABLED,
             })
         except Exception as e:
             self._plugin_error(e)
@@ -732,23 +735,123 @@ class AdminMixin(HandlerBase):
         async def run():
             return await plugin_host.host.run_resolved_action(resolved, values)
 
-        loop = http_common.ws_loop()
         try:
-            if loop is not None and loop.is_running():
-                future = asyncio.run_coroutine_threadsafe(run(), loop)
-                try:
-                    result = future.result(timeout=plugin_host.host.action_timeout + 5.0)
-                except TimeoutError:
-                    future.cancel()
-                    raise
-            else:
-                result = asyncio.run(run())
+            result = self._run_plugin_coroutine(
+                run(), timeout=plugin_host.host.action_timeout + 5.0)
         except plugin_host.PluginNotFound:
             self._json({"error": "Plugin not found"}, 404)
         except TimeoutError:
             self._json({"error": "The plugin action timed out"}, 504)
         except Exception as e:
             self._plugin_error(e)
+        else:
+            self._json(result)
+
+    # ── plugin install/upgrade/remove from a zip (#324) ─────────────────────
+
+    def _run_plugin_coroutine(self, coro, timeout: float = 120.0):
+        loop = http_common.ws_loop()
+        if loop is not None and loop.is_running():
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            try:
+                return future.result(timeout=timeout)
+            except TimeoutError:
+                future.cancel()
+                raise
+        return asyncio.run(coro)
+
+    def _require_plugin_upload(self) -> bool:
+        """Login and the zip-upload switch gate the install routes."""
+        if not auth.AUTH_ENABLED:
+            self._json({"error": "Turn login on to install or remove plugins."}, 403)
+            return False
+        if not plugin_install.upload_enabled():
+            self._json({"error": "Plugin upload is disabled (SPOOLER_PLUGIN_UPLOAD=0)."}, 403)
+            return False
+        return True
+
+    def _handle_plugin_install_upload(self):
+        if not self._require_plugin_upload():
+            return
+        body = None
+        try:
+            boundary = slicer_upload.boundary_of(self.headers.get("Content-Type", ""))
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            if length <= 0:
+                raise plugin_install.PluginInstallError("Choose a .zip file.")
+            limit = plugin_install.MAX_ZIP_BYTES + plugin_install.MAX_FIELD_BYTES
+            try:
+                body = uploads.save_stream(self.rfile, length, "plugin-upload", max_bytes=limit)
+            except uploads.UploadError as e:
+                self.close_connection = True
+                if "too large" in str(e):
+                    self._json({"error": "The zip is too large."}, 413)
+                else:
+                    self._json({"error": str(e)}, 400)
+                return
+            with tempfile.TemporaryDirectory(prefix="spooler-plugin-zip-") as td:
+                _fields, found = slicer_upload.split_multipart(
+                    body, boundary, Path(td), max_field=plugin_install.MAX_FIELD_BYTES)
+                if found is None:
+                    raise plugin_install.PluginInstallError("Choose a .zip file.")
+                filename, zip_path = found
+                preview = plugin_install.stage(plugin_host.host, zip_path, filename)
+        except plugin_install.PluginInstallError as e:
+            self._json({"error": str(e)}, 413 if isinstance(e, plugin_install.PluginTooLarge) else 400)
+        except slicer_upload.MultipartError as e:
+            self._json({"error": str(e)}, 400)
+        except Exception as e:
+            log.error("[Plugins] install upload failed: %s", diagnostics.redact(str(e)),
+                      exc_info=(type(e), e, e.__traceback__))
+            self._json({"error": f"Upload failed: {diagnostics.redact(str(e))}"}, 500)
+        else:
+            self._json(preview)
+        finally:
+            if body is not None:
+                body.unlink(missing_ok=True)
+
+    def _handle_plugin_install_confirm(self, token: str):
+        if not self._require_plugin_upload():
+            return
+        try:
+            result = self._run_plugin_coroutine(
+                plugin_install.confirm(plugin_host.host, token, user=current_user(self) or ""))
+        except plugin_install.NoSuchUpload:
+            self._json({"error": "That upload has expired or is no longer staged."}, 404)
+        except plugin_install.PluginInstallError as e:
+            self._json({"ok": False, "error": str(e)}, 400)
+        except Exception as e:
+            log.error("[Plugins] install failed: %s", diagnostics.redact(str(e)),
+                      exc_info=(type(e), e, e.__traceback__))
+            self._json({"error": f"Install failed: {diagnostics.redact(str(e))}"}, 500)
+        else:
+            self._json(result)
+
+    def _handle_plugin_install_discard(self, token: str):
+        if not self._require_plugin_upload():
+            return
+        if plugin_install.discard(token):
+            self._json({"ok": True})
+        else:
+            self._json({"error": "No such upload"}, 404)
+
+    def _handle_plugin_uninstall(self, plugin_id: str, remove_data: bool):
+        if not auth.AUTH_ENABLED:
+            self._json({"error": "Turn login on to install or remove plugins."}, 403)
+            return
+        try:
+            result = self._run_plugin_coroutine(
+                plugin_install.uninstall(plugin_host.host, plugin_id,
+                                         remove_data=remove_data,
+                                         user=current_user(self) or ""))
+        except plugin_host.PluginNotFound:
+            self._json({"error": "Plugin not found"}, 404)
+        except (plugin_host.PluginRequired, plugin_install.PluginInstallError) as e:
+            self._json({"error": str(e)}, 400)
+        except Exception as e:
+            log.error("[Plugins] uninstall failed: %s", diagnostics.redact(str(e)),
+                      exc_info=(type(e), e, e.__traceback__))
+            self._json({"error": f"Could not remove the plugin: {diagnostics.redact(str(e))}"}, 500)
         else:
             self._json(result)
 

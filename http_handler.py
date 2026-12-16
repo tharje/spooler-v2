@@ -913,6 +913,24 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             if self._require("filament.manage"):
                 self._handle_ledger_action("discard")
             return
+        if self.path.startswith("/api/plugins/install/"):
+            token = urllib.parse.unquote(self.path.split("?")[0][len("/api/plugins/install/"):])
+            if not token or "/" in token:
+                self._json({"error": "Not found"}, 404)
+            elif self._require("plugins.install"):
+                self._handle_plugin_install_discard(token)
+            return
+        if self.path.startswith("/api/plugins/"):
+            if not self._require("plugins.install"):
+                return
+            plugin_id = urllib.parse.unquote(self.path.split("?")[0][len("/api/plugins/"):])
+            if not plugin_id or "/" in plugin_id:
+                self._json({"error": "Not found"}, 404)
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            remove_data = (query.get("data", ["0"])[0] or "").lower() in ("1", "true", "yes")
+            self._handle_plugin_uninstall(plugin_id, remove_data)
+            return
         if self.path.startswith("/api/service/"):
             if self._require("maintenance"):
                 self._handle_service_delete()
@@ -1028,6 +1046,16 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         elif self.path == "/api/restore":
             if self._require("backup.manage"):
                 self._handle_restore()
+        elif self.path.split("?")[0] == "/api/plugins/install":
+            if self._require("plugins.install"):
+                self._handle_plugin_install_upload()
+        elif self.path.split("?")[0].startswith("/api/plugins/install/"):
+            token = urllib.parse.unquote(
+                self.path.split("?")[0][len("/api/plugins/install/"):])
+            if not token or "/" in token:
+                self._json({"error": "Not found"}, 404)
+            elif self._require("plugins.install"):
+                self._handle_plugin_install_confirm(token)
         elif (self.path.split("?")[0].startswith("/api/plugins/")
               and "/actions/" in self.path.split("?")[0]):
             path = self.path.split("?")[0]

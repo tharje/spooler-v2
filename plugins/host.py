@@ -150,6 +150,10 @@ class PluginNotFound(LookupError):
     """No loaded plugin with that id (an HTTP 404, distinct from a KeyError bug)."""
 
 
+class PluginRequired(RuntimeError):
+    """Another installed plugin requires this one, so it cannot be removed."""
+
+
 class ActionNotFound(data_mod.PluginDataError):
     """No settings action or UI button with that key for the plugin."""
 
@@ -179,6 +183,10 @@ class LoadedPlugin:
     error_key: object | None = None
     suspended_reason: str | None = None
     last_printer_change: dict[str, float] = field(default_factory=dict)
+    #: Handler invocations still running, cancelled and awaited on stop/reload.
+    in_flight: set[asyncio.Future] = field(default_factory=set)
+    #: Set while stop() is draining, so dispatch stops selecting this plugin.
+    stopping: bool = False
 
     @property
     def id(self) -> str:
@@ -186,7 +194,7 @@ class LoadedPlugin:
 
     @property
     def running(self) -> bool:
-        return self.state == STARTED
+        return self.state == STARTED and not self.stopping
 
 
 def plugins_dir() -> Path:
@@ -360,7 +368,8 @@ class PluginHost:
             visit(m, [])
         return ordered
 
-    async def _load_one(self, m: manifest_mod.Manifest) -> None:
+    async def _load_one(self, m: manifest_mod.Manifest,
+                        previous_version: object = ...) -> LoadedPlugin:
         loaded = LoadedPlugin(manifest=m)
         in_lifecycle = False
         try:
@@ -376,10 +385,11 @@ class PluginHost:
             loaded.state = LOADED
             self.plugins[m.id] = loaded
             steps: list[tuple[str, dict]] = []
-            if marker is None:
+            old_version = (previous_version if previous_version is not ...
+                           else (marker.get("version") if marker else None))
+            if old_version is None:
                 steps.append(("install", {"version": m.version}))
-            elif marker.get("version") != m.version:
-                old_version = marker.get("version")
+            elif old_version != m.version:
                 if _is_downgrade(old_version, m.version):
                     diagnostics.record(
                         "plugin", "downgraded",
@@ -415,6 +425,101 @@ class PluginHost:
                 # the plugin it came from, and the record has no other field.
                 self._record_failure(m.directory, f"{m.id}: {loaded.error}", code)
             log.warning("[Plugins] %s failed to load: %s", m.id, loaded.error)
+        return loaded
+
+    # ── single-plugin loading and reloading (#324) ───────────────────────────
+
+    def validate_manifest(self, directory: Path) -> manifest_mod.Manifest:
+        """The startup loader's manifest and import checks, without loading."""
+        m = manifest_mod.load(directory)
+        _refuse_forbidden_imports(m)
+        return m
+
+    def missing_plugin_requires(self, m: manifest_mod.Manifest) -> list[str]:
+        """Declared `plugin:<id>` dependencies that are not installed/loaded."""
+        return [dep for dep in m.plugin_requires if dep not in self.plugins]
+
+    async def load_one(self, directory: Path) -> LoadedPlugin:
+        """Load one plugin directory without clearing the others (install path).
+
+        The manifest and forbidden-import checks run before anything enters
+        `plugins`; a duplicate id or a missing plugin requirement is refused."""
+        self._loop = asyncio.get_running_loop()
+        directory = Path(directory)
+        try:
+            m = await asyncio.to_thread(self.validate_manifest, directory)
+        except manifest_mod.PluginError as e:
+            raise PluginLoadError(str(e)) from e
+        if m.id in self.plugins:
+            raise PluginLoadError(f"{m.id}: plugin id is already installed")
+        missing = self.missing_plugin_requires(m)
+        if missing:
+            raise PluginLoadError(
+                f"{m.id}: requires plugin {missing[0]!r}, which is not installed")
+        return await self._load_one(m)
+
+    async def reload(self, plugin_id: str) -> LoadedPlugin:
+        """Stop a plugin fully and load its directory again (upgrade/reinstall).
+
+        Other plugins stay loaded and running; the new copy receives
+        `lifecycle:upgrade` from the version that was loaded. The caller swaps
+        the directory before calling this (after `stop()`)."""
+        old = self.plugins.get(plugin_id)
+        if old is None:
+            raise PluginNotFound(plugin_id)
+        directory = old.manifest.directory
+        previous = old.manifest.version
+        if old.state not in (STOPPED, DISABLED, FAILED):
+            await self.stop(plugin_id)
+        try:
+            m = await asyncio.to_thread(self.validate_manifest, directory)
+        except manifest_mod.PluginError as e:
+            raise PluginLoadError(str(e)) from e
+        if m.id != plugin_id:
+            raise PluginLoadError(
+                f"{plugin_id}: the directory now declares plugin {m.id!r}")
+        missing = [dep for dep in m.plugin_requires if dep not in self.plugins]
+        if missing:
+            raise PluginLoadError(
+                f"{m.id}: requires plugin {missing[0]!r}, which is not installed")
+        self._loop = asyncio.get_running_loop()
+        return await self._load_one(m, previous_version=previous)
+
+    async def remove_refused(self, name: str) -> bool:
+        """Delete a refused plugin folder (one that never loaded) by directory name."""
+        if not isinstance(name, str) or not name or "/" in name or "\\" in name \
+                or name in (".", "..") or name.startswith("."):
+            return False
+        root = self.directory
+        path = root / name
+        if path.is_symlink() or not path.is_dir():
+            return False
+        try:
+            resolved = path.resolve()
+            root_resolved = root.resolve()
+        except OSError:
+            return False
+        if resolved in {p.manifest.directory.resolve() for p in self.plugins.values()}:
+            return False
+        refused = [(p, m) for p, m in self.errors
+                   if p.name == name and p.parent.resolve() == root_resolved]
+        if not refused:
+            return False
+        await asyncio.to_thread(shutil.rmtree, path)
+        self.errors = [(p, m) for p, m in self.errors if p.resolve() != resolved]
+        return True
+
+    async def discard(self, plugin_id: str) -> None:
+        """Drop a plugin entry without uninstall signals (failed install rollback)."""
+        loaded = self.plugins.pop(plugin_id, None)
+        if loaded is None:
+            return
+        loaded.stopping = True
+        await self._cancel_and_wait_calls(loaded)
+        await self._drain_tasks(loaded)
+        self._drop_plugin_ui(loaded)
+        self.errors = [(path, message) for path, message in self.errors
+                       if path != loaded.manifest.directory]
 
     async def _run_control(self, loaded: LoadedPlugin, name: str, payload: dict,
                            timeout: float, *, required: bool = False) -> bool:
@@ -632,8 +737,14 @@ class PluginHost:
         return result
 
     async def _call(self, loaded: LoadedPlugin, handler, payload: dict, timeout: float):
+        task = asyncio.create_task(self._invoke(handler, payload, timeout))
+        loaded.in_flight.add(task)
         try:
-            result = await self._invoke(handler, payload, timeout)
+            result = await task
+        except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            raise
         except TimeoutError:
             if self._failed(loaded, f"a handler timed out after {timeout:g}s", handler):
                 await self._disable(loaded, "repeated timeouts")
@@ -652,6 +763,8 @@ class PluginHost:
                 loaded.error = None
                 loaded.error_key = None
             return result
+        finally:
+            loaded.in_flight.discard(task)
 
     def _failed(self, loaded: LoadedPlugin, reason: str, key: object) -> bool:
         """Count one handler's failure; True when the plugin should be disabled now."""
@@ -693,12 +806,17 @@ class PluginHost:
         loaded = self.plugins.get(plugin_id)
         if loaded is None or loaded.state in (STOPPED, DISABLED, FAILED):
             return
-        await self._run_control(loaded, "lifecycle:stop", {}, timeout=self.short_timeout)
-        self._cancel_tasks(loaded)
-        loaded.state = STOPPED
-        if loaded.core is not None:
-            loaded.core._suspended = True
-        self._drop_plugin_ui(loaded)
+        loaded.stopping = True
+        try:
+            await self._run_control(loaded, "lifecycle:stop", {}, timeout=self.short_timeout)
+            await self._cancel_and_wait_calls(loaded)
+            await self._drain_tasks(loaded)
+            loaded.state = STOPPED
+            if loaded.core is not None:
+                loaded.core._suspended = True
+            self._drop_plugin_ui(loaded)
+        finally:
+            loaded.stopping = False
 
     async def suspend(self, plugin_id: str, reason: str | None = None) -> None:
         loaded = self.plugins.get(plugin_id)
@@ -710,7 +828,7 @@ class PluginHost:
             loaded.core._suspended = True
         await self._run_control(loaded, "lifecycle:suspend", {"reason": reason},
                                 timeout=self.short_timeout)
-        self._cancel_tasks(loaded)
+        await self._drain_tasks(loaded)
         self._drop_plugin_ui(loaded)
 
     async def resume(self, plugin_id: str) -> None:
@@ -738,6 +856,12 @@ class PluginHost:
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
             return
+        dependents = sorted(p.id for p in self.plugins.values()
+                            if p.id != plugin_id and plugin_id in p.manifest.plugin_requires)
+        if dependents:
+            raise PluginRequired(
+                f"{', '.join(dependents)} requires plugin {plugin_id!r}; "
+                "remove the dependent plugin first.")
         if loaded.state != STOPPED:
             await self.stop(plugin_id)
         await self._run_control(loaded, "lifecycle:uninstall", {}, timeout=self.short_timeout)
@@ -771,6 +895,38 @@ class PluginHost:
         for task in list(loaded.tasks):
             task.cancel()
         loaded.tasks.clear()
+
+    async def _cancel_and_wait_calls(self, loaded: LoadedPlugin) -> None:
+        tasks = list(loaded.in_flight)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=self.short_timeout)
+            except TimeoutError:
+                log.warning("[Plugins] %s: an in-flight handler ignored cancellation", loaded.id)
+        loaded.in_flight.clear()
+
+    async def _drain_tasks(self, loaded: LoadedPlugin) -> None:
+        tasks = list(loaded.tasks)
+        loaded.tasks.clear()
+        waitable: list[asyncio.Future] = []
+        for task in tasks:
+            task.cancel()
+            if isinstance(task, asyncio.Future):
+                waitable.append(task)
+            elif isinstance(task, concurrent.futures.Future):
+                waitable.append(asyncio.wrap_future(task))
+        if not waitable:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*waitable, return_exceptions=True),
+                timeout=self.short_timeout)
+        except TimeoutError:
+            log.warning("[Plugins] %s: a task ignored cancellation", loaded.id)
 
     # ── settings, secrets, storage and actions ───────────────────────────────
 
@@ -1292,8 +1448,12 @@ class PluginHost:
         loaded = self.plugins.get(plugin_id)
         if loaded is None:
             raise KeyError(plugin_id)
+        return self.activation_for(loaded.manifest)
+
+    def activation_for(self, m: manifest_mod.Manifest) -> dict:
+        """The activation report for a manifest, loaded or only staged (#324)."""
         needed = []
-        for name in loaded.manifest.capability_requires:
+        for name in m.capability_requires:
             cap = capabilities.get(name)
             if cap is not None and cap.scope == capabilities.PRINTER:
                 needed.append(name)
@@ -1594,6 +1754,11 @@ def _version_key(value: object):
 
 def _is_downgrade(old: object, new: object) -> bool:
     return _version_key(new) < _version_key(old)
+
+
+def is_downgrade(old: object, new: object) -> bool:
+    """Whether changing from `old` to `new` is a version downgrade."""
+    return _is_downgrade(old, new)
 
 
 def _refuse_forbidden_imports(m: manifest_mod.Manifest) -> None:
