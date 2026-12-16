@@ -298,7 +298,14 @@ export type SlotView = {
 	total?: number;
 	low?: boolean;
 	none?: boolean;
+	/** grams is the estimate during a print (#148), not Spoolman's weight. */
+	estimated?: boolean;
 };
+
+/** What the print has left on a spool now (#148), or null: Spoolman's weight
+ *  only moves when the print ends. */
+const estimateFor = (p: Printer, spoolId: number | null | undefined): number | null =>
+	spoolId != null ? (p.spool_estimates?.[String(spoolId)] ?? null) : null;
 
 /** A spool colour as CSS, or null when it has none: the theme's muted colour stands in then. */
 export const hex = (c: string | null | undefined) => (c ? (c.startsWith('#') ? c : `#${c}`) : null);
@@ -336,13 +343,15 @@ export function slots(p: Printer): SlotView[] {
 		// is not proof that a spool is there, and the last record can outlive the spool.
 		const empty = !!p.canvas && tray?.status === 0;
 		if (spool && !empty) {
+			const est = estimateFor(p, spool.spool_id);
 			return {
 				n: id + 1,
 				// The printer's record is the truth about what is in the slot; the link adds the
 				// spool's name and remaining weight, and stands in while the printer is offline.
 				material: tray?.material || spool.material || '?',
-				grams: spool.remaining_g != null ? Math.round(spool.remaining_g) : null,
-				pct: spool.remaining_pct ?? 0,
+				grams: est ?? (spool.remaining_g != null ? Math.round(spool.remaining_g) : null),
+				pct: est != null && spool.total_g ? Math.round((est / spool.total_g) * 100) : spool.remaining_pct ?? 0,
+				...(est != null ? { estimated: true } : {}),
 				color: hex(tray?.color) || hex(spool.color_hex),
 				name: spool.name ?? '',
 				active: id === active,
@@ -371,7 +380,8 @@ export function singleSpool(p: Printer, spools: Spool[]): SlotView | null {
 	const s = spools.find((sp) => !sp.archived && (sp.location === p.name || sp.location === p.id));
 	if (!s) return null;
 	const total = s.initial_weight ?? s.filament.weight ?? 0;
-	const left = s.remaining_weight ?? 0;
+	const est = estimateFor(p, s.id);
+	const left = est ?? s.remaining_weight ?? 0;
 	return {
 		n: 1,
 		material: s.filament.material ?? '?',
@@ -384,7 +394,8 @@ export function singleSpool(p: Printer, spools: Spool[]): SlotView | null {
 		total: Math.round(total),
 		// The same tags as the current card: Empty at 0 g, Low under 10 %.
 		none: Math.round(left) === 0,
-		low: Math.round(left) > 0 && total > 0 && (left / total) * 100 < 10
+		low: Math.round(left) > 0 && total > 0 && (left / total) * 100 < 10,
+		...(est != null ? { estimated: true } : {})
 	};
 }
 

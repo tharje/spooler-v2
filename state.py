@@ -67,6 +67,11 @@ filament_notices: dict[str, str] = {}
 # the printer's to_dict). Written only by warmup.py.
 warmups: dict[str, dict] = {}
 
+# What the loaded spools have left now, during a print (#148): printer id ->
+# {str(spool id): grams}, only for spools the print is known to draw from.
+# Spoolman's own weight moves when the print ends; this is an estimate.
+spool_estimates: dict[str, dict[str, int]] = {}
+
 
 def remember_loop() -> None:
     """Record the main loop so publish() works from non-loop threads too.
