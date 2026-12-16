@@ -27,10 +27,12 @@ class Printer:
         self.upload_unsupported_reason = "This printer can't receive files from Spooler"
         self.sent, self.started = [], []
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+        self._pending_started_by = started_by
         self._pending_owner, self._pending_job_id = owner, job_id
 
     def clear_pending_print(self):
+        self._pending_started_by = None
         self._pending_owner = self._pending_job_id = None
 
     async def upload_file(self, local_path, remote_name, start_after=False):

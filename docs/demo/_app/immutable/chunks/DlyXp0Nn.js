@@ -1,0 +1,1 @@
+import{Et as e,vt as t}from"./C0OwNv2L.js";function n(n){e(()=>t(()=>n()))}export{n as t};

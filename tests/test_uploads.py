@@ -315,10 +315,12 @@ class _Printer:
         self._pending_owner, self._pending_job_id = None, "stale"
         self._behaviour = behaviour
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+        self._pending_started_by = started_by
         self._pending_owner, self._pending_job_id = owner, job_id
 
     def clear_pending_print(self):
+        self._pending_started_by = None
         self._pending_owner = self._pending_job_id = None
 
     async def upload_file(self, local_path, remote_name, start_after=False):
@@ -351,6 +353,18 @@ def test_a_send_that_does_not_start_leaves_no_owner(tmp_path, running_loop, beha
         pass
 
     assert p._pending_owner is None
+
+
+@pytest.mark.parametrize("behaviour", [lambda: True, lambda: False])
+def test_a_direct_send_drops_a_queued_starter_left_behind(tmp_path, running_loop, behaviour):
+    f = tmp_path / "a.gcode"
+    f.write_bytes(b"G28\n")
+    p = _Printer(behaviour)
+    p._pending_started_by = "polly"
+
+    uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS)
+
+    assert p._pending_started_by is None
 
 
 def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):

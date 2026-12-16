@@ -21,6 +21,7 @@ import {
 	queueLength,
 	queueProjects,
 	queueSchedule,
+	readyPrinterFor,
 	requirementsText
 } from './queue';
 
@@ -258,5 +259,20 @@ describe('project colours and times', () => {
 		expect(queueLength(14700)).toBe('4h 05m');
 		expect(queueLength(3120)).toBe('52:00');
 		expect(queueLength(0)).toBe('--:--');
+	});
+});
+
+describe('readyPrinterFor', () => {
+	const ready = job({ id: 'r', status: 'assigned', assigned_printer_id: 'cc1' });
+
+	it("uses the server's free printer while a job is still ready there", () => {
+		expect(readyPrinterFor(job({ id: 'b', ready_on: 'cc1' }), [ready])).toBe('cc1');
+	});
+	it('is null without a ready_on, or when that printer has no job ready any more', () => {
+		expect(readyPrinterFor(job({ id: 'b' }), [ready])).toBeNull();
+		expect(readyPrinterFor(job({ id: 'b', ready_on: 'cc1' }), [job({ id: 'p', status: 'printing', assigned_printer_id: 'cc1' })])).toBeNull();
+	});
+	it('is null for a job that is not waiting', () => {
+		expect(readyPrinterFor({ ...ready, ready_on: 'cc1' }, [ready])).toBeNull();
 	});
 });

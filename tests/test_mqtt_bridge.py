@@ -997,6 +997,25 @@ async def test_lwt_declared_and_offline_fires_when_the_connection_dies(broker, m
     assert offline.retain
 
 
+async def test_an_idle_bridge_reconnects_when_the_broker_drops_it(broker, monkeypatch):
+    # #309: the broker restarts while the printer is idle. Nothing publishes
+    # on an idle bridge, so a lost connection must still be noticed and the
+    # bridge must log in again by itself, not wait for a Spooler restart.
+    import mqtt_bridge as mb
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
+    _register_printer(monkeypatch)              # idle, no camera: the owner publishes nothing
+    await mqtt_bridge.sync_lifecycle()
+    await broker.wait_for_publish("spooler/bridge/availability")
+    connects = len(broker.connects)
+
+    await broker.drop_client()                  # the broker goes away (restart)
+
+    async def _logged_in_again():
+        while len(broker.connects) <= connects:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(_logged_in_again(), 5.0)
+
+
 # ── turning off: "off means off" — entities vanish, not go stale ────────────
 
 async def test_the_off_clear_empties_are_broker_confirmed(broker, monkeypatch):

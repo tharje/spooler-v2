@@ -132,7 +132,7 @@ describe('the file-based time left (#158)', () => {
 	it('times the next pause by the file’s figure', () => {
 		const p = printer({ total_layer: 150, gcode_pauses: [{ layer: 18, pct: 29 }, { layer: 95, pct: 72 }],
 			state: 'printing', layer: 20, progress: 30, time_remaining: 7000, eta });
-		expect(pauses(p).next).toEqual({ layer: 96, eta: 500, z: null });
+		expect(pauses(p).next).toMatchObject({ layer: 96, eta: 500, z: null });
 	});
 });
 
@@ -297,18 +297,36 @@ describe('pauses', () => {
 
 	it('finds the next pause by time, and shares the time left by time position', () => {
 		const pz = pauses(printer({ ...file, state: 'printing', layer: 20, progress: 30, time_remaining: 7000 }));
-		expect(pz.next).toEqual({ layer: 96, eta: 4200, z: null }); // 7000 × (72 − 30) / (100 − 30)
+		expect(pz.next).toMatchObject({ layer: 96, eta: 4200, z: null }); // 7000 × (72 − 30) / (100 − 30)
 	});
 
 	it('falls back to the layer share when the file has no time position', () => {
 		const pz = pauses(printer({ total_layer: 200, gcode_pauses: [{ layer: 50 }], state: 'printing', layer: 10, progress: 4, time_remaining: 1900 }));
 		expect(pz.ticks.map((t) => t.at)).toEqual([25]);
-		expect(pz.next).toEqual({ layer: 51, eta: 400, z: null }); // 1900 × (50 − 10) / (200 − 10)
+		expect(pz.next).toMatchObject({ layer: 51, eta: 400, z: null }); // 1900 × (50 − 10) / (200 − 10)
 	});
 
 	it('treats a pct the server sent as null as no time position', () => {
 		const pz = pauses(printer({ total_layer: 200, gcode_pauses: [{ layer: 50, z: null, pct: null }], state: 'printing', layer: 10, progress: 4, time_remaining: 1900 }));
 		expect(pz.ticks.map((t) => t.at)).toEqual([25]);
+	});
+
+	// #303: the time mark is the slicer's estimate; the printer pauses when it
+	// reaches the layer. gcode_pauses count from 0, the printer's layer from 1.
+	it('keeps the next pause past its time mark until the printer reaches its layer', () => {
+		const pz = pauses(printer({ ...file, state: 'printing', layer: 18, progress: 31, time_remaining: 6900 }));
+		expect(pz.next).toMatchObject({ layer: 19, eta: 0 });
+	});
+
+	it('moves on to the next pause once the printer is on the paused layer', () => {
+		expect(pauses(printer({ ...file, state: 'paused', layer: 19, progress: 31, time_remaining: 6900 })).next).toMatchObject({ layer: 96 });
+	});
+
+	it('says when the next pause is on the clock, from the server’s time', () => {
+		const now = 1_800_000_000;
+		const pz = pauses(printer({ ...file, state: 'printing', layer: 20, progress: 30, time_remaining: 7000, server_time: now }), now);
+		const at = new Date((now + 4200) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		expect(pz.next?.at).toBe(at);
 	});
 
 	it('has no next pause once the last one is behind', () => {

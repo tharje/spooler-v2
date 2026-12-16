@@ -13,6 +13,7 @@
 	import { resolve } from '$app/paths';
 	import { ISSUES_URL } from './project';
 	import { ago, badgeText, cameraSrc, doneAt, duration, paceText, timeLeft, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
+	import { cameraFeed } from './camera-feed.svelte';
 
 	// The card lays itself out from its own width: a wide card puts the camera beside the details,
 	// a narrow one puts the camera first with the print and details below it.
@@ -21,6 +22,9 @@
 	const st = $derived(stateOf(p));
 	const active = $derived(isActive(p));
 	const cam = $derived(cameraSrc(p));
+	// Dropped while the tab is hidden and reopened when the page is back (#318).
+	cameraFeed.start();
+	const camShown = $derived(cameraFeed.srcFor(cam));
 	const canvas = $derived(slots(p));
 	const single = $derived(canvas.length ? null : singleSpool(p, spools));
 	const used = $derived(filament(p));
@@ -44,7 +48,8 @@
 	// The camera stream dropped: say so, with the CC2's known fix.
 	let camFailed = $state(false);
 	$effect(() => {
-		if (cam) camFailed = false;
+		// A new stream (another printer camera, or a reconnect) gets a fresh chance.
+		if (camShown) camFailed = false;
 	});
 	// Only a printer that reports its light (CC2) gets the "Light off" cover on the camera.
 	const lightKnown = $derived(p.status?.LightStatus != null);
@@ -132,8 +137,8 @@
 	<div class="card-body">
 		<div class="camera-col">
 			<div class="relative aspect-video overflow-hidden bg-black">
-				{#if cam && live.enabled('camera') && !camFailed}
-					<img src={cam} alt="Camera of {p.name}" class="absolute inset-0 size-full scale-[1.01] object-cover" onerror={() => (camFailed = true)} />
+				{#if camShown && live.enabled('camera') && !camFailed}
+					<img src={camShown} alt="Camera of {p.name}" class="absolute inset-0 size-full scale-[1.01] object-cover" onerror={() => (camFailed = true)} />
 					<Badge class="absolute left-3 top-3 bg-black/60 text-white backdrop-blur">● Live</Badge>
 					{#if lightKnown && !live.lightOn(p)}
 						<button class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 text-sm text-white/90 hover:bg-black/45" onclick={() => live.action(p.id, 'light_on')}>
@@ -185,12 +190,15 @@
 							</div>
 						{/if}
 					</div>
+					{#if p.filament_notice}
+						<div class="flex items-start gap-1.5 text-xs text-warning"><TriangleAlert class="mt-0.5 size-3.5 shrink-0" />{p.filament_notice}</div>
+					{/if}
 					{#if pz.next || isPaused(p)}
 						<div class="flex flex-wrap gap-1.5 text-xs">
 							{#if isPaused(p)}<Badge variant="outline">Paused — finish time updates when print resumes</Badge>{/if}
 							{#if pz.next}
 								<Badge variant="outline" class="border-warning/40 text-warning">
-									Pause at layer {pz.next.layer}{pz.next.eta != null ? ` · ~${duration(pz.next.eta)}` : ''}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
+									Pause at layer {pz.next.layer}{pz.next.eta == null ? '' : pz.next.eta < 60 ? ' · any moment' : ` · ~${duration(pz.next.eta)}, around ${pz.next.at}`}{pz.next.z != null ? ` · z ${pz.next.z}` : ''}
 								</Badge>
 							{/if}
 						</div>

@@ -37,7 +37,7 @@ import state
 import stats
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write
-from gcode import first_value, meta_for_file, thumbnail_for_file
+from gcode import first_value, meta_for_file, planned_time_s, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
 
 log = logging.getLogger(__name__)
@@ -104,9 +104,7 @@ def print_info(meta: dict) -> dict:
     filament_m = meta.get("filament_used_m")
     if filament_m is None and meta.get("filament_used_mm") is not None:
         filament_m = meta["filament_used_mm"] / 1000
-    print_time = _seconds(meta.get("estimated_time"))
-    if print_time is None and meta.get("time_s") is not None:
-        print_time = int(meta["time_s"])
+    print_time = planned_time_s(meta)
     return {"version": PRINT_INFO_VERSION,
             "print_time": print_time,
             "filament_g": meta.get("filament_used_g"),
@@ -143,15 +141,6 @@ def thumbnail(job_id: str) -> tuple[Path, str] | None:
         if path.exists():
             return path, mime
     return None
-
-
-def _seconds(text) -> int | None:
-    """ "1h 8m 44s" (or "2d 3h 1m 0s") -> seconds, None if there is none."""
-    parts = re.findall(r"(\d+)\s*([dhms])", text or "")
-    if not parts:
-        return None
-    unit = {"d": 86400, "h": 3600, "m": 60, "s": 1}
-    return sum(int(n) * unit[u] for n, u in parts)
 
 
 def _queue_order(jobs: list) -> list:
@@ -197,7 +186,19 @@ def list_jobs() -> list:
                       key=lambda j: j.get("finished_at") or "", reverse=True)    # newest first
     active = sorted((j for j in jobs if j["status"] in _LIST_RANK),
                     key=lambda j: (_LIST_RANK[j["status"]], queued.get(j["id"], 0)))
+    _mark_ready_on(active)
     return active + finished
+
+
+def _mark_ready_on(jobs: list) -> None:
+    """Give each waiting job "ready_on": a free printer it can start on now instead
+    of the job ready there (see _take_instead), with the same check as the start; None
+    when there is none. Only in the list, never saved."""
+    free = [state.printers[j["assigned_printer_id"]] for j in jobs
+            if j["status"] == "assigned" and j["assigned_printer_id"] in state.printers]
+    for j in jobs:
+        if j["status"] == "queued":
+            j["ready_on"] = None if j.get("inbox") else next((p.id for p in free if _matches(j, p)), None)
 
 
 _BUSY_STATES = ("preparing", "printing", "pausing", "paused", "stopping")
@@ -307,15 +308,73 @@ def filament_problem(job: dict, printer_name: str, spools: list) -> str | None:
             loaded = ", ".join(dict.fromkeys(sp.get("material") or "?" for sp in spools))
             return f"{printer_name} has {loaded} loaded, the job needs {material}."
     need = (job.get("print_info") or {}).get("filament_g")
-    if not need or len(wanted) > 1:
+    if len(wanted) > 1:
         return None      # several filaments: which slot feeds which tool is the start dialog's business
+    return _too_little(need, wanted, printer_name, spools, "the job")
+
+
+def _too_little(need, wanted: list, printer_name: str, spools: list, what: str) -> str | None:
+    """"Too little filament: …" when every spool of the material (or every
+    spool, without one) has less than `need` g and a margin, else None. None
+    as well when it can't be told: no figure, no spools, or a weight unknown."""
+    if not need:
+        return None
     fitting = [sp for sp in spools if not wanted or _same_material(sp.get("material"), wanted[0])]
     known = [sp for sp in fitting if sp.get("remaining_g") is not None]
     if fitting and len(known) == len(fitting) and all(sp["remaining_g"] < need * FILAMENT_MARGIN for sp in known):
         best = max(known, key=lambda sp: sp["remaining_g"])
         return (f"Too little filament: {best.get('name') or 'the spool'} in {printer_name} has "
-                f"{best['remaining_g']:.0f} g left, the job needs {need:.0f} g.")
+                f"{best['remaining_g']:.0f} g left, {what} needs {need:.0f} g.")
     return None
+
+
+def shortfall_at_start(meta: dict, need_g, printer_name: str, spools: list) -> str | None:
+    """The warning for a print that just started on spools with too little left
+    for it (#141), from any source: the queue, the slicer, the printer's screen.
+    meta is the file's parsed g-code, need_g the slicer's planned grams (the
+    canonical `filament_planned_g`). A single-filament print is weighed against
+    the loaded spools of its material; another material loaded is the queue's
+    warning, not an amount. A multicolour print is weighed per colour: each tool
+    against the loaded spools of its material with a close colour (the Canvas
+    auto-link's rule), tools of the same colour together. A tool no loaded spool
+    matches is not guessed at. Pure."""
+    info = print_info(meta)
+    tools = [t for t in info["color_map"] if t.get("g")]
+    if len(tools) > 1:
+        return _short_colours(tools, printer_name, spools)
+    wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
+                             "print_info": info})
+    if len(wanted) > 1:
+        return None
+    if wanted and not any(_same_material(sp.get("material"), wanted[0]) for sp in spools):
+        return None
+    return _too_little(need_g, wanted, printer_name, spools, "this print")
+
+
+def _short_colours(tools: list, printer_name: str, spools: list) -> str | None:
+    """shortfall_at_start for a multicolour print: one clause per short colour."""
+    from canvas_autolink import near_match
+    need: dict = {}         # the matching spools' indexes -> grams the tools need from them
+    for tool in tools:
+        matching = tuple(i for i, sp in enumerate(spools)
+                         if near_match({"material": tool.get("name"), "color": tool.get("color")}, sp))
+        if matching:
+            need[matching] = need.get(matching, 0) + float(tool["g"])
+    short = []
+    for matching, grams in need.items():
+        msg = _too_little(grams, [], printer_name, [spools[i] for i in matching], "this print")
+        if msg:
+            short.append(msg.removeprefix("Too little filament: ").removesuffix("."))
+    return f"Too little filament: {'; '.join(short)}." if short else None
+
+
+def check_print_start(printer, filename: str, need_g) -> str | None:
+    """shortfall_at_start for the file a printer just started, with the spools
+    loaded in it now. Blocking (Spoolman, cached a minute)."""
+    if not filename or not need_g:
+        return None
+    from gcode import cached_meta
+    return shortfall_at_start(cached_meta(filename), need_g, printer.name, loaded_spools(printer))
 
 
 def loaded_spools(printer) -> list:
@@ -936,10 +995,11 @@ def clean_print_opts(raw) -> dict | None:
 
 
 async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
-                                job_id: str | None = None, *,
+                                job_id: str | None = None, started_by: str | None = None, *,
                                 permissions: set[str] | frozenset[str]) -> dict:
     """The user has cleared the plate and pressed the button on the card:
-    actually upload this printer's assigned job and start it, with the options picked in
+    actually upload this printer's assigned job and start it (or job_id, a waiting job
+    picked further down, see _take_instead), with the options picked in
     the start dialog (filament slots, leveling, ...; None: the printer's defaults). On success,
     the job is "printing" until the printer says the print is over (print_ended).
     If more copies are left, the one started gets its own "printing" entry and the
@@ -954,8 +1014,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         if job is None:
             raise QueueError("No job is assigned to this printer.")
         if job_id and job["id"] != job_id:
-            # the queue was reordered after the start dialog was opened
-            raise QueueError("The queue has changed: this printer now has a different job. Check it and press start again.")
+            job = _take_instead(jobs, job, job_id, printer)
         # The copy that will print gets its own id when more are queued; the
         # printer must carry that id (not the parent's), so the record and its
         # later label edits point at the job that actually printed.
@@ -965,10 +1024,10 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         printer_id=printer_id, source="queue", job_id=job["id"], permissions=permissions)
     if reason is not None:
         raise QueueError(reason)
-    # Carry the job, its owner and its planned labels into the print as one
-    # handoff: the record has them from its start, so the entry it becomes
-    # needs nothing copied onto it (#240).
-    printer.set_pending_print(job.get("owner"), run_id, labels)
+    # Carry the job, its owner, who pressed start (when not who queued it) and
+    # its planned labels into the print as one handoff: the record has them
+    # from its start, so the entry it becomes needs nothing copied onto it (#240).
+    printer.set_pending_print(job.get("owner"), run_id, labels, started_by=started_by or None)
     ok = False
     try:
         if job.get("source") == "printer_file":
@@ -1021,6 +1080,23 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
     if not ok:
         raise QueueError(fail_msg)
     return job
+
+
+def _take_instead(jobs: list, ready: dict, job_id: str, printer) -> dict:
+    """The user picked a waiting job further down for this free printer (or the
+    queue was reordered while the start dialog was open): that job takes the
+    printer, and the one that was ready there goes back to waiting in its place.
+    Only a waiting job this printer may print. Saved before the upload, like an
+    assignment, so a failed start leaves the picked job ready for another try."""
+    chosen = next((j for j in jobs if j["id"] == job_id), None)
+    if chosen is None or chosen["status"] != "queued" or chosen.get("inbox"):
+        raise QueueError("That job is not waiting in the queue any more.")
+    if not _matches(chosen, printer):
+        raise QueueError("That job can't print on this printer.")
+    ready.update(status="queued", assigned_printer_id=None)
+    chosen.update(status="assigned", assigned_printer_id=printer.id)
+    _save(jobs)
+    return chosen
 
 
 def _started(job: dict, printer_id: str) -> dict:

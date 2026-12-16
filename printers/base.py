@@ -423,6 +423,7 @@ class PrinterConnection:
         self._pending_owner: str | None = None
         self._pending_job_id: str | None = None   # the queue job starting this print, if any
         self._pending_labels: dict | None = None  # that job's reference/project/note, carried at start
+        self._pending_started_by: str | None = None  # who pressed start on that queue job
         self._current_print_owner: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
@@ -554,6 +555,9 @@ class PrinterConnection:
             # (None when Spooler never saw it, e.g. a slicer-direct print).
             "filename":           filename,
             "filament_planned_g": self._planned_grams(filename),
+            # "Too little filament: …" when the print started on spools with
+            # less left than it needs (#141), else None.
+            "filament_notice":    state.filament_notices.get(self.id),
             # The slicer's pauses for the file on the bed: {layer, z} each
             # (0-based, like the printer's layer count), plus the file's own
             # layer total as a fallback before the printer reports one.
@@ -805,7 +809,8 @@ class PrinterConnection:
         if not isinstance(layer, int) or not filename:
             return False
         pauses, _ = self._pauses(filename)
-        return any(p.get("layer") == layer for p in pauses)
+        # The file counts layers from 0, the printer from 1 (#303).
+        return any(p.get("layer") == layer - 1 for p in pauses)
 
     # A printer revising its time-left estimate by five minutes or more in one
     # update looks like a UI bug ("1 min left" then "22 min left"), so it is
@@ -949,19 +954,22 @@ class PrinterConnection:
             return False
 
     def set_pending_print(self, owner: str | None = None, job_id: str | None = None,
-                          labels: dict | None = None) -> None:
+                          labels: dict | None = None, started_by: str | None = None) -> None:
         """The start handoff: who starts the next print here and, for a queue
-        job, its id and planned labels. The printer captures them when it
-        reports the start; setting them as one unit keeps them in step."""
+        job, its id, planned labels and who pressed start on its card (#311).
+        The printer captures them when it reports the start; setting them as
+        one unit keeps them in step."""
         self._pending_owner = owner
         self._pending_job_id = job_id
         self._pending_labels = dict(labels) if labels else None
+        self._pending_started_by = started_by
 
     def clear_pending_print(self) -> None:
         """The handoff did not become a print: nothing of it may reach the next one."""
         self._pending_owner = None
         self._pending_job_id = None
         self._pending_labels = None
+        self._pending_started_by = None
 
     # How long an edit waits for the printer's loop to take the labels before
     # giving up: bounded so a stalled loop cannot hold the print-fields actor.
@@ -1150,11 +1158,13 @@ class PrinterConnection:
                     "error_message": reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None,
                     "initiated_by": reason["initiated_by"] if reason else None,
                     "owner":        saved.owner,
+                    "started_by":   saved.started_by,
                     "queue_job_id": saved.job_id,
                     "pauses":       [],
                     # These figures are the last ones Spooler saw, not a final
                     # measurement; the pages mark the entry so it reads as such.
                     "recovered":    True,
+                    "estimated_time_s": gcode.planned_time_s(self._file_meta(saved.filename)),
                     "started_at":   (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(saved.started_at))
                                      if saved.started_at else None),
                 }
@@ -1797,6 +1807,7 @@ class PrinterConnection:
             # up a queued handoff left behind by a start that did not happen.
             labels = dict(self._pending_labels) if job_id is not None and self._pending_labels else {}
             self._pending_labels = None
+            started_by, self._pending_started_by = self._pending_started_by, None
             self._print_start_time = time.time()
             self._max_total_layer   = pi.get("TotalLayer", 0) or 0
             self._max_current_layer = pi.get("CurrentLayer", 0) or 0
@@ -1811,7 +1822,8 @@ class PrinterConnection:
             # carry the same identity the history entry will use.
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                    started_at=self._print_start_time, job_id=job_id,
-                                   owner=self._current_print_owner, labels=labels)
+                                   owner=self._current_print_owner, labels=labels,
+                                   started_by=started_by)
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",
@@ -1895,8 +1907,11 @@ class PrinterConnection:
                         "error_message": reason["message"] if reason and reason["kind"] == "error" and reason["message"] else None,
                         "initiated_by":  reason["initiated_by"] if reason else None,
                         "owner":         self._current_print_owner,
+                        "started_by":    acct.started_by,
                         "queue_job_id":  acct.job_id,
                         "pauses":        list(self._current_print_pauses),
+                        # The slicer's estimate, against which Stats measures the print (#157).
+                        "estimated_time_s": gcode.planned_time_s(self._file_meta(filename)),
                         "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))
                                           if self._print_start_time else None),
                     }
