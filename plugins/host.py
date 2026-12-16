@@ -468,7 +468,8 @@ class PluginHost:
         printer_id = payload.get("printer_id")
         if not printer_id:
             return
-        self._refresh_card_actions(printer_id)
+        pstate = payload.get("printer")
+        self._refresh_card_actions(printer_id, pstate if isinstance(pstate, dict) else None)
         now = time.monotonic()
         due = []
         for loaded in list(self.plugins.values()):
@@ -990,9 +991,12 @@ class PluginHost:
             self._reset_card_signatures()
             self._schedule_ui_broadcast()
 
+    def _has_running_card_actions(self) -> bool:
+        return any(loaded.running and loaded.manifest.ui.card_actions
+                   for loaded in self.plugins.values())
+
     def _ui_affected_by_printers(self) -> bool:
-        if any(loaded.running and loaded.manifest.ui.card_actions
-               for loaded in self.plugins.values()):
+        if self._has_running_card_actions():
             return True
         return any(slot in (ui_mod.CARD_STATUS, ui_mod.PRINT_FACTS, ui_mod.PRINT_SECTION)
                    for _, slot, _, _ in self.ui.items())
@@ -1115,11 +1119,13 @@ class PluginHost:
             order.get(entry["slot"], len(order)), entry["plugin_id"], entry["key"]))
         return {"contract": ui_mod.CONTRACT, "slots": items}
 
-    def _card_signature(self, printer_id: str) -> tuple | None:
-        printer = state.printers.get(printer_id)
-        if printer is None:
+    def _card_signature(self, printer_id: str, pstate: dict | None = None) -> tuple | None:
+        if not self._has_running_card_actions():
+            return () if printer_id in state.printers else None
+        if printer_id not in state.printers:
             return None
-        pstate = printer.to_dict()
+        if pstate is None:
+            pstate = state.printers[printer_id].to_dict()
         signature = []
         for loaded in self.plugins.values():
             if not loaded.running:
@@ -1135,9 +1141,11 @@ class PluginHost:
             for printer_id in state.printers
         }
 
-    def _refresh_card_actions(self, printer_id: str) -> None:
+    def _refresh_card_actions(self, printer_id: str, pstate: dict | None = None) -> None:
         """A status change can make a `when` card action appear or disappear."""
-        signature = self._card_signature(printer_id)
+        if not self._has_running_card_actions():
+            return
+        signature = self._card_signature(printer_id, pstate)
         if signature is None:
             previous = self._ui_card_signatures.pop(printer_id, None)
             if previous:
