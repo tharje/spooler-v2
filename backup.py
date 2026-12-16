@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 from typing import Any
 import threading
@@ -40,6 +41,14 @@ from persistence import DATA_DIR, _atomic_write, current_version
 log = logging.getLogger(__name__)
 
 BACKUP_DIR = DATA_DIR / "backups"
+
+
+def ensure_backup_dir() -> None:
+    """Create backups/ private and tighten an existing one to 0700: backups
+    can carry credentials and history, and every transient copy inside must
+    stay inaccessible to other local users even for a moment."""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(BACKUP_DIR, 0o700)
 
 # Plugin data layout (#144 §7). Kept here as plain names so backup.py does not
 # import the plugin host/data modules (prints imports backup, the host imports
@@ -220,18 +229,21 @@ def _redact(filename: str, raw: bytes) -> bytes:
 
 def _store_snapshot(dest_dir: Path) -> Path | None:
     """A consistent copy of the store beside the zip, or None when it doesn't
-    exist yet (a 2.x install before its first 3.x start)."""
+    exist yet (a 2.x install before its first 3.x start).
+
+    VACUUM INTO creates its target itself; it lives in a private 0700 folder
+    and is chmodded to 0600 immediately, so the copy is never readable by
+    another local user. The caller removes its parent folder after reading."""
     db = DATA_DIR / STORE_NAME
     if not db.exists():
         return None
-    fd, name = tempfile.mkstemp(dir=dest_dir, prefix=".backup-db.", suffix=".db")
-    os.close(fd)
-    os.unlink(name)                      # VACUUM INTO refuses an existing target
-    path = Path(name)
+    private = Path(tempfile.mkdtemp(dir=dest_dir, prefix=".backup-db."))
+    path = private / "store.db"
     try:
         store.backup_to(db, path)
+        os.chmod(path, 0o600)
     except Exception:
-        path.unlink(missing_ok=True)
+        shutil.rmtree(private, ignore_errors=True)
         raise
     return path
 
@@ -284,7 +296,7 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
                     try:
                         raw = snapshot.read_bytes()
                     finally:
-                        snapshot.unlink(missing_ok=True)
+                        shutil.rmtree(snapshot.parent, ignore_errors=True)
                     zf.writestr(name, raw)
                     manifest["files"].append({"name": name, "sha256": _sha256(raw)})
                     continue
@@ -421,7 +433,7 @@ def restore_from_zip(zip_path: Path) -> dict:
     manifest = validate_backup_zip(zip_path)
 
     with _backup_lock:
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        ensure_backup_dir()
         pre_restore = BACKUP_DIR / f"pre-restore-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.zip"
         try:
             create_backup_zip(pre_restore, include_secrets=True)
@@ -446,7 +458,9 @@ def restore_from_zip(zip_path: Path) -> dict:
             # damaged or newer file must not take the live store with it.
             if restoring_store:
                 try:
-                    with zf.open(STORE_NAME) as src, open(store_tmp, "wb") as out:
+                    store_tmp.unlink(missing_ok=True)
+                    fd = os.open(store_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "wb") as out, zf.open(STORE_NAME) as src:
                         for chunk in iter(lambda: src.read(1 << 20), b""):
                             out.write(chunk)
                     store.check_restore_file(store_tmp)
@@ -542,7 +556,7 @@ def make_automatic_backup(prefix: str) -> Path | None:
     failure (best-effort -- a backup failure must never block startup)."""
     try:
         with _backup_lock:
-            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            ensure_backup_dir()
             dest = BACKUP_DIR / f"{prefix}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.zip"
             create_backup_zip(dest, include_secrets=True)
             return dest
