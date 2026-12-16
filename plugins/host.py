@@ -1,12 +1,10 @@
 """The plugin host: discovery, ordering, loading, dispatch and lifecycle.
 
-Round one of the #144 contract. The host owns everything the draft says the
-core owns: who is loaded, what state it is in, when a handler runs, how long
-it may take, when it is disabled, and when it is suspended. A plugin gets one
-`core` object and cannot reach the rest of Spooler except through it.
-
-What is not here on purpose (round two, reviewed separately): UI slots,
-settings and secrets, notifications, plugin storage, and routes.
+The #144 contract through §7 and §6: the host owns everything the draft says
+the core owns: who is loaded, what state it is in, when a handler runs, how
+long it may take, when it is disabled, and when it is suspended. Settings,
+secrets, storage, UI slots and actions live here; notifications (`[notify]`)
+and HTTP routes are reviewed separately.
 """
 
 from __future__ import annotations
@@ -31,10 +29,12 @@ import diagnostics
 import persistence
 import prints
 import state
+import users
 
 from . import data as data_mod
 from . import manifest as manifest_mod
 from . import signals
+from . import ui as ui_mod
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +149,20 @@ class PluginNotFound(LookupError):
     """No loaded plugin with that id (an HTTP 404, distinct from a KeyError bug)."""
 
 
+class ActionNotFound(data_mod.PluginDataError):
+    """No settings action or UI button with that key for the plugin."""
+
+
+@dataclass(frozen=True)
+class ResolvedAction:
+    kind: str
+    plugin_id: str
+    action_key: str
+    permission: str
+    context: dict = field(default_factory=dict)
+    card_action: ui_mod.CardAction | None = None
+
+
 @dataclass
 class LoadedPlugin:
     manifest: manifest_mod.Manifest
@@ -196,6 +210,9 @@ class PluginHost:
         self.errors: list[tuple[Path, str]] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pending_changes: set[tuple[str, str]] = set()
+        self.ui = ui_mod.UIRegistry()
+        self._ui_broadcast_pending = False
+        self._ui_card_signatures: dict[str, tuple] = {}
 
     # ── loading ──────────────────────────────────────────────────────────────
 
@@ -211,6 +228,8 @@ class PluginHost:
         """
         self.plugins.clear()
         self.errors.clear()
+        self.ui.clear_all()
+        self._ui_card_signatures.clear()
         self._loop = asyncio.get_running_loop()
         try:
             found = await asyncio.to_thread(self._discover)
@@ -225,6 +244,7 @@ class PluginHost:
             return []
         for m in self._ordered(found):
             await self._load_one(m)
+        self._reset_card_signatures()
         return [p.id for p in self.plugins.values() if p.state == STARTED]
 
     def _record_failure(self, path: Path, message: str, code: str = "refused") -> None:
@@ -373,6 +393,10 @@ class PluginHost:
             if loaded.state == LOADED:
                 loaded.state = STARTED
             await asyncio.to_thread(_write_marker, m)
+            self._reset_card_signatures()
+            if (m.ui.nav_page is not None or m.ui.card_actions
+                    or self.ui.items_for(m.id)):
+                self._schedule_ui_broadcast()
             log.info("[Plugins] loaded %s %s (api %s)", m.id, m.version, m.api_version)
         except Exception as e:
             # Before setup: the plugin never ran (failed). In setup/install/
@@ -382,6 +406,7 @@ class PluginHost:
             loaded.state = DISABLED if in_lifecycle else FAILED
             loaded.error = loaded.error or f"{type(e).__name__}: {e}"
             self._cancel_tasks(loaded)
+            self._clear_plugin_ui(m.id)
             self.plugins[m.id] = loaded
             if not already_recorded:
                 code = "disabled" if loaded.state == DISABLED else "load_failed"
@@ -443,6 +468,7 @@ class PluginHost:
         printer_id = payload.get("printer_id")
         if not printer_id:
             return
+        self._refresh_card_actions(printer_id)
         now = time.monotonic()
         due = []
         for loaded in list(self.plugins.values()):
@@ -588,6 +614,7 @@ class PluginHost:
         await self._run_control(loaded, "lifecycle:stop", {"reason": reason},
                                 timeout=self.short_timeout)
         self._cancel_tasks(loaded)
+        self._drop_plugin_ui(loaded)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -600,6 +627,7 @@ class PluginHost:
         loaded.state = STOPPED
         if loaded.core is not None:
             loaded.core._suspended = True
+        self._drop_plugin_ui(loaded)
 
     async def suspend(self, plugin_id: str, reason: str | None = None) -> None:
         loaded = self.plugins.get(plugin_id)
@@ -612,6 +640,7 @@ class PluginHost:
         await self._run_control(loaded, "lifecycle:suspend", {"reason": reason},
                                 timeout=self.short_timeout)
         self._cancel_tasks(loaded)
+        self._drop_plugin_ui(loaded)
 
     async def resume(self, plugin_id: str) -> None:
         loaded = self.plugins.get(plugin_id)
@@ -622,6 +651,9 @@ class PluginHost:
         if loaded.core is not None:
             loaded.core._suspended = False
         await self._run_control(loaded, "lifecycle:resume", {}, timeout=self.short_timeout)
+        self._reset_card_signatures()
+        if loaded.manifest.ui.nav_page is not None or loaded.manifest.ui.card_actions:
+            self._schedule_ui_broadcast()
 
     async def disable(self, plugin_id: str, reason: str | None = None) -> None:
         """Disable a plugin: the draft's "disable = stop", with tasks cancelled."""
@@ -638,6 +670,7 @@ class PluginHost:
         if loaded.state != STOPPED:
             await self.stop(plugin_id)
         await self._run_control(loaded, "lifecycle:uninstall", {}, timeout=self.short_timeout)
+        self._drop_plugin_ui(loaded)
         self.plugins.pop(plugin_id, None)
         # A removed plugin is not a refusal; leave no stale status behind.
         self.errors = [(path, message) for path, message in self.errors
@@ -659,6 +692,9 @@ class PluginHost:
                                     timeout=self.short_timeout)
             await self._run_control(loaded, "lifecycle:capabilities_changed", {},
                                     timeout=self.short_timeout)
+        self._reset_card_signatures()
+        if self._ui_affected_by_printers():
+            self._schedule_ui_broadcast()
 
     def _cancel_tasks(self, loaded: LoadedPlugin) -> None:
         for task in list(loaded.tasks):
@@ -764,10 +800,6 @@ class PluginHost:
         if action is None:
             raise data_mod.PluginDataError(
                 f"plugin {plugin_id!r} has no action {action_key!r}")
-        handlers = list(loaded.handlers.get(f"action:{action_key}", []))
-        if not handlers:
-            raise data_mod.PluginDataError(
-                f"plugin {plugin_id!r} registers no handler for action {action_key!r}")
         if values is None:
             values = {}
         if not isinstance(values, dict):
@@ -794,6 +826,14 @@ class PluginHost:
                 else:
                     public_values[name] = manifest_mod.validate_value(field, raw)
         payload = {"values": public_values, "secrets": secret_values}
+        return await self._run_action_handlers(loaded, action_key, payload)
+
+    async def _run_action_handlers(self, loaded: LoadedPlugin, action_key: str,
+                                   payload: dict) -> dict:
+        handlers = list(loaded.handlers.get(f"action:{action_key}", []))
+        if not handlers:
+            raise data_mod.PluginDataError(
+                f"plugin {loaded.id!r} registers no handler for action {action_key!r}")
         result = None
         for handler in handlers:
             try:
@@ -807,6 +847,10 @@ class PluginHost:
                 log.warning("[Plugins] %s: action %s failed: %s",
                             loaded.id, action_key, message)
                 return {"ok": False, "message": message}
+        return self._normalise_action_result(action_key, result)
+
+    @staticmethod
+    def _normalise_action_result(action_key: str, result) -> dict:
         if result is None:
             return {"ok": True, "message": ""}
         if not isinstance(result, dict):
@@ -821,6 +865,343 @@ class PluginHost:
             raise data_mod.PluginDataError(f"action {action_key!r} returned a non-string message")
         return {"ok": ok, "message": message}
 
+    def resolve_action(self, plugin_id: str, action_key: str, *,
+                       printer_id: str | None = None,
+                       print_id: str | None = None) -> ResolvedAction:
+        """Resolve a settings action or a UI button action before running it.
+
+        Returns the kind and required permission plus its context; the HTTP
+        layer checks permission and printer/print visibility before execution."""
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            raise PluginNotFound(plugin_id)
+        if printer_id is not None and print_id is not None:
+            raise data_mod.PluginDataError("an action takes only one of printer_id or print_id")
+        if loaded.manifest.settings is not None and loaded.manifest.settings.action(action_key):
+            if printer_id is not None or print_id is not None:
+                raise data_mod.PluginDataError("settings actions take no context")
+            return ResolvedAction("settings", plugin_id, action_key, "settings.manage")
+
+        for action in loaded.manifest.ui.card_actions:
+            if action.action != action_key:
+                continue
+            if printer_id is None:
+                raise data_mod.PluginDataError(f"action {action_key!r} needs printer_id")
+            if print_id is not None:
+                raise data_mod.PluginDataError(f"action {action_key!r} takes printer_id, not print_id")
+            return ResolvedAction("ui", plugin_id, action_key, action.permission,
+                                  {"printer_id": printer_id}, action)
+
+        if not loaded.running:
+            raise data_mod.PluginDataError(
+                f"plugin {plugin_id!r} is {loaded.state}; its actions cannot run")
+        candidates = []
+        for slot, candidate_key, item in self.ui.items_for(plugin_id):
+            if slot not in (ui_mod.SETTINGS_PLUGIN, ui_mod.NAV_PAGE, ui_mod.PRINT_SECTION):
+                continue
+            if any(c.component == "button" and c.data.get("action") == action_key
+                   for c in item.components):
+                candidates.append((slot, candidate_key, item))
+        if not candidates:
+            raise ActionNotFound(f"plugin {plugin_id!r} has no action {action_key!r}")
+        if printer_id is not None:
+            if any(slot in (ui_mod.SETTINGS_PLUGIN, ui_mod.NAV_PAGE)
+                   for slot, _, _ in candidates):
+                raise data_mod.PluginDataError(f"action {action_key!r} takes no context")
+            raise data_mod.PluginDataError(
+                f"action {action_key!r} takes print_id, not printer_id")
+        if print_id is not None:
+            for slot, candidate_key, item in candidates:
+                if slot == ui_mod.PRINT_SECTION and candidate_key == print_id:
+                    return ResolvedAction("ui", plugin_id, action_key, item.permission,
+                                          {"print_id": print_id})
+            if any(slot in (ui_mod.SETTINGS_PLUGIN, ui_mod.NAV_PAGE)
+                   for slot, _, _ in candidates):
+                raise data_mod.PluginDataError(f"action {action_key!r} takes no context")
+            raise data_mod.PluginDataError(
+                f"plugin {plugin_id!r} has no action {action_key!r} for that print")
+        for slot, _, item in candidates:
+            if slot in (ui_mod.SETTINGS_PLUGIN, ui_mod.NAV_PAGE):
+                return ResolvedAction("ui", plugin_id, action_key, item.permission)
+        raise data_mod.PluginDataError(f"action {action_key!r} needs print_id")
+
+    @staticmethod
+    def _when_reason(when: str, pstate: dict) -> str:
+        if not bool(pstate.get("connected", True)):
+            return "The printer is offline."
+        if when == "idle":
+            return "This action is only available while the printer is idle."
+        return "This action is only available while the printer is printing."
+
+    async def run_resolved_action(self, resolved: ResolvedAction,
+                                  values: dict | None = None) -> dict:
+        if resolved.kind == "settings":
+            return await self.run_action(resolved.plugin_id, resolved.action_key, values)
+        loaded = self.plugins.get(resolved.plugin_id)
+        if loaded is None:
+            raise PluginNotFound(resolved.plugin_id)
+        if not loaded.running:
+            raise data_mod.PluginDataError(
+                f"plugin {resolved.plugin_id!r} is {loaded.state}; its actions cannot run")
+        context = dict(resolved.context)
+        if resolved.card_action is not None:
+            printer = state.printers.get(context.get("printer_id", ""))
+            if printer is None:
+                return {"ok": False, "message": "The printer is not available."}
+            pstate = printer.to_dict()
+            if not ui_mod.when_matches(resolved.card_action.when, pstate):
+                return {"ok": False,
+                        "message": self._when_reason(resolved.card_action.when, pstate)}
+        return await self._run_action_handlers(loaded, resolved.action_key, context)
+
+    def list_settings_views(self) -> list[dict]:
+        """Every loaded plugin's settings view, for the Settings → Plugins list."""
+        return [self.settings_view(loaded.id)
+                for loaded in sorted(self.plugins.values(),
+                                     key=lambda p: (p.manifest.name.casefold(), p.id))]
+
+    def refused_plugins(self) -> list[dict]:
+        """Manifest directories that never became a loadable plugin."""
+        known = {p.manifest.directory for p in self.plugins.values()}
+        return [
+            {"directory": path.name, "state": "refused",
+             "error": _without_path(message, path)}
+            for path, message in self.errors if path not in known
+        ]
+
+    # ── plugin UI (#144 §6 / #182) ───────────────────────────────────────────
+
+    def _taken_actions(self, loaded: LoadedPlugin) -> set[str]:
+        actions: set[str] = set()
+        if loaded.manifest.settings is not None:
+            actions.update(a.key for a in loaded.manifest.settings.actions)
+        actions.update(a.action for a in loaded.manifest.ui.card_actions)
+        return actions
+
+    def _clear_plugin_ui(self, plugin_id: str) -> None:
+        if self.ui.clear_plugin(plugin_id):
+            self._reset_card_signatures()
+            self._schedule_ui_broadcast()
+
+    def _drop_plugin_ui(self, loaded: LoadedPlugin) -> None:
+        static = bool(loaded.manifest.ui.nav_page or loaded.manifest.ui.card_actions)
+        cleared = self.ui.clear_plugin(loaded.id)
+        if static or cleared:
+            self._reset_card_signatures()
+            self._schedule_ui_broadcast()
+
+    def _ui_affected_by_printers(self) -> bool:
+        if any(loaded.running and loaded.manifest.ui.card_actions
+               for loaded in self.plugins.values()):
+            return True
+        return any(slot in (ui_mod.CARD_STATUS, ui_mod.PRINT_FACTS, ui_mod.PRINT_SECTION)
+                   for _, slot, _, _ in self.ui.items())
+
+    def set_ui_item(self, loaded: LoadedPlugin, slot: str, key: str, item) -> None:
+        required = None
+        if slot == ui_mod.NAV_PAGE:
+            nav = loaded.manifest.ui.nav_page
+            if nav is None:
+                raise ui_mod.UIError("nav.page needs a nav.page entry in the manifest")
+            required = nav.permission
+        changed = self.ui.set(
+            loaded.id, slot, key, item, taken_actions=self._taken_actions(loaded),
+            required_permission=required)
+        if changed:
+            self._schedule_ui_broadcast()
+
+    def clear_ui_item(self, loaded: LoadedPlugin, slot: str, key: str) -> None:
+        if self.ui.clear(loaded.id, slot, key):
+            self._schedule_ui_broadcast()
+
+    def ui_snapshot_for_user(self, user: str = "") -> dict:
+        """The `/api/ui` payload for one user ('' means login off / no identity)."""
+        if user:
+            permissions = set(users.permissions_for(user))
+            visible = users.visible_printer_ids(user, list(state.printers))
+            return self.ui_snapshot(
+                permissions, visible, can_see_printer=lambda pid: users.can_see_printer(user, pid))
+        return self.ui_snapshot(set(users.PERMISSION_KEYS), set(state.printers))
+
+    def ui_snapshot(self, permissions: set[str], visible_printer_ids: set[str], *,
+                    can_see_printer=None) -> dict:
+        """Items from running plugins that this user may see, in stable slot order."""
+        def printer_allowed(printer_id: str) -> bool:
+            if can_see_printer is not None:
+                return bool(can_see_printer(printer_id))
+            return printer_id in visible_printer_ids
+
+        live = {(pid, slot, key): item for pid, slot, key, item in self.ui.items()}
+
+        def components_of(item) -> list[dict]:
+            return [{"component": c.component, "data": dict(c.data)} for c in item.components]
+
+        printers_state: dict[str, dict] = {}
+        for printer_id in visible_printer_ids:
+            printer = state.printers.get(printer_id)
+            if printer is not None:
+                printers_state[printer_id] = printer.to_dict()
+
+        items: list[dict] = []
+        for loaded in self.plugins.values():
+            if not loaded.running:
+                continue
+            plugin_id = loaded.id
+            manifest_ui = loaded.manifest.ui
+            if manifest_ui.nav_page is not None:
+                nav = manifest_ui.nav_page
+                if nav.permission in permissions:
+                    entry = {
+                        "slot": ui_mod.NAV_PAGE, "plugin_id": plugin_id, "key": "main",
+                        "permission": nav.permission, "label": nav.label,
+                        "components": (components_of(live[(plugin_id, ui_mod.NAV_PAGE, "main")])
+                                       if (plugin_id, ui_mod.NAV_PAGE, "main") in live else []),
+                    }
+                    if nav.icon:
+                        entry["icon"] = nav.icon
+                    items.append(entry)
+            settings_item = live.get((plugin_id, ui_mod.SETTINGS_PLUGIN, "main"))
+            if settings_item is not None and settings_item.permission in permissions:
+                items.append({
+                    "slot": ui_mod.SETTINGS_PLUGIN, "plugin_id": plugin_id, "key": "main",
+                    "permission": settings_item.permission,
+                    "components": components_of(settings_item),
+                })
+            for action in manifest_ui.card_actions:
+                if action.permission not in permissions:
+                    continue
+                for printer_id, pstate in printers_state.items():
+                    if not ui_mod.when_matches(action.when, pstate):
+                        continue
+                    data = {"label": action.label, "action": action.action}
+                    if action.icon:
+                        data["icon"] = action.icon
+                    if action.confirm:
+                        data["confirm"] = action.confirm
+                    items.append({
+                        "slot": ui_mod.CARD_ACTIONS, "plugin_id": plugin_id,
+                        "key": printer_id, "permission": action.permission,
+                        "components": [{"component": "button", "data": data}],
+                    })
+
+        for (plugin_id, slot, key), item in live.items():
+            if slot in (ui_mod.NAV_PAGE, ui_mod.SETTINGS_PLUGIN):
+                continue
+            owner = self.plugins.get(plugin_id)
+            if owner is None or not owner.running:
+                continue
+            if item.permission not in permissions:
+                continue
+            if slot == ui_mod.CARD_STATUS:
+                if key not in visible_printer_ids:
+                    continue
+            elif slot in (ui_mod.PRINT_FACTS, ui_mod.PRINT_SECTION):
+                record = prints.get(key)
+                if record is None:
+                    continue
+                record_printer = record.get("printer_id")
+                # Unattributed prints stay visible like `_visible_history` (#208).
+                if record_printer and not printer_allowed(record_printer):
+                    continue
+            else:
+                continue
+            items.append({
+                "slot": slot, "plugin_id": plugin_id, "key": key,
+                "permission": item.permission, "components": components_of(item),
+            })
+
+        order = {name: i for i, name in enumerate(ui_mod.SLOTS)}
+        items.sort(key=lambda entry: (
+            order.get(entry["slot"], len(order)), entry["plugin_id"], entry["key"]))
+        return {"contract": ui_mod.CONTRACT, "slots": items}
+
+    def _card_signature(self, printer_id: str) -> tuple | None:
+        printer = state.printers.get(printer_id)
+        if printer is None:
+            return None
+        pstate = printer.to_dict()
+        signature = []
+        for loaded in self.plugins.values():
+            if not loaded.running:
+                continue
+            for action in loaded.manifest.ui.card_actions:
+                if ui_mod.when_matches(action.when, pstate):
+                    signature.append((loaded.id, action.action))
+        return tuple(signature)
+
+    def _reset_card_signatures(self) -> None:
+        self._ui_card_signatures = {
+            printer_id: self._card_signature(printer_id) or ()
+            for printer_id in state.printers
+        }
+
+    def _refresh_card_actions(self, printer_id: str) -> None:
+        """A status change can make a `when` card action appear or disappear."""
+        signature = self._card_signature(printer_id)
+        if signature is None:
+            previous = self._ui_card_signatures.pop(printer_id, None)
+            if previous:
+                self._schedule_ui_broadcast()
+            return
+        previous = self._ui_card_signatures.get(printer_id)
+        self._ui_card_signatures[printer_id] = signature
+        if previous != signature:
+            self._schedule_ui_broadcast()
+
+    def _schedule_ui_broadcast(self) -> None:
+        if not state.browser_clients or self._ui_broadcast_pending:
+            return
+        self._ui_broadcast_pending = True
+        coro = self.broadcast_ui()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            task = running.create_task(coro)
+            task.add_done_callback(self._ui_broadcast_done)
+            return
+        loop = self._loop
+        if loop is not None and not loop.is_closed() and loop.is_running():
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
+            future.add_done_callback(self._ui_broadcast_done)
+            return
+        self._ui_broadcast_pending = False
+        coro.close()
+
+    def _ui_broadcast_done(self, future) -> None:
+        self._ui_broadcast_pending = False
+        if future.cancelled():
+            return
+        error = future.exception()
+        if error is not None:
+            log.warning("[Plugins] ui_update broadcast failed: %s: %s",
+                        type(error).__name__, error)
+
+    async def broadcast_ui(self) -> None:
+        """Send the filtered snapshot to every browser client (for ui_update)."""
+        self._ui_broadcast_pending = False
+        self._reset_card_signatures()
+        clients = list(state.browser_clients)
+        if not clients:
+            return
+        payloads: dict[str, str] = {}
+        dead = set()
+        for client in clients:
+            user = getattr(client, "_spooler_user", "")
+            data = payloads.get(user)
+            if data is None:
+                snapshot = self.ui_snapshot_for_user(user)
+                data = json.dumps({"type": "ui_update", **snapshot})
+                payloads[user] = data
+            try:
+                await client.send(data)
+            except Exception as e:
+                log.debug("[Plugins] ui_update send failed: %s: %s", type(e).__name__, e)
+                dead.add(client)
+        state.browser_clients.difference_update(dead)
+
+    # ── activation ───────────────────────────────────────────────────────────
     # ── activation ───────────────────────────────────────────────────────────
 
     def activation(self, plugin_id: str) -> dict:
@@ -880,6 +1261,7 @@ class Core:
         self.tasks = TasksAPI(self)
         self.settings = SettingsAPI(self)
         self.storage = StorageAPI(self)
+        self.ui = UIAPI(self)
 
     def on(self, name: str, handler):
         """Register a handler for one signal. The only core→plugin path."""
@@ -1062,6 +1444,21 @@ class SettingsAPI:
     def set_secret(self, key: str, value: str | None) -> None:
         self._core._check()
         self._data.set_secret(key, value)
+
+
+class UIAPI:
+    """The plugin's declarative UI items: live, in memory, filtered by the core."""
+
+    def __init__(self, core: Core):
+        self._core = core
+
+    def set(self, slot: str, key: str, item) -> None:
+        self._core._check()
+        self._core._host.set_ui_item(self._core._loaded, slot, key, item)
+
+    def clear(self, slot: str, key: str) -> None:
+        self._core._check()
+        self._core._host.clear_ui_item(self._core._loaded, slot, key)
 
 
 class StorageAPI:

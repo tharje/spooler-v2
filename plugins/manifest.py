@@ -12,13 +12,14 @@ from __future__ import annotations
 import math
 import re
 import tomllib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import capabilities
 
 from . import signals
+from . import ui as ui_mod
 
 #: The API versions this build can load. A plugin declares one; a mismatch is refused.
 SUPPORTED_API_VERSIONS = frozenset({1})
@@ -30,9 +31,9 @@ ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}[a-z0-9]")
 MAX_NAME_LEN = 80
 
 REQUIRED_KEYS = ("id", "name", "version", "api_version")
-KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires", "settings"})
+KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires", "settings", "ui"})
 #: Declared in the draft but accepted only in later rounds (reviewed separately).
-ROUND_TWO_KEYS = {"ui": "UI slots", "notify": "notification templates"}
+ROUND_TWO_KEYS = {"notify": "notification templates"}
 
 SETTINGS_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 SETTINGS_TYPES = frozenset({"string", "url", "int", "float", "bool", "choice", "password"})
@@ -131,6 +132,7 @@ class Manifest:
     requires: tuple[str, ...]  # qualified capabilities and `plugin:<id>` entries
     directory: Path
     settings: SettingsSpec | None = None
+    ui: ui_mod.UISpec = field(default_factory=ui_mod.UISpec)
 
     @property
     def entry_path(self) -> Path:
@@ -199,9 +201,15 @@ def parse(raw: bytes, directory: Path) -> Manifest:
     entry = _entry(data.get("entry", DEFAULT_ENTRY), directory)
     requires = _requires(data.get("requires", []), plugin_id)
     settings = _settings(data["settings"], directory) if "settings" in data else None
+    settings_actions = {a.key for a in settings.actions} if settings is not None else set()
+    try:
+        ui = ui_mod.parse_manifest_ui(data.get("ui", []), settings_actions, directory)
+    except ui_mod.UIError as e:
+        raise PluginError(str(e)) from e
 
     return Manifest(id=plugin_id, name=name, version=version, api_version=api_version,
-                    entry=entry, requires=requires, directory=directory, settings=settings)
+                    entry=entry, requires=requires, directory=directory, settings=settings,
+                    ui=ui)
 
 
 def _refuse_unknown_keys(data: dict, directory: Path) -> None:

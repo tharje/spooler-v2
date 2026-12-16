@@ -702,6 +702,11 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self._handle_my_channels_get()
         elif self.path == "/api/features":
             self._json(describe_all_features())
+        elif self.path.split("?")[0] == "/api/ui":
+            self._handle_ui_get()
+        elif self.path.split("?")[0] == "/api/plugins":
+            if self._require("settings.manage"):
+                self._handle_plugin_list()
         elif (self.path.split("?")[0].startswith("/api/plugins/")
               and self.path.split("?")[0].endswith("/settings")):
             if self._require("settings.manage"):
@@ -1025,16 +1030,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
                 self._handle_restore()
         elif (self.path.split("?")[0].startswith("/api/plugins/")
               and "/actions/" in self.path.split("?")[0]):
-            if self._require("settings.manage"):
-                path = self.path.split("?")[0]
-                rest = path[len("/api/plugins/"):]
-                plugin_id, _, action_key = rest.partition("/actions/")
-                if (not plugin_id or not action_key or "/" in plugin_id
-                        or "/" in action_key):
-                    self._json({"error": "Not found"}, 404)
-                else:
-                    self._handle_plugin_action(urllib.parse.unquote(plugin_id),
-                                               urllib.parse.unquote(action_key))
+            path = self.path.split("?")[0]
+            rest = path[len("/api/plugins/"):]
+            plugin_id, _, action_key = rest.partition("/actions/")
+            if (not plugin_id or not action_key or "/" in plugin_id
+                    or "/" in action_key):
+                self._json({"error": "Not found"}, 404)
+            else:
+                self._handle_plugin_action(urllib.parse.unquote(plugin_id),
+                                           urllib.parse.unquote(action_key))
         elif proxy_spoolman_enabled() and self.path.startswith("/api/v1/"):
             self._proxy_spoolman_ui("POST", self.path, self._read_body())
         elif self.path.startswith("/api/spoolman"):

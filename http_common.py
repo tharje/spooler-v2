@@ -64,6 +64,9 @@ class HandlerBase(SimpleHTTPRequestHandler):
     def _read_body(self) -> bytes | None:
         raise NotImplementedError
 
+    def _require(self, perm: str) -> bool:
+        raise NotImplementedError
+
     def _can_see_printer(self, printer_id: str) -> bool:
         raise NotImplementedError
 

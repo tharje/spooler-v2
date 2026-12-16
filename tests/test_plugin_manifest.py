@@ -133,10 +133,84 @@ fields = ["url", "token"]
     assert spec.action("test").fields == ("url", "token")
 
 
-@pytest.mark.parametrize("block", ["ui", "notify"])
-def test_a_later_round_block_says_so_instead_of_being_ignored(tmp_path, block):
-    body = _toml() + f"\n[[{block}]]\nkey = \"thing\"\n".encode()
+def test_a_later_round_block_says_so_instead_of_being_ignored(tmp_path):
+    body = _toml() + b'\n[[notify]]\nkey = "thing"\n'
     with pytest.raises(manifest.PluginError, match="round two"):
+        manifest.parse(body, _dir(tmp_path))
+
+
+def test_a_ui_manifest_is_parsed_with_a_page_entry_and_card_actions(tmp_path):
+    body = _toml() + b"""
+[[ui]]
+slot = "nav.page"
+label = "Energy"
+icon = "zap"
+permission = "view"
+
+[[ui]]
+slot = "printer.card.actions"
+action = "power_off"
+label = "Power off"
+icon = "power"
+confirm = "Power off the printer?"
+when = "idle"
+permission = "printer.control"
+"""
+    m = manifest.parse(body, _dir(tmp_path))
+    assert m.ui.nav_page.label == "Energy" and m.ui.nav_page.icon == "zap"
+    assert m.ui.nav_page.permission == "view"
+    assert len(m.ui.card_actions) == 1
+    action = m.ui.card_actions[0]
+    assert (action.action, action.label, action.icon, action.confirm, action.when,
+            action.permission) == (
+        "power_off", "Power off", "power", "Power off the printer?", "idle", "printer.control")
+
+
+@pytest.mark.parametrize("block, message", [
+    ('slot = "card.action"\nlabel = "X"\npermission = "view"', "unknown UI slot"),
+    ('slot = "nav.page"\nlabel = "Energy"', "permission"),
+    ('slot = "nav.page"\nlabel = "Energy"\npermission = "teleport"', "unknown permission"),
+    ('slot = "nav.page"\npermission = "view"', "label"),
+    ('slot = "nav.page"\nlabel = "Energy"\npermission = "view"\ncolour = "red"', "unknown key"),
+    ('slot = "nav.page"\nlabel = "Energy"\npermission = "view"\nicon = "rocket"', "unknown icon"),
+    ('slot = "printer.card.actions"\nlabel = "Power"\npermission = "printer.control"',
+     "action"),
+    ('slot = "printer.card.actions"\naction = "power_off"\npermission = "printer.control"',
+     "label"),
+    ('slot = "printer.card.actions"\naction = "power_off"\nlabel = "Power"',
+     "permission"),
+    ('slot = "printer.card.actions"\naction = "power_off"\nlabel = "Power"\n'
+     'permission = "printer.control"\nwhen = "paused"', "when"),
+    ('slot = "printer.card.actions"\naction = "power_off"\nlabel = "'
+     + 'x' * 25 + '"\npermission = "printer.control"', "longer than 24"),
+    ('slot = "nav.page"\nlabel = "One"\npermission = "view"\n'
+     '[[ui]]\nslot = "nav.page"\nlabel = "Two"\npermission = "view"', "one nav.page"),
+    ('slot = "printer.card.actions"\naction = "power_off"\nlabel = "One"\n'
+     'permission = "printer.control"\n'
+     '[[ui]]\nslot = "printer.card.actions"\naction = "power_off"\nlabel = "Two"\n'
+     'permission = "printer.control"', "duplicate action"),
+])
+def test_bad_ui_manifest_entries_are_refused(tmp_path, block, message):
+    body = _toml() + ("\n[[ui]]\n" + block + "\n").encode()
+    with pytest.raises(manifest.PluginError, match=message):
+        manifest.parse(body, _dir(tmp_path))
+
+
+def test_a_ui_action_cannot_clash_with_a_settings_action(tmp_path):
+    body = _toml() + b"""
+[settings]
+schema = 1
+
+[settings.actions.test]
+label = "Test"
+
+[[ui]]
+slot = "printer.card.actions"
+action = "test"
+label = "Test"
+permission = "printer.control"
+"""
+    with pytest.raises(manifest.PluginError, match="settings action"):
         manifest.parse(body, _dir(tmp_path))
 
 
