@@ -97,7 +97,7 @@ class _Capture(BaseHTTPRequestHandler):
 @pytest.fixture
 def server():
     srv = HTTPServer(("127.0.0.1", 0), _Capture)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
 
@@ -135,7 +135,7 @@ def cc1_server():
     _CC1Printer.pieces = []
     _CC1Printer.reply = b'{"code":"000000","messages":null,"data":{},"success":true}'
     srv = HTTPServer(("127.0.0.1", 0), _CC1Printer)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
 
@@ -226,7 +226,7 @@ def cc2_server():
     _CC2Printer.requests = []
     _CC2Printer.reply, _CC2Printer.status = b'{"error_code": 0, "offset": 0}', 200
     srv = HTTPServer(("127.0.0.1", 0), _CC2Printer)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
 

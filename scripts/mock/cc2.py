@@ -43,12 +43,14 @@ def _png(rgb: tuple[int, int, int], size: int = 48) -> bytes:
 class MockCC2:
     def __init__(self, files: list[MockFile], trays: list[MockTray] | None = None,
                  serial: str = "MOCKCC2000001", access_code: str | None = None,
-                 print_seconds: float = 180, tick: float = 1.0):
+                 print_seconds: float = 180, tick: float = 1.0,
+                 push_interval: float = 2.0):
         self.files = files
         self.trays = DEFAULT_TRAYS if trays is None else trays
         self.serial = serial
         self.print_seconds = print_seconds
         self.tick = tick
+        self.push_interval = push_interval
         self.broker = Broker(password=access_code, on_publish=self._on_publish)
         self.clients: set[str] = set()       # registered client ids
         self._job: asyncio.Task | None = None
@@ -83,7 +85,7 @@ class MockCC2:
         """A CC2 talks every few seconds; Spooler learns the serial from this."""
         while True:
             await self._push()
-            await asyncio.sleep(max(self.tick, 2.0))
+            await asyncio.sleep(max(self.tick, self.push_interval))
 
     async def _push(self) -> None:
         await self._send(f"elegoo/{self.serial}/api_status", {"method": 6000, "result": self.state})
@@ -104,6 +106,7 @@ class MockCC2:
             self.clients.add(cid)
             await self._send(f"elegoo/{self.serial}/{cid}/register_response",
                              {"client_id": cid, "request_id": msg.get("request_id"), "error": "ok"})
+            await self._push()      # don't make a fresh client wait for the 2 s status tick
         elif len(parts) == 4 and parts[3] == "api_request" and parts[2] in self.clients:
             method = msg.get("method")
             result = self._answer(method, msg.get("params") or {})

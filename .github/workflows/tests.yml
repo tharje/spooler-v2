@@ -34,7 +34,7 @@ jobs:
         run: ruff check .
 
       - name: Run tests
-        run: pytest
+        run: pytest -n auto
 
   # The new frontend (web/): type check and build. Spooler serves the build at /.
   web:

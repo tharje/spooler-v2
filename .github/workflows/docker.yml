@@ -29,7 +29,7 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Run tests
-        run: pytest
+        run: pytest -n auto
 
   # Builds the real image and starts it (scripts/docker-smoke-test.sh), because
   # pytest runs on plain Python and cannot see problems that only exist inside

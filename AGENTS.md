@@ -5,7 +5,8 @@ Local web GUI for Elegoo Centauri Carbon printers (CC1/CC2), plus PrusaLink and 
 ## Commands
 
 ```bash
-venv/bin/pytest                         # full suite (offline; no printer, Spoolman or network)
+venv/bin/pytest -n auto                 # full suite, parallel (offline; no printer, Spoolman or network)
+venv/bin/pytest --testmon               # only tests affected since the last full run
 venv/bin/pytest tests/test_cc2.py -k upload
 ./setup.sh                              # run without Docker (venv + server.py)
 docker compose -f docker-compose.dev.yml up --build
@@ -16,6 +17,17 @@ cd web && npm run check && npm test && npm run build
 ```
 
 Gates: the full suite, mypy, ruff, the `web/` check, tests and build, and the Docker smoke test.
+
+### Fast test loop
+
+The full suite is ~15 s with `-n auto` on a 6-core machine (~80 s serial); `--testmon` narrows an
+iteration further. Use `--testmon` while iterating, but run the full suite before a PR. Keep tests
+fast by construction:
+
+- `tests/conftest.py` runs bcrypt at cost 4 (production stays 12); do not change the production cost.
+- Test HTTP servers pass `poll_interval=0.02` to `serve_forever`, so `shutdown()` does not wait the 0.5 s default.
+- Prefer monkeypatching intervals/timeouts or using an immediate push on connect (see `scripts/mock/cc2.py`) over
+  real `sleep`/waiting for a periodic tick. Test-only timeouts belong in the test, not in production code.
 
 ## How work happens
 
