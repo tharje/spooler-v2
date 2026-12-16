@@ -96,7 +96,7 @@ async def test_a_started_print_runs_to_complete(rig):
 
 async def test_pause_resume_and_stop(rig):
     mock, p, _ = rig
-    mock.print_seconds = 30
+    mock.print_seconds = 3
     await p.start_print_file("dragon_0.2mm_PLA_6h12m.gcode")
     await _until(lambda: p.to_dict()["state"] == "printing")
     await p.send_cmd(cc1_mod.CMD_PAUSE, {})

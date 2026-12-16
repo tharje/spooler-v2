@@ -96,6 +96,24 @@ def isolated_data_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fast_password_hashing(monkeypatch):
+    """Keep bcrypt fast in tests: cost 4, not production's 12."""
+    import bcrypt
+    import users
+
+    if not users.BCRYPT_AVAILABLE:
+        yield
+        return
+    real_gensalt = bcrypt.gensalt
+
+    def fast_gensalt(rounds=4, **kwargs):
+        return real_gensalt(rounds=rounds, **kwargs)
+
+    monkeypatch.setattr(bcrypt, "gensalt", fast_gensalt)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def logs_to_stdout():
     """Give every test the console logging a real run has: the suite captures
     stdout, so the existing assertions on log lines keep working. The handler

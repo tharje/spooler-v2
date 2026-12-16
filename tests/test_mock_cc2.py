@@ -61,7 +61,8 @@ async def _rig(monkeypatch, access_code=None, password=""):
             super().__init__(*a, **{**k, "port": port})
 
     monkeypatch.setattr(cc2_mod.aiomqtt, "Client", _Client)
-    mock = MockCC2(files=list(FILES), access_code=access_code, print_seconds=0.6, tick=0.05)
+    mock = MockCC2(files=list(FILES), access_code=access_code, print_seconds=0.6, tick=0.05,
+                   push_interval=0.05)
     server = await mock.serve("127.0.0.1", port)
     p = CC2Connection("mock-cc2", "127.0.0.1", "Mock CC2", access_code=password)
     return mock, server, p, sent
@@ -121,7 +122,7 @@ async def test_a_started_print_heats_prints_and_completes(rig):
 
 async def test_pause_resume_and_stop(rig):
     mock, p, _ = rig
-    mock.print_seconds = 30
+    mock.print_seconds = 3
     await p.start_print_file("dragon_0.2mm_PLA_6h12m.gcode")
     await _until(lambda: p.to_dict()["state"] == "printing")
     await p.send_cmd(cc2_mod.CMD_PAUSE, {})
