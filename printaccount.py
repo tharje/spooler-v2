@@ -42,8 +42,6 @@ class PrintAccounting:
         self.start_spool = start_spool        # printer-location spool seen at the start (single-material)
         self.filename = filename
         self.started_at = started_at          # epoch seconds, None if unknown (adopted mid-print)
-        self.printing_at: float | None = None  # when the printer's own clock started (#315)
-        self.levelled = False                 # the printer levelled the bed before printing
         self.carry_mm = 0.0                   # extrusion before the last counter reset(s)
         self.last_raw_mm = 0.0                # the printer's most recent figure
         self.snapshot_mm = 0.0                # total at the last spool switch
@@ -127,7 +125,6 @@ class PrintAccounting:
             "filename": self.filename, "started_at": self.started_at, "carry_mm": self.carry_mm,
             "last_raw_mm": self.last_raw_mm, "snapshot_mm": self.snapshot_mm, "resets": self.resets,
             "per_spool": [[k, v] for k, v in self.per_spool.items()],   # JSON keys can't be None/int
-            "printing_at": self.printing_at, "levelled": self.levelled,
         }
 
     @classmethod
@@ -140,16 +137,7 @@ class PrintAccounting:
         a.snapshot_mm = float(d.get("snapshot_mm") or 0)
         a.resets = int(d.get("resets") or 0)
         a.per_spool = {k: float(v) for k, v in (d.get("per_spool") or [])}
-        a.printing_at = d.get("printing_at")
-        a.levelled = bool(d.get("levelled"))
         return a
-
-    def prep_s(self) -> int | None:
-        """Seconds from the start to the printer's own clock starting (heating,
-        levelling, homing), or None when either end wasn't seen."""
-        if self.started_at is None or self.printing_at is None:
-            return None
-        return max(0, round(self.printing_at - self.started_at))
 
 
 # ── the state file: one entry per printer with a print in progress ──────────

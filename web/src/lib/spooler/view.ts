@@ -128,13 +128,18 @@ export function timeLeft(p: Printer): number {
 	return p.warmup?.finish_in_s ?? p.eta?.remaining_s ?? p.time_remaining;
 }
 
-/** What getting ready (heating, levelling, homing) adds before the printer's own
- *  clock starts, for the start dialog: "+ ~9m to get ready". Null until the printer
- *  has a few prints to learn it from (#315). */
+/** What getting ready (heating, levelling, homing) takes on this printer for a
+ *  start with or without levelling, learned from its recent prints; null until
+ *  that kind has a few. One kind never borrows the other's time (#315, #325). */
+export function readySeconds(p: Printer, leveling: boolean): number | null {
+	return (leveling ? p.warmup?.levelled : p.warmup?.plain) ?? null;
+}
+
+/** For the start dialog: "+ ~9m to get ready", or null when not known. */
 export function readyText(p: Printer, leveling: boolean): string | null {
-	const w = p.warmup;
-	const s = (leveling ? w?.levelled : w?.plain) ?? w?.any;
-	return s ? `+ ~${Math.max(1, Math.round(s / 60))}m to get ready` : null;
+	const s = readySeconds(p, leveling);
+	if (s == null) return null;
+	return s < 30 ? '+ under a minute to get ready' : `+ ~${Math.max(1, Math.round(s / 60))}m to get ready`;
 }
 
 /** How the print keeps to the slicer's plan: "on schedule" within 5 %. */

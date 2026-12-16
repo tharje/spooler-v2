@@ -63,6 +63,9 @@ def reset_subscriptions() -> None:
 # printer id -> the card notice for the print running there: "Too little
 # filament: …" (#141). Set and cleared by the filament-check channel.
 filament_notices: dict[str, str] = {}
+# #315: per printer, how long it takes to get ready (warmup.py's view, read by
+# the printer's to_dict). Written only by warmup.py.
+warmups: dict[str, dict] = {}
 
 
 def remember_loop() -> None:

@@ -97,6 +97,10 @@ def _fan_percents(fans) -> dict:
 
 
 class CC1Connection(PrinterConnection):
+    # PrintInfo.Status 20 was seen on a real CC1 while it levelled (2026-10-07, with
+    # nozzle 140 and bed 60 already at target; see _PHASE_BY_PRINT_STATUS). Elegoo's
+    # SDK also names 15 and 19 levelling; unverified on a printer, so not counted (#325).
+    LEVELLING_STATUSES = frozenset({20})
     # Advanced control over SDCP: the commands the printer's own web page
     # (port 80) sends -- 403 for temperatures and fans, 401 to jog, 402 to home.
     # Leveling, PID and the resonance test exist in the firmware but have no

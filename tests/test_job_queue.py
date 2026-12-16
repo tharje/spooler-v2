@@ -584,6 +584,16 @@ def test_confirm_plate_cleared_starts_an_existing_printer_file_without_uploading
     assert job_queue.list_jobs()[0]["status"] == "printing"
 
 
+def test_confirm_plate_cleared_hands_the_levelling_choice_to_the_print():
+    # #315: what the start dialog chose rides on print_started to the warm-up.
+    printer = FakePrinter("p1")
+    state.printers["p1"] = printer
+    job_queue.add_existing_job("p1", "/local/benchy.gcode", {"quantity": 1})
+    job_queue.assign_ready_jobs()
+    run(job_queue.confirm_plate_cleared("p1", {"leveling": True}))
+    assert printer._pending_leveling is True
+
+
 def test_confirm_plate_cleared_leaves_job_assigned_when_start_fails(tmp_path):
     printer = FakePrinter("p1")
     printer.upload_result = False
@@ -595,6 +605,7 @@ def test_confirm_plate_cleared_leaves_job_assigned_when_start_fails(tmp_path):
     job = job_queue.list_jobs()[0]
     assert job["status"] == "assigned" and job["error"]
     assert printer._pending_job_id is None and printer._pending_owner is None
+    assert printer._pending_leveling is None
 
 
 def test_confirm_clears_the_pending_ids_on_an_unexpected_error(tmp_path):

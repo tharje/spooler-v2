@@ -130,6 +130,7 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
     printer._pending_owner = ACTOR.get() or None     # who started it, for the history ("Me" page)
     printer._pending_job_id = None                   # a direct print is not a queue job
     printer._pending_started_by = None               # nor started from a queue card
+    printer._pending_leveling = bool(print_opts.get("leveling")) if print_opts else None   # #315
     ok = False
     try:
         ok = await printer.start_print_file(filename, print_opts=print_opts)
@@ -137,6 +138,7 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
         if not ok:      # refused or raised: the next print must not be taken for this one
             printer._pending_owner = None
             printer._pending_started_by = None
+            printer._pending_leveling = None
     return None if ok else "Could not start print"
 
 

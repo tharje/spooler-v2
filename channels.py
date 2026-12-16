@@ -46,6 +46,7 @@ def wire() -> None:
     _wire_records()
     _wire_canvas_autolink()
     _wire_filament_check()
+    _wire_warmup()
 
 
 _bridge_hook_removers: list = []     # this channel's listeners, taken back on re-wire
@@ -151,6 +152,13 @@ def _wire_canvas_autolink() -> None:
     links the matching spool when a slot changes (off unless turned on)."""
     canvas_autolink.reset()
     state.subscribe("status_update", canvas_autolink.on_status)
+
+
+def _wire_warmup() -> None:
+    """#315: how long each printer takes to get ready, timed from the print's
+    events and the printer's canonical state, learned from the history."""
+    import warmup
+    warmup.wire()
 
 
 def _wire_records() -> None:
