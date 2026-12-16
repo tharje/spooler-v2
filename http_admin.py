@@ -40,6 +40,7 @@ from backup import (
 from features import FeatureError
 from features import describe_all as describe_all_features, is_enabled, requires_feature, set_enabled
 from pathlib import Path
+import plugins.checks as plugin_checks
 from plugins import host as plugin_host
 from plugins import install as plugin_install
 import me
@@ -332,11 +333,14 @@ class AdminMixin(HandlerBase):
                 self._json({"error": "Server not ready"}, 503)
                 return
             # the owner attributes the print in history (Me page)
-            if uploads.send(printer, local_path, name, start_after, current_user(self), loop):
+            if uploads.send(printer, local_path, name, start_after, current_user(self), loop,
+                            source="upload", permissions=auth.caller_permissions(self)):
                 self._json({"ok": True, "filename": name, "started": start_after})
             else:
                 self._json({"error": "Upload succeeded but starting the print failed",
                             "filename": name}, 502)
+        except plugin_checks.PrintStartBlocked as e:
+            self._json({"error": str(e)}, 409)
         except uploads.UploadError as e:
             self._json({"error": str(e)}, 400 if str(e).startswith(("Invalid", "Unsupported")) else 502)
         except Exception as e:
@@ -583,8 +587,8 @@ class AdminMixin(HandlerBase):
     @requires_feature("job_queue")
     def _handle_queue_confirm(self):
         """POST /api/queue/<printer id>/confirm {print_opts?, job_id?} -- the user has cleared
-        the plate; upload and start this printer's assigned job now (refused if job_id is
-        given and it isn't that job any more), with the start dialog's
+        the plate; upload and start this printer's assigned job now, or job_id when that is
+        another waiting job this printer may print (it takes the printer), with the start dialog's
         choices (filament slots, leveling, timelapse, plate)."""
         printer_id = urllib.parse.unquote(self.path[len("/api/queue/"):-len("/confirm")])
         if not self._can_see_printer(printer_id):
@@ -603,7 +607,9 @@ class AdminMixin(HandlerBase):
             return
         try:
             fut = asyncio.run_coroutine_threadsafe(
-                job_queue.confirm_plate_cleared(printer_id, print_opts, job_id), loop)
+                job_queue.confirm_plate_cleared(
+                    printer_id, print_opts, job_id, started_by=current_user(self),
+                    permissions=auth.caller_permissions(self)), loop)
             job = fut.result(timeout=120)
             self._json({"ok": True, "job": job})
         except job_queue.QueueError as e:

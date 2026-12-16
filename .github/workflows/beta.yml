@@ -67,7 +67,7 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Backend tests
-        run: pytest
+        run: pytest -n auto
 
       - name: Web type check and unit tests
         working-directory: web

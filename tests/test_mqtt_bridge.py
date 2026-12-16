@@ -53,6 +53,8 @@ def _reset_bridge_state(monkeypatch):
     monkeypatch.setattr(mqtt_bridge, "_ledger_broker", None)
     monkeypatch.setattr(mqtt_bridge, "_client", None)
     monkeypatch.setattr(mqtt_bridge, "_off_clear_failed", False)
+    # Tests must not sit 10 s waiting for a deliberate broker-down off-clear.
+    monkeypatch.setattr(mqtt_bridge, "ACK_TIMEOUT_S", 0.5)
 
 
 async def _stop_bridge(b):
@@ -522,39 +524,38 @@ async def test_numeric_update_pushes_no_camera_frame(broker, monkeypatch):
 
 async def test_idle_printer_takes_no_scheduled_camera_frames(broker, monkeypatch):
     import mqtt_bridge as mb
-    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.2)
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     pr = _register_printer(monkeypatch)
     pr.connected = True
     pr.camera_url = "http://192.0.2.5:8080/mjpeg"
     await mqtt_bridge.sync_lifecycle()
     await asyncio.wait_for(_first_camera_frame(broker), 10.0)
-    await asyncio.sleep(1.5)                    # announce/first-sight frames settle
+    await asyncio.sleep(0.2)                    # announce/first-sight frames settle
     n = len(broker.payloads("spooler/p1/camera/frame"))
-    await asyncio.sleep(1.0)                    # several 0.2 s ticks
+    await asyncio.sleep(0.3)                    # several 0.05 s ticks
     assert len(broker.payloads("spooler/p1/camera/frame")) == n, \
         "an idle printer's camera must rest — frames ride the status events"
 
 
 @pytest.mark.parametrize("status", [2, 6], ids=["printing", "paused"])
-async def test_print_camera_cadence_comes_from_the_config(broker, monkeypatch, status):
+async def test_print_camera_cadence_refreshes_while_printing(broker, monkeypatch, status):
+    # The config→interval mapping is pinned by the clamp test; shorten the
+    # cadence here so the refresh does not need to wait 3 real seconds.
     import mqtt_bridge as mb
-    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.2)
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
+    monkeypatch.setattr(mb, "_print_camera_interval", lambda: 0.1)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
-    config_set("mqtt.camera_interval", 3)
-    try:
-        pr = _register_printer(monkeypatch)
-        pr.connected = True
-        pr.camera_url = "http://192.0.2.5:8080/mjpeg"
-        pr.status["PrintInfo"]["Status"] = status           # a print on the bed
-        await mqtt_bridge.sync_lifecycle()
-        await asyncio.wait_for(_first_camera_frame(broker), 10.0)
-        n = len(broker.payloads("spooler/p1/camera/frame"))
-        await _wait_for_publish_after(broker, "spooler/p1/camera/frame", n, timeout=8.0)
-        assert len(broker.payloads("spooler/p1/camera/frame")) == n + 1, \
-            f"state {status}: the configured cadence must refresh the frame"
-    finally:
-        config.clear("mqtt.camera_interval")    # the stored override would retime other tests
+    pr = _register_printer(monkeypatch)
+    pr.connected = True
+    pr.camera_url = "http://192.0.2.5:8080/mjpeg"
+    pr.status["PrintInfo"]["Status"] = status           # a print on the bed
+    await mqtt_bridge.sync_lifecycle()
+    await asyncio.wait_for(_first_camera_frame(broker), 10.0)
+    n = len(broker.payloads("spooler/p1/camera/frame"))
+    await _wait_for_publish_after(broker, "spooler/p1/camera/frame", n, timeout=2.0)
+    assert len(broker.payloads("spooler/p1/camera/frame")) == n + 1, \
+        f"state {status}: the cadence must refresh the frame"
 
 
 def test_camera_interval_config_is_clamped_to_sane_bounds():
@@ -575,8 +576,8 @@ async def test_event_storm_coalesces_into_leading_and_trailing_frames(broker, mo
     # coalesces, and one trailing frame captures the settled state — at most
     # two grabs per storm, however long it runs.
     import mqtt_bridge as mb
-    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.2)
-    monkeypatch.setattr(mb, "_EVENT_FRAME_COOLDOWN_S", 1.0)
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
+    monkeypatch.setattr(mb, "_EVENT_FRAME_COOLDOWN_S", 0.3)
     grabs = []
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: grabs.append(url) or b"jpeg")
     pr = _register_printer(monkeypatch)
@@ -584,18 +585,18 @@ async def test_event_storm_coalesces_into_leading_and_trailing_frames(broker, mo
     pr.camera_url = "http://192.0.2.5:8080/mjpeg"
     await mqtt_bridge.sync_lifecycle()
     await asyncio.wait_for(_first_camera_frame(broker), 10.0)   # the announce frame
-    await asyncio.sleep(1.5)                                    # its cooldown passes
+    await asyncio.sleep(0.5)                                    # its cooldown passes
 
     for status in (26, 0, 26, 0):                               # idle↔preparing storm
         pr.status["PrintInfo"]["Status"] = status
         state.publish("status_update", printer_id="p1", printer=pr.to_dict())
-    await asyncio.sleep(0.3)                                    # still inside the window
+    await asyncio.sleep(0.1)                                    # still inside the window
     n = len(grabs)
     assert n == 2, "announce + the storm's first transition; the rest coalesce"
 
-    await asyncio.sleep(2.0)                                    # cooldown + a tick
+    await asyncio.sleep(0.7)                                    # cooldown + a tick
     assert len(grabs) == n + 1, "one trailing frame for the settled state"
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(0.3)
     assert len(grabs) == n + 1, "then silence — no per-event grabbing"
 
 
@@ -996,6 +997,25 @@ async def test_lwt_declared_and_offline_fires_when_the_connection_dies(broker, m
     assert offline.retain
 
 
+async def test_an_idle_bridge_reconnects_when_the_broker_drops_it(broker, monkeypatch):
+    # #309: the broker restarts while the printer is idle. Nothing publishes
+    # on an idle bridge, so a lost connection must still be noticed and the
+    # bridge must log in again by itself, not wait for a Spooler restart.
+    import mqtt_bridge as mb
+    monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
+    _register_printer(monkeypatch)              # idle, no camera: the owner publishes nothing
+    await mqtt_bridge.sync_lifecycle()
+    await broker.wait_for_publish("spooler/bridge/availability")
+    connects = len(broker.connects)
+
+    await broker.drop_client()                  # the broker goes away (restart)
+
+    async def _logged_in_again():
+        while len(broker.connects) <= connects:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(_logged_in_again(), 5.0)
+
+
 # ── turning off: "off means off" — entities vanish, not go stale ────────────
 
 async def test_the_off_clear_empties_are_broker_confirmed(broker, monkeypatch):
@@ -1321,6 +1341,7 @@ async def test_a_dead_socket_self_heals(broker, monkeypatch):
     import mqtt_bridge as mb
     monkeypatch.setattr(mb, "CAMERA_INTERVAL_S", 0.05)
     monkeypatch.setattr(mb, "PUBLISH_TIMEOUT_S", 0.3, raising=False)
+    monkeypatch.setattr(mb, "_print_camera_interval", lambda: 0.1)
     monkeypatch.setattr(mb, "grab_jpeg", lambda url, timeout=5.0: b"jpeg")
     pr = _register_printer(monkeypatch)
     pr.connected = True
@@ -1399,6 +1420,7 @@ async def test_publish_notification_fails_plainly_when_the_connection_is_down(br
     """The channel must never fire-and-forget: a dead broker surfaces as a
     readable error the same way every other channel reports failures."""
     from notify import Notification
+    monkeypatch.setattr(mqtt_bridge, "ACK_TIMEOUT_S", 0.2, raising=False)
     _register_printer(monkeypatch)
     await mqtt_bridge.sync_lifecycle()
     await broker.wait_for_connect()

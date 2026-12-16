@@ -17,7 +17,7 @@ git checkout dev
 python3 -m venv venv
 venv/bin/pip install -r requirements-dev.txt
 venv/bin/ruff check .
-venv/bin/pytest
+venv/bin/pytest -n auto
 ```
 
 To run Spooler itself without Docker, use `./setup.sh` (see the README). The tests run offline against fixtures: you do not need a printer or a Spoolman instance. The same suite runs on every pull request, and the Docker image is only built once the tests pass. The frontend is a SvelteKit + shadcn-svelte app in `web/`, served at `/`; Docker builds it for you, so running Spooler still needs no Node. The previous frontend, plain HTML, CSS and JavaScript in `public/`, is at `/old/` for one release, and at `/` when `web/` isn't built.
@@ -32,17 +32,16 @@ starts Spooler with made-up data and a made-up CC1 and CC2 on 127.0.0.1 that spe
 
 ## Optional tooling
 
-The commands above are all that is needed. These extras make the loop faster; none is required for
-a pull request. Install them into the same venv with
+`pytest-xdist` and `pytest-testmon` are in `requirements-dev.txt`; `venv/bin/pytest -n auto` runs
+the suite in parallel (about 15 s instead of 80 s on a 6-core machine) and `--testmon` runs only the
+tests affected by the last change after one full run. The remaining extras are optional and can be
+installed into the same venv with
 
 ```bash
-venv/bin/pip install pytest-xdist pytest-timeout pytest-testmon pytest-cov pytest-socket
+venv/bin/pip install pytest-timeout pytest-cov pytest-socket
 ```
 
-- `venv/bin/pytest -n auto` runs the suite in parallel. On a laptop this took the suite from about
-  four minutes to under one.
 - `--timeout=60` turns a hang into a failure instead of a stuck terminal.
-- `--testmon` runs only the tests affected by the last change, after one full run.
 - `--cov=. --cov-report=term-missing` shows what a change left untested.
 - `--disable-socket --allow-unix-socket --allow-hosts=127.0.0.1,::1,localhost`
   proves the suite stays off the internet; the loopback allowances are needed for the fake HTTP and

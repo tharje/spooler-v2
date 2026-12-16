@@ -31,6 +31,8 @@ raw/
 obico-protokoll-notat.md
 memory/
 node_modules/
+.testmondata
+.pytest_cache/
 
 # Playwright
 web/e2e/results/

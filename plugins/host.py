@@ -31,6 +31,7 @@ import prints
 import state
 import users
 
+from . import checks
 from . import data as data_mod
 from . import manifest as manifest_mod
 from . import signals
@@ -545,7 +546,8 @@ class PluginHost:
         printer_id = payload.get("printer_id")
         if not printer_id:
             return
-        self._refresh_card_actions(printer_id)
+        pstate = payload.get("printer")
+        self._refresh_card_actions(printer_id, pstate if isinstance(pstate, dict) else None)
         now = time.monotonic()
         due = []
         for loaded in list(self.plugins.values()):
@@ -601,6 +603,75 @@ class PluginHost:
                 await self._call(loaded, handler, {"printer_id": printer_id}, self.short_timeout)
             except Exception as e:
                 log.debug("[Plugins] %s printer_change: %s: %s", loaded.id, type(e).__name__, e)
+
+    async def check_print_start(self, *, printer_id: str, source: str,
+                                permissions: set[str] | frozenset[str],
+                                job_id: str | None = None, print_id: str | None = None) -> str | None:
+        """Run every applicable `check:print_start` in parallel; return the blocking reason.
+
+        Fail open: a timeout, exception, malformed result or a plugin that is not
+        running contributes nothing and never blocks. Only an explicit
+        `{"ok": False, "reason": ...}` blocks. Failures count toward the plugin
+        breaker and are recorded as `plugin/check_failed`; a declared check whose
+        plugin is disabled or suspended is recorded as `plugin/check_skipped`."""
+        payload = checks.request_payload(
+            printer_id=printer_id, source=source, job_id=job_id, print_id=print_id)
+        allowed = set(permissions)
+        candidates: list[tuple[LoadedPlugin, Callable]] = []
+        for loaded in sorted(self.plugins.values(), key=lambda p: p.id):
+            declared = loaded.manifest.check(checks.PRINT_START)
+            if declared is None or declared.permission not in allowed:
+                continue
+            if not loaded.running:
+                diagnostics.record(
+                    "plugin", "check_skipped",
+                    f"{loaded.id}: {checks.SIGNAL} skipped ({loaded.state})",
+                    printer_id=payload.get("printer_id"))
+                continue
+            for handler in loaded.handlers.get(checks.SIGNAL, []):
+                candidates.append((loaded, handler))
+        if not candidates:
+            return None
+        results = await asyncio.gather(*[
+            self._run_check_handler(loaded, handler, payload) for loaded, handler in candidates
+        ])
+        for result in results:
+            if result is not None:
+                return result
+        return None
+
+    async def _run_check_handler(self, loaded: LoadedPlugin, handler,
+                                 payload: dict) -> str | None:
+        """One check handler; any failure is recorded and counts toward the breaker.
+
+        The result is validated before a success clears the handler's failures,
+        so repeated malformed results still disable the plugin."""
+        reason, failure, breaker = None, None, "a check failed"
+        try:
+            result = await self._invoke(handler, payload, self.short_timeout)
+        except TimeoutError:
+            failure = f"{checks.SIGNAL} timed out after {self.short_timeout:g}s"
+            breaker = "a check timed out"
+        except Exception as e:
+            detail = _without_path(f"{type(e).__name__}: {e}", loaded.manifest.directory)
+            failure = f"{checks.SIGNAL} failed: {detail}"
+        else:
+            try:
+                reason = checks.result_reason(result)
+            except checks.CheckError as e:
+                failure = f"{checks.SIGNAL} returned an invalid result: {e}"
+                breaker = "a check returned an invalid result"
+        if failure is not None:
+            diagnostics.record("plugin", "check_failed", f"{loaded.id}: {failure}",
+                               printer_id=payload.get("printer_id"))
+            if self._failed(loaded, failure, handler):
+                await self._disable(loaded, breaker)
+            return None
+        loaded.failures.pop(handler, None)
+        if loaded.state in (STARTED, LOADED) and loaded.error_key is handler:
+            loaded.error = None
+            loaded.error_key = None
+        return reason
 
     async def dispatch(self, name: str, payload: dict) -> None:
         """Send one signal to every running plugin that registered for it."""
@@ -1112,9 +1183,12 @@ class PluginHost:
             self._reset_card_signatures()
             self._schedule_ui_broadcast()
 
+    def _has_running_card_actions(self) -> bool:
+        return any(loaded.running and loaded.manifest.ui.card_actions
+                   for loaded in self.plugins.values())
+
     def _ui_affected_by_printers(self) -> bool:
-        if any(loaded.running and loaded.manifest.ui.card_actions
-               for loaded in self.plugins.values()):
+        if self._has_running_card_actions():
             return True
         return any(slot in (ui_mod.CARD_STATUS, ui_mod.PRINT_FACTS, ui_mod.PRINT_SECTION)
                    for _, slot, _, _ in self.ui.items())
@@ -1237,11 +1311,13 @@ class PluginHost:
             order.get(entry["slot"], len(order)), entry["plugin_id"], entry["key"]))
         return {"contract": ui_mod.CONTRACT, "slots": items}
 
-    def _card_signature(self, printer_id: str) -> tuple | None:
-        printer = state.printers.get(printer_id)
-        if printer is None:
+    def _card_signature(self, printer_id: str, pstate: dict | None = None) -> tuple | None:
+        if not self._has_running_card_actions():
+            return () if printer_id in state.printers else None
+        if printer_id not in state.printers:
             return None
-        pstate = printer.to_dict()
+        if pstate is None:
+            pstate = state.printers[printer_id].to_dict()
         signature = []
         for loaded in self.plugins.values():
             if not loaded.running:
@@ -1257,9 +1333,11 @@ class PluginHost:
             for printer_id in state.printers
         }
 
-    def _refresh_card_actions(self, printer_id: str) -> None:
+    def _refresh_card_actions(self, printer_id: str, pstate: dict | None = None) -> None:
         """A status change can make a `when` card action appear or disappear."""
-        signature = self._card_signature(printer_id)
+        if not self._has_running_card_actions():
+            return
+        signature = self._card_signature(printer_id, pstate)
         if signature is None:
             previous = self._ui_card_signatures.pop(printer_id, None)
             if previous:
@@ -1393,6 +1471,12 @@ class Core:
         """Register a handler for one signal. The only core→plugin path."""
         self._check()
         name = signals.validate(name)
+        if name.startswith("check:"):
+            check_name = name.partition(":")[2]
+            if self._loaded.manifest.check(check_name) is None:
+                raise manifest_mod.PluginError(
+                    f"plugin {self._loaded.id!r} does not declare check {check_name!r} "
+                    f"in plugin.toml")
         if not callable(handler):
             raise TypeError("handler must be callable")
         handlers = self._loaded.handlers.setdefault(name, [])
@@ -1705,3 +1789,4 @@ def _write_marker(m: manifest_mod.Manifest) -> None:
 
 #: The host the process runs. Tests build their own; channels wires this one.
 host = PluginHost()
+checks.set_host_provider(lambda: host)

@@ -285,7 +285,7 @@ class _Mjpeg(BaseHTTPRequestHandler):
 def camera():
     _Mjpeg.status = 200
     srv = HTTPServer(("127.0.0.1", 0), _Mjpeg)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}/?action=stream"
     srv.shutdown()
 
@@ -467,7 +467,7 @@ class _Hook(BaseHTTPRequestHandler):
 def hook():
     _Hook.seen, _Hook.code = [], 200
     srv = HTTPServer(("127.0.0.1", 0), _Hook)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}/hook"
     srv.shutdown()
 

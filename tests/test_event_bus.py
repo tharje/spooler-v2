@@ -223,13 +223,14 @@ async def test_queue_end_runs_to_completion_before_a_later_subscriber(tmp_path, 
     from test_job_queue import FakePrinter, _gcode
     import features
     import job_queue
+    import users
 
     monkeypatch.setattr(state, "printers", {})
     features.set_enabled("job_queue", True)
     state.printers["p1"] = FakePrinter("p1")
     job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
     job_queue.assign_ready_jobs()
-    await job_queue.confirm_plate_cleared("p1")
+    await job_queue.confirm_plate_cleared("p1", permissions=set(users.PERMISSION_KEYS))
     job_queue.print_started("p1")
     assert job_queue.list_jobs()[0]["status"] == "printing"
 

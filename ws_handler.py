@@ -8,13 +8,14 @@ import json
 import logging
 import uuid
 
+import plugins.checks as plugin_checks
 import power
 import printer_actions
 import power_vendors
 import state
 import buttons
 import features
-from auth import AUTH_ENABLED, _parse_sid, _session_user, _validate_session
+from auth import AUTH_ENABLED, _parse_sid, _session_user, _validate_session, permissions_for_user
 import users
 
 
@@ -35,6 +36,11 @@ def _ws_has(ws, perm: str) -> bool:
     if not AUTH_ENABLED or not user:
         return True
     return users.has_permission(user, perm)
+
+
+def _ws_permissions(ws) -> set[str]:
+    """The permission keys this browser client holds (all when unbound/login off)."""
+    return permissions_for_user(_ws_user(ws))
 
 
 async def _printers_changed() -> None:
@@ -128,7 +134,8 @@ async def browser_handler(websocket) -> None:
         log.info(f"[Browser] Client disconnected ({len(state.browser_clients)} total)")
 
 
-async def _dispatch_printer_action(action, printer, msg) -> str | None:
+async def _dispatch_printer_action(action, printer, msg,
+                                   permissions: set[str] | frozenset[str] = frozenset()) -> str | None:
     """Route a per-printer action to printer_actions; returns an error message or None."""
     if action == "pause":
         return await printer_actions.pause(printer)
@@ -147,7 +154,12 @@ async def _dispatch_printer_action(action, printer, msg) -> str | None:
     if action == "list_files":
         return await printer_actions.list_files(printer)
     if action == "start_print":
-        return await printer_actions.start_print(printer, msg.get("filename", ""), msg.get("print_opts"))
+        try:
+            return await printer_actions.start_print(
+                printer, msg.get("filename", ""), msg.get("print_opts"),
+                source="direct", permissions=permissions)
+        except plugin_checks.PrintStartBlocked as e:
+            return str(e)
     if action == "delete_files":
         return await printer_actions.delete_files(printer, msg.get("files", []))
     if action == "delete_file":
@@ -530,6 +542,8 @@ async def handle_browser_message(ws, raw: str) -> None:
         return
 
     printer_actions.ACTOR.set(_ws_user(ws))
-    err = await _dispatch_printer_action(action, printer, msg)
+    permissions: set[str] | frozenset[str] = (
+        _ws_permissions(ws) if action == "start_print" else frozenset())
+    err = await _dispatch_printer_action(action, printer, msg, permissions)
     if err:
         await ws.send(json.dumps({"type": "error", "message": err}))

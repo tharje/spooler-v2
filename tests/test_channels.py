@@ -16,6 +16,7 @@ import features
 import persistence
 import prints
 import state
+import users
 
 
 @pytest.fixture(autouse=True)
@@ -97,10 +98,12 @@ class QueuePrinter:
     def _tray_spool(self):
         return None
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+        self._pending_started_by = started_by
         self.pending = (owner, job_id, labels)
 
     def clear_pending_print(self):
+        self._pending_started_by = None
         self.pending = None
 
     def set_print_labels(self, job_id, labels):
@@ -123,7 +126,7 @@ def _queued_printing_job(tmp_path, printer_id="p1"):
     state.printers[printer_id] = QueuePrinter(printer_id)
     add_job(path, "a.gcode", {"quantity": 1})
     assign_ready_jobs()
-    return confirm_plate_cleared(printer_id)      # awaited by the caller
+    return confirm_plate_cleared(printer_id, permissions=set(users.PERMISSION_KEYS))      # awaited by the caller
 
 
 async def test_a_print_event_notifies_the_print_registry():

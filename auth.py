@@ -147,6 +147,19 @@ def has_permission(handler, perm: str) -> bool:
     return users.has_permission(user, perm)
 
 
+def permissions_for_user(user: str) -> set[str]:
+    """The permission keys a user holds; login off or no identity means all."""
+    import users
+    if not AUTH_ENABLED or not user:
+        return set(users.PERMISSION_KEYS)
+    return users.permissions_for(user)
+
+
+def caller_permissions(handler) -> set[str]:
+    """The permission keys the HTTP caller holds."""
+    return permissions_for_user(current_user(handler))
+
+
 # ── Rate limiting ──────────────────────────────────────────────────────────────
 
 def _check_rate_limit(ip: str) -> bool:

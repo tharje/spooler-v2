@@ -23,6 +23,7 @@ from pathlib import Path
 
 import capabilities
 
+from . import checks as checks_mod
 from . import signals
 from . import ui as ui_mod
 
@@ -30,7 +31,8 @@ from . import ui as ui_mod
 class FakeHost:
     """The core object a plugin sees, backed by dictionaries."""
 
-    def __init__(self, printers: list[dict] | None = None, prints: list[dict] | None = None):
+    def __init__(self, printers: list[dict] | None = None, prints: list[dict] | None = None,
+                 *, checks: dict[str, str] | None = None):
         self.plugin_id = "fake"
         self.prints = Prints(prints or [])
         self.printers = Printers(printers or [])
@@ -38,6 +40,7 @@ class FakeHost:
         self.settings = Settings()
         self.storage = Storage()
         self.ui = UI()
+        self._checks = dict(checks or {})
         self._handlers: dict[str, list] = {}
         self._closed = False
 
@@ -45,6 +48,11 @@ class FakeHost:
 
     def on(self, name: str, handler):
         signals.validate(name)
+        if name.startswith("check:"):
+            check_name = name.partition(":")[2]
+            if check_name not in self._checks:
+                raise ValueError(
+                    f"declare check {check_name!r} with FakeHost(checks={{...}})")
         if not callable(handler):
             raise TypeError("handler must be callable")
         handlers = self._handlers.setdefault(name, [])
@@ -83,6 +91,30 @@ class FakeHost:
                 await handler(data)
             else:
                 handler(data)
+
+    async def check_print_start(self, *, printer_id: str, source: str,
+                                permissions: set[str] | frozenset[str],
+                                job_id: str | None = None, print_id: str | None = None) -> str | None:
+        """Run the registered `check:print_start` handlers; first reason blocks."""
+        payload = checks_mod.request_payload(
+            printer_id=printer_id, source=source, job_id=job_id, print_id=print_id)
+        declared = self._checks.get("print_start")
+        if declared is None or declared not in permissions:
+            return None
+
+        async def call(handler):
+            result = handler(payload)
+            if inspect.isawaitable(result):
+                result = await result
+            return checks_mod.result_reason(result)
+
+        results = await asyncio.gather(*[
+            call(handler) for handler in list(self._handlers.get(checks_mod.SIGNAL, []))
+        ])
+        for reason in results:
+            if reason is not None:
+                return reason
+        return None
 
     async def lifecycle(self, name: str) -> None:
         await self.emit(f"lifecycle:{name}", {"plugin_id": self.plugin_id})

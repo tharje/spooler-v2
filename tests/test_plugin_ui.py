@@ -404,6 +404,48 @@ async def test_a_when_change_on_status_update_broadcasts_the_new_card_actions(pl
     assert len(browser.sent) == 1
 
 
+async def test_status_update_does_not_build_printer_state_without_card_actions(plugins_root):
+    class CountingPrinter(FakePrinter):
+        calls = 0
+
+        def to_dict(self):
+            type(self).calls += 1
+            return super().to_dict()
+
+    state.printers["p1"] = CountingPrinter("p1")
+    h = make_host(plugins_root)
+
+    await h._forward_status({
+        "printer_id": "p1",
+        "printer": {"id": "p1", "name": "Printer p1", "state": "idle", "connected": True},
+    })
+
+    assert CountingPrinter.calls == 0
+
+
+async def test_status_update_uses_the_payload_printer_for_card_actions(plugins_root):
+    class CountingPrinter(FakePrinter):
+        calls = 0
+
+        def to_dict(self):
+            type(self).calls += 1
+            return super().to_dict()
+
+    state.printers["p1"] = CountingPrinter("p1", printer_state="idle")
+    make_plugin(plugins_root)
+    h = make_host(plugins_root)
+    await h.load_all()
+    CountingPrinter.calls = 0
+
+    await h._forward_status({
+        "printer_id": "p1",
+        "printer": {"id": "p1", "name": "Printer p1", "state": "printing", "connected": True},
+    })
+
+    assert CountingPrinter.calls == 0
+    assert h._ui_card_signatures["p1"] == (("example", "dry_now"),)
+
+
 async def test_component_schemas_are_validated_and_normalized(plugins_root):
     make_plugin(plugins_root)
     h = make_host(plugins_root)

@@ -7,6 +7,9 @@ import pytest
 
 import features
 import uploads
+import users
+
+PERMS = frozenset(users.PERMISSION_KEYS)
 
 
 @pytest.fixture(autouse=True)
@@ -94,7 +97,7 @@ class _Capture(BaseHTTPRequestHandler):
 @pytest.fixture
 def server():
     srv = HTTPServer(("127.0.0.1", 0), _Capture)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
 
@@ -132,7 +135,7 @@ def cc1_server():
     _CC1Printer.pieces = []
     _CC1Printer.reply = b'{"code":"000000","messages":null,"data":{},"success":true}'
     srv = HTTPServer(("127.0.0.1", 0), _CC1Printer)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
 
@@ -223,7 +226,7 @@ def cc2_server():
     _CC2Printer.requests = []
     _CC2Printer.reply, _CC2Printer.status = b'{"error_code": 0, "offset": 0}', 200
     srv = HTTPServer(("127.0.0.1", 0), _CC2Printer)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield srv.server_address[1]
     srv.shutdown()
 
@@ -306,14 +309,18 @@ import threading as _threading
 
 
 class _Printer:
+    id = "p1"
+
     def __init__(self, behaviour):
         self._pending_owner, self._pending_job_id = None, "stale"
         self._behaviour = behaviour
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+        self._pending_started_by = started_by
         self._pending_owner, self._pending_job_id = owner, job_id
 
     def clear_pending_print(self):
+        self._pending_started_by = None
         self._pending_owner = self._pending_job_id = None
 
     async def upload_file(self, local_path, remote_name, start_after=False):
@@ -341,11 +348,23 @@ def test_a_send_that_does_not_start_leaves_no_owner(tmp_path, running_loop, beha
     p = _Printer(behaviour)
 
     try:
-        uploads.send(p, f, "a.gcode", True, "emma", running_loop)
+        uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS)
     except OSError:
         pass
 
     assert p._pending_owner is None
+
+
+@pytest.mark.parametrize("behaviour", [lambda: True, lambda: False])
+def test_a_direct_send_drops_a_queued_starter_left_behind(tmp_path, running_loop, behaviour):
+    f = tmp_path / "a.gcode"
+    f.write_bytes(b"G28\n")
+    p = _Printer(behaviour)
+    p._pending_started_by = "polly"
+
+    uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS)
+
+    assert p._pending_started_by is None
 
 
 def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):
@@ -353,7 +372,7 @@ def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):
     f.write_bytes(b"G28\n")
     p = _Printer(lambda: True)
 
-    assert uploads.send(p, f, "a.gcode", True, "emma", running_loop) is True
+    assert uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS) is True
     assert p._pending_owner == "emma" and p._pending_job_id is None
 
 

@@ -79,6 +79,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "tray_map", {})
     monkeypatch.setattr(state, "tray_spools", {})
     monkeypatch.setattr(state, "tray_choices", {})
+    monkeypatch.setattr(state, "filament_notices", {})
     monkeypatch.setattr(prints, "_subscribers", [])
     records.reset()
     diagnostics.clear_plugin_secrets()
@@ -93,6 +94,24 @@ def isolated_data_dir(tmp_path, monkeypatch):
     yield tmp_path
     state.reset_print_finishing()
     store.close()
+
+
+@pytest.fixture(autouse=True)
+def fast_password_hashing(monkeypatch):
+    """Keep bcrypt fast in tests: cost 4, not production's 12."""
+    import bcrypt
+    import users
+
+    if not users.BCRYPT_AVAILABLE:
+        yield
+        return
+    real_gensalt = bcrypt.gensalt
+
+    def fast_gensalt(rounds=4, **kwargs):
+        return real_gensalt(rounds=rounds, **kwargs)
+
+    monkeypatch.setattr(bcrypt, "gensalt", fast_gensalt)
+    yield
 
 
 @pytest.fixture(autouse=True)

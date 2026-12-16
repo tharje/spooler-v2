@@ -1,11 +1,11 @@
 # Writing a plugin
 
-> The plugin contract (issue #144). Settings, secrets and plugin storage (§7)
-> and UI slots (§6, contract 1) are in `api_version` 1. Notifications
-> (`[notify]`) are reviewed separately; HTTP routes belong to the transport
-> work (#184), so `core.http` is not here either. A manifest declaring
-> `[[ui]]` entries the core does not know, or `[notify]`, is refused with that
-> reason rather than loaded half-way.
+> The plugin contract (issue #144). Settings, secrets and plugin storage (§7),
+> UI slots (§6, contract 1) and the print-start check (its own contract 1) are
+> in `api_version` 1. Notifications (`[notify]`) are reviewed separately; HTTP
+> routes belong to the transport work (#184), so `core.http` is not here
+> either. A manifest declaring `[[ui]]` entries the core does not know, or
+> `[notify]`, is refused with that reason rather than loaded half-way.
 
 A plugin is a directory under `DATA_DIR/plugins/<id>/` with a `plugin.toml` and a
 Python entry module. Spooler validates the manifest, orders plugins by what they
@@ -51,8 +51,8 @@ def setup(core):
 ```
 
 - `core.on(name, handler)` is the only registration path. Names are
-  `lifecycle:<name>`, `event:<name>` and `action:<name>`; an unknown name is
-  refused at registration. A sync handler runs in the plugin executor, an async
+  `lifecycle:<name>`, `event:<name>`, `action:<name>` and `check:<name>`; an
+  unknown name is refused at registration. A sync handler runs in the plugin executor, an async
   one on the loop; both have the same deadline (5 s, 10 s for setup/install/
   upgrade/start). Five consecutive failures of one handler disable the plugin.
 - `core.prints` — `current(printer_id)`, `get(print_id)`, `recent(limit)`,
@@ -358,6 +358,51 @@ as the payload, and returns `{ok, message}` for a toast. A card action whose
 `when` no longer matches returns `{"ok": false, "message": "..."}` without
 running; settings actions are unchanged.
 
+## Print-start checks (contract 1, #182)
+
+A plugin can refuse to let a print start. Declare the check in `plugin.toml`
+and register a handler for `check:print_start`:
+
+```toml
+[[check]]
+name = "print_start"
+permission = "print.start"
+```
+
+```python
+def check(payload):
+    # {"printer_id": "...", "source": "queue" | "upload" | "direct" | "scheduled",
+    #  "job_id"?: "...", "print_id"?: "..."}
+    if plate_is_dirty(payload["printer_id"]):
+        return {"ok": False, "reason": "The plate is not clear."}
+    return {"ok": True, "reason": ""}
+
+def setup(core):
+    core.on("check:print_start", check)
+```
+
+- One declaration per check; the only known check name is `print_start`.
+  `permission` is one of `users.PERMISSION_KEYS` and is the permission the
+  caller must have for the check to be consulted; a check sees no more than the
+  starter sees. Registering a check handler without declaring it in
+  `plugin.toml` refuses the plugin.
+- The core runs every applicable check **in parallel** with the normal 5 s
+  handler deadline before a start: queue confirmations (`source = "queue"`,
+  with `job_id`), upload-and-start from the printer card or a slicer
+  (`source = "upload"`), and direct file starts (`source = "direct"`);
+  planned starts will pass `source = "scheduled"` when that path lands (#313).
+  `job_id` and `print_id` are present only when known.
+- Result `{ok: bool, reason: str}`: only an explicit `ok: false` with a
+  non-empty reason blocks the start, and the reason is shown to the user.
+  **Fail open:** a timeout, exception, malformed result, or a
+  disabled/suspended plugin contributes nothing and the start continues.
+  Timed-out, failed or malformed checks are recorded as `plugin/check_failed`
+  diagnostics records and count toward the plugin failure breaker like other
+  handlers; a declared check whose plugin is disabled or suspended is recorded
+  as `plugin/check_skipped`.
+- `GET /api/ui` and the UI slots are unrelated: blocking a start is enforced
+  server-side on every path, so a dialog or action only displays the answer.
+
 ## Installing from a zip (#324)
 
 Settings → Plugins can install a plugin by uploading its `.zip`; the folder
@@ -424,10 +469,14 @@ real host's deadlines or breaker; only the contract tests do.
 from plugins.testing import FakeHost
 
 host = FakeHost(printers=[{"id": "p1", "name": "Bench",
-                           "capabilities": ["printer.layer"]}])
+                           "capabilities": ["printer.layer"]}],
+                checks={"print_start": "print.start"})
 module = host.load("path/to/plugin.py")
 await host.emit("event:print_started", {"printer_id": "p1", "data": {"print_id": "h1"}})
+await host.check_print_start(printer_id="p1", source="queue", job_id="j1",
+                             permissions={"print.start"})
 ```
 
-The contract itself is pinned by `tests/test_plugins.py` and
-`tests/test_plugin_manifest.py`; they drive only this API.
+The contract itself is pinned by `tests/test_plugins.py`,
+`tests/test_plugin_manifest.py` and `tests/test_plugin_checks.py`; they drive
+only this API.

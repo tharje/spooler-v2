@@ -196,6 +196,39 @@ def test_bad_ui_manifest_entries_are_refused(tmp_path, block, message):
         manifest.parse(body, _dir(tmp_path))
 
 
+def test_a_manifest_declares_its_print_start_check(tmp_path):
+    body = _toml() + b"""
+[[check]]
+name = "print_start"
+permission = "print.start"
+"""
+    m = manifest.parse(body, _dir(tmp_path))
+    assert [(c.name, c.permission) for c in m.checks] == [("print_start", "print.start")]
+    assert m.check("print_start").permission == "print.start"
+    assert m.check("other") is None
+
+
+@pytest.mark.parametrize("block, message", [
+    ('name = "print_start"', "permission"),
+    ('permission = "print.start"', "name"),
+    ('name = "bogus"\npermission = "print.start"', "unknown check"),
+    ('name = "print_start"\npermission = "teleport"', "unknown permission"),
+    ('name = "print_start"\npermission = "print.start"\nextra = 1', "unknown key"),
+    ('name = "print_start"\npermission = "print.start"\n'
+     '[[check]]\nname = "print_start"\npermission = "print.start"', "duplicate check"),
+])
+def test_bad_check_manifest_entries_are_refused(tmp_path, block, message):
+    body = _toml() + ("\n[[check]]\n" + block + "\n").encode()
+    with pytest.raises(manifest.PluginError, match=message):
+        manifest.parse(body, _dir(tmp_path))
+
+
+def test_check_must_be_a_list_of_tables(tmp_path):
+    body = _toml() + b'\n[check]\nname = "print_start"\npermission = "print.start"\n'
+    with pytest.raises(manifest.PluginError, match="list of tables"):
+        manifest.parse(body, _dir(tmp_path))
+
+
 def test_a_ui_action_cannot_clash_with_a_settings_action(tmp_path):
     body = _toml() + b"""
 [settings]
@@ -333,8 +366,18 @@ def test_an_action_belongs_to_the_plugin():
     assert signals.validate("action:test.connection") == "action:test.connection"
 
 
+def test_a_print_start_check_is_a_registered_signal():
+    assert signals.validate("check:print_start") == "check:print_start"
+    assert signals.signal("check:print_start").version == 1
+    with pytest.raises(signals.BadPayload, match="printer_id"):
+        signals.validate_payload("check:print_start", {"source": "queue"})
+    with pytest.raises(signals.BadPayload, match="source"):
+        signals.validate_payload("check:print_start", {"printer_id": "p1"})
+
+
 @pytest.mark.parametrize("name", ["event:status_update", "event:*", "lifecycle:booted",
-                                  "action:Bad Name", "print_started", ""])
+                                  "action:Bad Name", "check:bogus", "check:*",
+                                  "print_started", ""])
 def test_unknown_or_unqualified_names_are_refused(name):
     with pytest.raises(signals.UnknownSignal):
         signals.validate(name)

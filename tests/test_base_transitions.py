@@ -18,8 +18,11 @@ import gcode
 import persistence
 import printers.base as base_mod
 import state
+import users
 from printaccount import PrintAccounting
 from printers.base import PrinterConnection, classify_display_state, classify_offline_reason, classify_print_transition
+
+PERMS = frozenset(users.PERMISSION_KEYS)
 
 
 # ── classify_print_transition (pure function) ───────────────────────────────
@@ -690,6 +693,28 @@ async def test_print_complete_records_history_entry(printer):
 
 
 @pytest.mark.asyncio
+async def test_history_entry_keeps_the_slicers_time_estimate(printer, monkeypatch):
+    # #157: "slicer said 7 h 29 m, took 7 h 50 m" needs the estimate kept with the print
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"estimated_time": "8m 30s"} if name == "a.gcode" else {})
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    assert persistence.load_history()[0]["estimated_time_s"] == 510
+
+
+@pytest.mark.asyncio
+async def test_a_file_spooler_never_saw_has_no_estimate(printer):
+    _set_status(printer, 2, TotalExtrusion=0, Filename="direct.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="direct.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    assert persistence.load_history()[0].get("estimated_time_s") is None
+
+
+@pytest.mark.asyncio
 async def test_history_entry_records_layer_count(printer):
     _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode", CurrentLayer=1, TotalLayer=80)
     await printer._check_print_transition()
@@ -814,7 +839,7 @@ async def test_pause_from_spooler_is_attributed_correctly(printer):
 @pytest.mark.asyncio
 async def test_a_pause_at_a_planned_layer_is_attributed_to_the_gcode(printer, monkeypatch):
     monkeypatch.setattr(gcode, "cached_meta", lambda name: {
-        "pauses": [{"layer": 26, "z": "5.2", "pct": 29.0}]})
+        "pauses": [{"layer": 25, "z": "5.2", "pct": 29.0}]})   # the file's 25 is the printer's 26
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=26)
@@ -830,7 +855,7 @@ async def test_a_pause_is_upgraded_when_the_planned_layer_arrives(printer, monke
     """The printer reports the layer it is leaving on the frame that first says
     "pausing"; the planned layer shows up one frame later. Upgrade the unknown
     attribution then, with an exact match (no ±1 guessing)."""
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     _set_status(printer, 5, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
@@ -845,7 +870,7 @@ async def test_a_pause_is_upgraded_when_the_planned_layer_arrives(printer, monke
 
 @pytest.mark.asyncio
 async def test_a_pause_at_another_layer_stays_unknown(printer, monkeypatch):
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     _set_status(printer, 6, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=27)
@@ -855,7 +880,7 @@ async def test_a_pause_at_another_layer_stays_unknown(printer, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_spooler_pause_wins_over_a_planned_layer(printer, monkeypatch):
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
     await printer._check_print_transition()
     printer.mark_spooler_command()
@@ -866,7 +891,7 @@ async def test_a_spooler_pause_wins_over_a_planned_layer(printer, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_printer_hint_wins_over_a_planned_layer(printer, monkeypatch):
-    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 26}]})
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: {"pauses": [{"layer": 25}]})
     monkeypatch.setattr(printer, "_protocol_reason_hint",
                         lambda: {"code": 42, "category": "sensor"})
     _set_status(printer, 2, TotalExtrusion=0, Filename="box.gcode", CurrentLayer=25)
@@ -1517,3 +1542,96 @@ async def test_a_cc1_stopped_while_leveling_still_ends(printer):
     assert printer._last_print_status == 0
     assert len(history) == 1 and history[0]["end_state"] == "cancelled"
 
+
+
+# ── who queued a print and who started it (the history's "Added by" / "Started by") ──
+
+async def _queue_and_start(printer, monkeypatch, tmp_path, owner, started_by):
+    """A job `owner` queued, started from its card by `started_by`, then
+    printed to the end on the real printer connection."""
+    import features
+    import job_queue
+    import state
+    features.set_enabled("job_queue", True)
+
+    async def ok(*a, **kw):
+        return True
+    monkeypatch.setattr(printer, "upload_file", ok)
+    monkeypatch.setattr(printer, "start_print_file", ok)
+    monkeypatch.setattr(printer, "printer_type", "cc2", raising=False)
+    monkeypatch.setitem(state.printers, printer.id, printer)
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job_queue.add_job(path, "a.gcode", {"owner": owner})
+    _set_status(printer, 0)                     # idle: the queue gives it the job
+    job_queue.assign_ready_jobs()
+    await job_queue.confirm_plate_cleared(printer.id, None, None, started_by=started_by, permissions=PERMS)
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    return job_queue
+
+
+@pytest.mark.asyncio
+async def test_a_queued_print_keeps_who_added_it_and_who_started_it(printer, monkeypatch, tmp_path):
+    await _queue_and_start(printer, monkeypatch, tmp_path, owner="claude", started_by="polly")
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["owner"] == "claude"          # who it is for: "Me", notifications
+    assert entry["started_by"] == "polly"      # who pressed start
+
+
+@pytest.mark.asyncio
+async def test_who_started_it_survives_a_restart_mid_print(printer, monkeypatch, tmp_path):
+    await _queue_and_start(printer, monkeypatch, tmp_path, owner="claude", started_by="polly")
+    saved = printer._acct.to_dict()
+
+    assert PrintAccounting.from_dict(saved).started_by == "polly"
+
+
+def test_a_failed_start_leaves_no_started_by_for_the_next_print(tmp_path, monkeypatch):
+    import features
+    import job_queue
+    import state
+    features.set_enabled("job_queue", True)
+    p = PrinterConnection("pid9", "10.0.0.9", "P9")
+    p.connected = True
+
+    async def refuse(*a, **kw):
+        return False
+    monkeypatch.setattr(p, "upload_file", refuse)
+    monkeypatch.setattr(p, "printer_type", "cc2", raising=False)
+    monkeypatch.setitem(state.printers, p.id, p)
+    path = tmp_path / "a.gcode"
+    path.write_bytes(b"x" * 100)
+    job_queue.add_job(path, "a.gcode", {})
+    _set_status(p, 0)
+    job_queue.assign_ready_jobs()
+    with pytest.raises(job_queue.QueueError, match="upload"):
+        asyncio.run(job_queue.confirm_plate_cleared(p.id, None, None, started_by="polly", permissions=PERMS))
+    assert p._pending_started_by is None
+
+
+@pytest.mark.asyncio
+async def test_a_direct_start_after_a_queued_one_does_not_inherit_its_starter(printer, monkeypatch):
+    import printer_actions
+
+    async def ok(*a, **kw):
+        return True
+    monkeypatch.setattr(printer, "start_print_file", ok)
+    # A queue start left its handoff behind (the printer never reported that print).
+    printer._pending_owner, printer._pending_job_id, printer._pending_started_by = "claude", "j1", "polly"
+    token = printer_actions.ACTOR.set("emma")
+    try:
+        assert await printer_actions.start_print(printer, "b.gcode", permissions=PERMS) is None
+    finally:
+        printer_actions.ACTOR.reset(token)
+    _set_status(printer, 2, TotalExtrusion=0, Filename="b.gcode")
+    await printer._check_print_transition()
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="b.gcode", PrintTime=600)
+    await printer._check_print_transition()
+
+    entry = persistence.load_history()[0]
+    assert entry["owner"] == "emma"
+    assert entry.get("started_by") is None

@@ -37,7 +37,7 @@ def _serve():
     _Cam.open_now = 0
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Cam)
     srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}/mjpeg"
 
 
