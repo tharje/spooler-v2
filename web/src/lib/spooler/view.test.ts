@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, duration, timeLeft, paceText, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, swatchInk, type LastPrintEntry } from './view';
+import { ago, cameraSrc, doneAt, readyText, duration, timeLeft, paceText, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, swatchInk, type LastPrintEntry } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -105,6 +105,34 @@ describe('doneAt', () => {
 	it('says nothing when nothing is printing or no estimate is known', () => {
 		expect(doneAt(printer({ state: 'complete', time_remaining: 60 }))).toBeNull();
 		expect(doneAt(printer({ state: 'printing', time_remaining: 0 }))).toBeNull();
+	});
+});
+
+describe('the time to get ready (#315)', () => {
+	const warmup = { levelled: 510, plain: 100, any: 480, left_s: 300, finish_in_s: 3300 };
+
+	it('counts the rest of the warm-up and the whole print while it gets ready', () => {
+		expect(timeLeft(printer({ state: 'preparing', time_remaining: 3000, warmup }))).toBe(3300);
+		const p = printer({ state: 'preparing', server_time: 1_800_000_000, time_remaining: 3000, warmup });
+		const expected = new Date((1_800_000_000 + 3300) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		expect(doneAt(p, 1_800_000_000)).toBe(`Done ~${expected}`);
+	});
+
+	it('leaves the time alone once the printer’s clock runs', () => {
+		const printing = { ...warmup, left_s: null, finish_in_s: null };
+		expect(timeLeft(printer({ state: 'printing', time_remaining: 3000, warmup: printing }))).toBe(3000);
+	});
+
+	it('tells the start dialog what getting ready adds, with or without levelling', () => {
+		expect(readyText(printer({ warmup }), true)).toBe('+ ~9m to get ready');
+		expect(readyText(printer({ warmup }), false)).toBe('+ ~2m to get ready');
+		// A kind with too few prints says nothing: it never borrows the other kind's time (#325).
+		expect(readyText(printer({ warmup: { ...warmup, plain: null } }), false)).toBeNull();
+		expect(readyText(printer({ warmup: { ...warmup, levelled: null } }), true)).toBeNull();
+		// A learned 0 is a time, not "unknown".
+		expect(readyText(printer({ warmup: { ...warmup, plain: 0 } }), false)).toBe('+ under a minute to get ready');
+		expect(readyText(printer({ warmup: { levelled: null, plain: null, any: null, left_s: null, finish_in_s: null } }), true)).toBeNull();
+		expect(readyText(printer({}), true)).toBeNull();
 	});
 });
 

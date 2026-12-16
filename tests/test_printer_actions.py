@@ -130,3 +130,14 @@ async def test_ws_handler_routes_and_reports_errors(monkeypatch):
 
     await ws_handler.handle_browser_message(WS(), json.dumps({"action": "pause", "printer_id": "p1"}))
     assert sent == [{"type": "error", "message": pa.ERR_NOT_CONNECTED}]
+
+
+async def test_start_print_hands_the_levelling_choice_to_the_print():
+    # #315: the print_started event carries it, so the warm-up knows the kind of start.
+    p = FakePrinter()
+    await pa.start_print(p, "a.gcode", {"leveling": True})
+    assert p._pending_leveling is True
+    await pa.start_print(p, "a.gcode", {"leveling": False})
+    assert p._pending_leveling is False
+    await pa.start_print(p, "a.gcode")
+    assert p._pending_leveling is None

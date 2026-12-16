@@ -272,6 +272,9 @@ def classify_display_state(connected: bool, status_code, busy_between_prints: bo
 
 
 class PrinterConnection:
+    # The print statuses that mean "levelling the bed", in this driver's own
+    # numbering (see each driver). None known: never reported as levelling.
+    LEVELLING_STATUSES: frozenset[int] = frozenset()
     # True where the printer's filament figure is an estimate for the whole file
     # rather than a counter: a stopped print then keeps only what was seen while
     # it ran, not the closing figure.
@@ -419,6 +422,7 @@ class PrinterConnection:
         self._pending_owner: str | None = None
         self._pending_job_id: str | None = None   # the queue job starting this print, if any
         self._pending_started_by: str | None = None  # who pressed start on that queue job
+        self._pending_leveling: bool | None = None   # the levelling a Spooler start asked for (#315)
         self._current_print_owner: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
@@ -568,6 +572,10 @@ class PrinterConnection:
             # {"<0-based layer>": s}}. None without a dense map, before a pace
             # is measured, or when no print runs; then time_remaining stands.
             "eta":                self._eta_view(pauses),
+            # #315: how long this printer takes to get ready before its own clock
+            # starts, as warmup.py learned it ({levelled, plain, any, left_s,
+            # finish_in_s}), or None before it has looked. Read here, not computed.
+            "warmup":             state.warmups.get(self.id),
             # Canonical numeric state: protocol key differences end here.
             # Consumers (bridge now, future channels) read these keys and
             # own no per-protocol logic; the browser still reads the raw
@@ -587,6 +595,14 @@ class PrinterConnection:
             "layer":           pi.get("CurrentLayer") or 0,
             "total_layer":     pi.get("TotalLayer") or 0,
             "time_remaining":  pi.get("RemainTime") or 0,
+            # The printer's own total for the print: a CC1 reports it before its
+            # clock starts, when time_remaining is still 0. 0 when not reported.
+            "time_total":      pi.get("TotalTicks") or 0,
+            # The slicer's time for the file on the bed, None when Spooler never saw it.
+            "planned_time_s":  gcode.planned_time_s(self._file_meta(pi.get("Filename") or "")),
+            # The printer is levelling its bed now; which status says so is the
+            # driver's word (LEVELLING_STATUSES), not this class's.
+            "levelling":       bool(self.connected and pi.get("Status") in self.LEVELLING_STATUSES),
             "time_elapsed":    pi.get("PrintTime") or 0,
             "speed_factor":    _speed_factor(status, pi),
             # Canonical Canvas: protocol key differences end here, same rule
@@ -1653,6 +1669,7 @@ class PrinterConnection:
             job_id = self._pending_job_id
             self._pending_job_id = None
             started_by, self._pending_started_by = self._pending_started_by, None
+            leveling, self._pending_leveling = self._pending_leveling, None
             self._print_start_time = time.time()
             self._max_total_layer   = pi.get("TotalLayer", 0) or 0
             self._max_current_layer = pi.get("CurrentLayer", 0) or 0
@@ -1671,7 +1688,10 @@ class PrinterConnection:
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",
-                                "print_id": acct.print_id, "job_id": job_id})
+                                "print_id": acct.print_id, "job_id": job_id,
+                                # What the start asked for: True/False, or None for a
+                                # print started on the printer or from a slicer.
+                                "leveling": leveling})
             self._save_accounting(force=True)
             asyncio.create_task(self._capture_start_spool(acct))
         elif self._acct is not None and now_active:

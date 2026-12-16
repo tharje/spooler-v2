@@ -1039,6 +1039,8 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
     printer._pending_owner = job.get("owner")
     printer._pending_job_id = job["id"]
     printer._pending_started_by = started_by or None    # who pressed start, when not who queued it
+    # The levelling the start dialog chose (#315); None when the file starts itself.
+    printer._pending_leveling = bool(print_opts.get("leveling")) if isinstance(print_opts, dict) else None
     ok = False
     try:
         if job.get("source") == "printer_file":
@@ -1070,6 +1072,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
             printer._pending_owner = None
             printer._pending_job_id = None
             printer._pending_started_by = None
+            printer._pending_leveling = None
     with _lock:
         jobs = _load()
         for n, j in enumerate(jobs):
@@ -1182,6 +1185,7 @@ def expire_unstarted(now: float | None = None) -> None:
                     pr._pending_owner = None
                     pr._pending_job_id = None
                     pr._pending_started_by = None
+                    pr._pending_leveling = None
                 changed = True
         if changed:
             _save(jobs)

@@ -63,6 +63,10 @@ def reset_subscriptions() -> None:
 # printer id -> the card notice for the print running there: "Too little
 # filament: …" (#141). Set and cleared by the filament-check channel.
 filament_notices: dict[str, str] = {}
+# #315: per printer, how long it takes to get ready (warmup.py's view, read by
+# the printer's to_dict). Written only by warmup.py.
+warmups: dict[str, dict] = {}
+
 # What the loaded spools have left now, during a print (#148): printer id ->
 # {str(spool id): grams}, only for spools the print is known to draw from.
 # Spoolman's own weight moves when the print ends; this is an estimate.

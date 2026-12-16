@@ -95,6 +95,16 @@ export type Printer = {
 	gcode_pauses: { layer: number; z?: number | string | null; pct?: number | null }[];
 	/** The time left from the file's own time map at the measured pace (#158); null without one. */
 	eta?: { remaining_s: number; pace: number; pause_in_s: Record<string, number> } | null;
+	/** How long this printer takes to get ready before its own clock starts, learned from its
+	 *  recent completed prints (null until a kind has a few); while it gets ready, what is left
+	 *  of that and the time to the finish (#315). null before the server has looked. */
+	warmup?: {
+		levelled: number | null;
+		plain: number | null;
+		any: number | null;
+		left_s: number | null;
+		finish_in_s: number | null;
+	} | null;
 	nozzle_temp: number;
 	nozzle_target: number;
 	bed_temp: number;
