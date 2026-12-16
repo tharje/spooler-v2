@@ -22,20 +22,33 @@ SCOPES = ("read", "write", "upload", "requests", "print.start")
 # print.start = upload, and also send a file straight to its printer and start it (#145)
 
 # What each scope may do, in the permission names of #185 (`upload` is `print.queue` there).
+# `view` lets a key read its printers' cameras as a Basic password (#149).
 _GRANTS = {
+    "read":        frozenset({"view"}),
+    "write":       frozenset({"view"}),
     "upload":      frozenset({"print.queue"}),
     "print.start": frozenset({"print.queue", "print.start"}),
 }
 
 
 def grants(scope: str) -> frozenset:
-    """The #185 permissions a scope grants (print.queue, print.start), or none."""
+    """The #185 permissions a scope grants (view, print.queue, print.start), or none."""
     return _GRANTS.get(scope or "", frozenset())
 
 
 def allows(record: dict, permission: str) -> bool:
-    """Whether a key's scope grants one #185 permission (print.queue, print.start)."""
+    """Whether a key's scope grants one #185 permission (view, print.queue, print.start)."""
     return permission in grants(record.get("scope") or "")
+
+
+def covers(record: dict, printer_id: str) -> bool:
+    """Whether a key may see this printer: its printer set holds it, or the key
+    is unrestricted ("*", or made before keys recorded a set). A malformed set
+    covers nothing."""
+    scope = record.get("printers")
+    if scope is None or scope == "*":
+        return True
+    return isinstance(scope, (list, tuple)) and printer_id in {str(p) for p in scope}
 MAX_TOKENS = 20
 MAX_NAME_LEN = 60
 KEY_PREFIX = "spl_"
