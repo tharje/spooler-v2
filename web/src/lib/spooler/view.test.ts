@@ -126,7 +126,11 @@ describe('the time to get ready (#315)', () => {
 	it('tells the start dialog what getting ready adds, with or without levelling', () => {
 		expect(readyText(printer({ warmup }), true)).toBe('+ ~9m to get ready');
 		expect(readyText(printer({ warmup }), false)).toBe('+ ~2m to get ready');
-		expect(readyText(printer({ warmup: { ...warmup, plain: null } }), false)).toBe('+ ~8m to get ready');
+		// A kind with too few prints says nothing: it never borrows the other kind's time (#325).
+		expect(readyText(printer({ warmup: { ...warmup, plain: null } }), false)).toBeNull();
+		expect(readyText(printer({ warmup: { ...warmup, levelled: null } }), true)).toBeNull();
+		// A learned 0 is a time, not "unknown".
+		expect(readyText(printer({ warmup: { ...warmup, plain: 0 } }), false)).toBe('+ under a minute to get ready');
 		expect(readyText(printer({ warmup: { levelled: null, plain: null, any: null, left_s: null, finish_in_s: null } }), true)).toBeNull();
 		expect(readyText(printer({}), true)).toBeNull();
 	});

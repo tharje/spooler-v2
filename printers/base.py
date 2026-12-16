@@ -14,8 +14,6 @@ import time
 
 import eta
 import gcode
-import planned
-import warmup
 import state
 from capabilities import CONTROL_CAPABILITIES
 from features import is_enabled
@@ -274,6 +272,9 @@ def classify_display_state(connected: bool, status_code, busy_between_prints: bo
 
 
 class PrinterConnection:
+    # The print statuses that mean "levelling the bed", in this driver's own
+    # numbering (see each driver). None known: never reported as levelling.
+    LEVELLING_STATUSES: frozenset[int] = frozenset()
     # True where the printer's filament figure is an estimate for the whole file
     # rather than a counter: a stopped print then keeps only what was seen while
     # it ran, not the closing figure.
@@ -379,7 +380,6 @@ class PrinterConnection:
         self._last_remaining: int | None = None
         self._eta_shadow: eta.Shadow | None = None    # #158 step 1: the file's time left, logged only
         self._eta_file: str | None = None
-        self._warmup: dict | None = None      # #315: learned from history, read once and after each print
         self._acct_saved_at = 0.0
         self._acct_saved_mm = 0.0
         # Per-message outage-log rate limiting (see _plog).
@@ -422,6 +422,7 @@ class PrinterConnection:
         self._pending_owner: str | None = None
         self._pending_job_id: str | None = None   # the queue job starting this print, if any
         self._pending_started_by: str | None = None  # who pressed start on that queue job
+        self._pending_leveling: bool | None = None   # the levelling a Spooler start asked for (#315)
         self._current_print_owner: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
@@ -568,11 +569,12 @@ class PrinterConnection:
             # is measured, or when no print runs; then time_remaining stands.
             "eta":                self._eta_view(pauses),
             # #315: how long this printer takes to get ready before its own clock
-            # starts, learned from recent prints ({levelled, plain, any}: seconds or
-            # None), and while it gets ready, how much of that is still to come.
-            "warmup":             self._warmup_view(pi),
-            # #313: a print planned to start later on this printer, or None.
-            "planned":            planned.view(self.id),
+            # starts, as warmup.py learned it ({levelled, plain, any, left_s,
+            # finish_in_s}), or None before it has looked. Read here, not computed.
+            "warmup":             state.warmups.get(self.id),
+            # #313: a print planned to start later on this printer, as planned.py
+            # keeps it (state.planned), or None. Read here, not computed.
+            "planned":            state.planned.get(self.id),
             # Canonical numeric state: protocol key differences end here.
             # Consumers (bridge now, future channels) read these keys and
             # own no per-protocol logic; the browser still reads the raw
@@ -592,6 +594,14 @@ class PrinterConnection:
             "layer":           pi.get("CurrentLayer") or 0,
             "total_layer":     pi.get("TotalLayer") or 0,
             "time_remaining":  pi.get("RemainTime") or 0,
+            # The printer's own total for the print: a CC1 reports it before its
+            # clock starts, when time_remaining is still 0. 0 when not reported.
+            "time_total":      pi.get("TotalTicks") or 0,
+            # The slicer's time for the file on the bed, None when Spooler never saw it.
+            "planned_time_s":  gcode.planned_time_s(self._file_meta(pi.get("Filename") or "")),
+            # The printer is levelling its bed now; which status says so is the
+            # driver's word (LEVELLING_STATUSES), not this class's.
+            "levelling":       bool(self.connected and pi.get("Status") in self.LEVELLING_STATUSES),
             "time_elapsed":    pi.get("PrintTime") or 0,
             "speed_factor":    _speed_factor(status, pi),
             # Canonical Canvas: protocol key differences end here, same rule
@@ -860,26 +870,6 @@ class PrinterConnection:
                                         pi.get("RemainTime") or 0, paused=paused)
         if line:
             log.info(f"[Printer {self.name}] time left for {filename}: {line}")
-
-    def _learn_warmup(self) -> dict:
-        return warmup.learn(load_history(), self.id)
-
-    def _warmup_view(self, pi: dict) -> dict:
-        if self._warmup is None:
-            self._warmup = self._learn_warmup()
-        acct = self._acct
-        left = finish = None
-        if (acct is not None and acct.started_at is not None and acct.printing_at is None
-                and self._last_print_status in ACTIVE_STATUSES - PRINTING_STATUSES):
-            # Levelling seen: a levelled start. Not seen yet: it may still come, so all prints.
-            left = warmup.left(self._warmup, time.time() - acct.started_at, True if acct.levelled else None)
-            # Then the print itself: the printer's figure (a CC1 has only its total,
-            # TotalTicks, until its clock starts), or the slicer's for a file Spooler saw.
-            print_s = (pi.get("RemainTime") or pi.get("TotalTicks")
-                       or gcode.planned_time_s(self._file_meta(pi.get("Filename") or "")))
-            if left is not None and print_s:
-                finish = left + int(print_s)
-        return {**self._warmup, "left_s": left, "finish_in_s": finish}
 
     def _eta_view(self, pauses: list) -> dict | None:
         shadow = self._eta_shadow
@@ -1599,20 +1589,6 @@ class PrinterConnection:
         state.publish("printer_fault", printer_id=self.id, printer=self.to_dict(),
                       data={"reason": self.standalone_fault, "priority": "high"})
 
-    def _note_preparation(self, cur_status) -> None:
-        """Before the printer's own clock starts: note a levelling step, and
-        the moment printing begins, so the print records how long it took to
-        get ready (#315). Both the CC1 and the CC2 report levelling as 20."""
-        acct = self._acct
-        if acct is None:
-            return
-        if cur_status == 20 and not acct.levelled:
-            acct.levelled = True
-            self._save_accounting(force=True)
-        elif cur_status in PRINTING_STATUSES:
-            acct.printing_at = time.time()
-            self._save_accounting(force=True)
-
     async def _check_print_transition(self) -> None:
         pi = self._decoded_printinfo()
         cur_status = pi.get("Status")
@@ -1692,6 +1668,7 @@ class PrinterConnection:
             job_id = self._pending_job_id
             self._pending_job_id = None
             started_by, self._pending_started_by = self._pending_started_by, None
+            leveling, self._pending_leveling = self._pending_leveling, None
             self._print_start_time = time.time()
             self._max_total_layer   = pi.get("TotalLayer", 0) or 0
             self._max_current_layer = pi.get("CurrentLayer", 0) or 0
@@ -1710,13 +1687,14 @@ class PrinterConnection:
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",
-                                "print_id": acct.print_id, "job_id": job_id})
+                                "print_id": acct.print_id, "job_id": job_id,
+                                # What the start asked for: True/False, or None for a
+                                # print started on the printer or from a slicer.
+                                "leveling": leveling})
             self._save_accounting(force=True)
             asyncio.create_task(self._capture_start_spool(acct))
         elif self._acct is not None and now_active:
             self._observe_extrusion()
-        if self._acct is not None and self._acct.started_at is not None and self._acct.printing_at is None:
-            self._note_preparation(cur_status)
         if event != "end":
             self._note_eta_shadow(pi, now_active, cur_status in PAUSED_STATUSES)
 
@@ -1792,9 +1770,6 @@ class PrinterConnection:
                     "pauses":        list(self._current_print_pauses),
                     # The slicer's estimate, against which Stats measures the print (#157).
                     "estimated_time_s": gcode.planned_time_s(self._file_meta(filename)),
-                    # How long it took to get ready before the printer's clock started (#315).
-                    "prep_s":        acct.prep_s(),
-                    "levelled":      acct.levelled if acct.prep_s() is not None else None,
                     "started_at":    (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self._print_start_time))
                                       if self._print_start_time else None),
                 }
@@ -1811,8 +1786,6 @@ class PrinterConnection:
                 # Last word before it's saved: a queue job adds its reference, project and note.
                 await state.publish_now("print_logging", printer_id=self.id, data={"entry": entry})
                 await loop.run_in_executor(None, append_history, entry)
-                if entry["prep_s"] is not None:
-                    self._warmup = await loop.run_in_executor(None, self._learn_warmup)
                 # The record is readable now; announce it after the write, not
                 # at print_ended (where it is still the running one).
                 state.publish("print_record_changed", printer_id=self.id,

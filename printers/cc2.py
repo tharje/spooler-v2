@@ -151,6 +151,10 @@ MQTT_KEEPALIVE = 15
 
 
 class CC2Connection(PrinterConnection):
+    # This driver turns the CC2's auto-levelling (sub_status 2901/2902, machine status
+    # 5, see _MS_PREPARING and the sub_status map) into print status 20, so 20 is its
+    # own word for levelling (#325).
+    LEVELLING_STATUSES = frozenset({20})
     estimated_filament = True
     # Advanced control: every command below was tested on a real CC2 in Nov 2026
     # (1028 temperatures, 1030 fans, 1026 home, 1027 move, 1032 leveling,

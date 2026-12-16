@@ -246,6 +246,11 @@ async def on_print_started(payload: dict) -> None:
 
 def _changed(printer_id: str) -> None:
     """The card shows the plan: send the printer's state to the browsers again."""
+    v = view(printer_id)
+    if v is None:
+        state.planned.pop(printer_id, None)
+    else:
+        state.planned[printer_id] = v
     printer = state.printers.get(printer_id)
     if printer is None:
         return
@@ -260,6 +265,9 @@ def _changed(printer_id: str) -> None:
 
 def wire() -> None:
     state.subscribe("print_started", on_print_started)
+    state.planned.clear()
+    for printer_id in _load():
+        state.planned[printer_id] = view(printer_id)
 
 
 async def watch_loop() -> None:
