@@ -29,7 +29,7 @@ import logging
 import math
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 
 import persistence
 import state
@@ -70,7 +70,6 @@ class Plan:
     start_at: float
     finish_at: float | None
     by: str
-    created_at: float = field(default_factory=time.time)
 
 
 _lock = threading.Lock()
