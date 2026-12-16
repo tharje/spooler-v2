@@ -73,6 +73,19 @@ describe('queueSchedule', () => {
 		expect(r.printers.cc1.secs).toBe(100);
 	});
 
+	it("counts each copy's warm-up on the printer, and a printer still getting ready (#315)", () => {
+		const warmup = { levelled: 500, plain: 100, any: 300, left_s: 200, finish_in_s: 800 };
+		const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'preparing', time_remaining: 0, warmup } };
+		const r = queueSchedule([timed('a', 1000, { quantity: 2 })], printers, 0);
+		expect(r.printers.cc1.secs).toBe(2 * (1000 + 300));
+		expect(r.jobs.a.end).toBe((800 + 2 * 1300) * 1000);
+	});
+
+	it('adds no warm-up for a printer that has not learned one yet', () => {
+		const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'idle', warmup: { levelled: null, plain: null, any: null, left_s: null, finish_in_s: null } } };
+		expect(queueSchedule([timed('a', 1000)], printers, 0).jobs.a.end).toBe(1_000_000);
+	});
+
 	it('leaves the inbox out of the line', () => {
 		const printers = { cc1: { id: 'cc1', printer_type: 'cc1', state: 'idle' } };
 		expect(queueSchedule([timed('a', 100, { inbox: true })], printers, 0).jobs.a).toBeUndefined();

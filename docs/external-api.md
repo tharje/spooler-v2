@@ -40,7 +40,17 @@ changed with `history.edit`.
 Copy the key (it starts with `spl_`). It is shown **once**; Spooler stores only a hash of it. Lost it? Revoke it
 and create a new one. **Revoking** (Settings → API access → Revoke) takes effect immediately. At most 20 keys.
 
-A key opens this API and nothing else in Spooler (not the web interface, not the printers). Give every program its own key.
+A key opens this API and nothing else in Spooler (not the web interface, not the printers), with one exception: a `read` or
+`write` key also reads its printers' cameras for a program that can't send a bearer header (below). Give every program its own key.
+
+**A camera for Home Assistant.** `GET /api/camera/{printer id}` (the live MJPEG stream) and `GET /api/snapshot/{print id}`
+(a finished print's picture) take a `read` or `write` key as the HTTP Basic **password**; the user name is not used
+(`spooler` will do). In Home Assistant, that is the *MJPEG IP Camera* integration with Basic authentication. When the key
+is made for one printer, Settings → API access shows the address to copy. Only these two reads take a key this way: every other route
+refuses it, and this API keeps taking only `Authorization: Bearer`. A key for another printer gets `404`; an `upload`,
+`print.start` or `requests` key gets `403`; a missing, wrong or revoked key gets `401` with
+`WWW-Authenticate: Basic realm="Spooler"`, and counts toward the lock-out. With **Allow API access** off, no key reads a camera.
+When login is off, the cameras stay open as before.
 
 **Which printers a key can see.** A key is limited to the printers of the user who created it, frozen when the key is made.
 A user who sees every printer gets a key for every printer, including ones added later; for anyone else the key sees only
@@ -334,7 +344,7 @@ The generic webhook channel (Settings → Notifications → Webhook) sends one J
 | `schema_version` | integer | Version of this payload format. Currently `1`. |
 | `id` | string | A unique id (UUID) for the event. The same event always carries the same id, so a receiver can tell it has already seen it. |
 | `timestamp` | string | When the event happened, ISO 8601 in UTC (`...Z`). |
-| `event` | string | `print_started`, `print_complete`, `print_cancelled`, `print_paused`, `print_error`, `filament_runout`, `printer_fault`, `printer_offline`, `printer_online`, `firmware_changed`, `nozzle_hot_idle`, `nozzle_cooled`, `bed_cooled`, `nozzle_overheat`, `layer_reached`, `spool_low`, `service_due`, `spaghetti`, or `test` |
+| `event` | string | `print_started`, `print_complete`, `print_cancelled`, `print_paused`, `print_error`, `filament_runout`, `printer_fault`, `printer_offline`, `printer_online`, `firmware_changed`, `nozzle_hot_idle`, `nozzle_cooled`, `bed_cooled`, `nozzle_overheat`, `layer_reached`, `spool_low`, `service_due`, `spaghetti`, `planned_start_cancelled`, or `test` |
 | `printer_id`, `printer` | string | The printer's id and name. |
 | `title`, `body`, `priority` | string | The notification text; `priority` is `low`, `default`, `high` or `urgent`. |
 | `time` | string | Local time with offset (kept for older receivers; prefer `timestamp`). |

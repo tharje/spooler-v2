@@ -337,7 +337,7 @@ class _QueuePrinter:
     def _tray_spool(self):
         return None
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None, leveling=None):
         self._pending_owner, self._pending_job_id = owner, job_id
         self._pending_labels = dict(labels) if labels else None
 
@@ -414,7 +414,7 @@ class _DirectPrinter:
         self.pending = None
         self.started = []
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None, leveling=None):
         self.pending = (owner, job_id, labels)
 
     def clear_pending_print(self):
@@ -482,7 +482,7 @@ class _UploadPrinter:
         self.pending_owner = None
         self.uploaded = None
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None, leveling=None):
         self.pending_owner = owner
 
     def clear_pending_print(self):

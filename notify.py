@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 # event -> key in notification_settings.json that switches it on/off
 EVENT_SETTING = {
     "print_started":   "started",
+    "planned_start_cancelled": "started",   # a planned start (#313) that didn't happen
     "print_complete":  "finished",
     "print_cancelled": "finished",
     "print_paused":    "paused",
@@ -59,7 +60,7 @@ IMAGE_EVENTS = {"print_started", "print_complete", "print_cancelled", "print_pau
 # print_paused is one per pause segment too (a resume clears the reason, so the
 # next pause publishes a new event): a second pause in one file — to drop in
 # another insert — is exactly the moment the guard must not swallow.
-ALWAYS_SEND = {"print_started", "print_complete", "print_cancelled", "print_paused",
+ALWAYS_SEND = {"print_started", "planned_start_cancelled", "print_complete", "print_cancelled", "print_paused",
                "print_error", "printer_fault", "spaghetti", "test", "request_new"}
 MIN_INTERVAL_S = 10 * 60
 
@@ -97,6 +98,9 @@ class _Message(TypedDict):
 MESSAGES: dict[str, _Message] = {
     "print_started":   {"title": "{printer} — Print started",
                         "body": lambda d: d.get("filename") or "A print has started."},
+    "planned_start_cancelled": {"title": "{printer} — Planned print not started",
+                                "body": lambda d: (f"{d['filename']}: " if d.get("filename") else "")
+                                + (d.get("reason") or "The planned start was called off.")},
     "print_complete":  {"title": "{printer} — Print complete",
                         "body": lambda d: (f"{d['filename']} is done." if d.get("filename")
                                            else "Your print is complete.")},
@@ -125,6 +129,10 @@ MESSAGES: dict[str, _Message] = {
                         "body": lambda d: f"Nozzle cooled to {round(d['temp'])}°C; the plug was switched off."},
     "nozzle_overheat": {"title": "{printer} — Nozzle overheat",
                         "body": lambda d: f"Nozzle is {round(d['temp'])}°C during print."},
+    # #148: a spool at or under the spool_low threshold while it prints, by
+    # Spooler's estimate (Spoolman's own weight moves when the print ends).
+    "spool_low":       {"title": "{printer} — Spool almost empty",
+                        "body": lambda d: f"{d['name']} has about {d['remaining_g']} g left."},
     "spool_short":     {"title": "{printer} — Too little filament",
                         "body": lambda d: d.get("message") or "The spool has less left than this print needs."},
     "layer_reached":   {"title": "{printer} — Layer {target} reached",

@@ -131,6 +131,16 @@ def has_scope(record: dict, scope: str) -> bool:
     return scope in scopes_of(record)
 
 
+def covers(record: dict, printer_id: str) -> bool:
+    """Whether a key may see this printer: its printer set holds it, or the key
+    is unrestricted ("*", or made before keys recorded a set). A malformed set
+    covers nothing."""
+    scope = record.get("printers")
+    if scope is None or scope == "*":
+        return True
+    return isinstance(scope, (list, tuple)) and printer_id in {str(p) for p in scope}
+
+
 def _scope_name(scopes: tuple[str, ...]) -> str:
     """The name to show for a key's scopes: the alias when they are exactly one
     of the four, otherwise the keys themselves."""

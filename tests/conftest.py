@@ -80,6 +80,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "tray_spools", {})
     monkeypatch.setattr(state, "tray_choices", {})
     monkeypatch.setattr(state, "filament_notices", {})
+    monkeypatch.setattr(state, "spool_estimates", {})
     monkeypatch.setattr(prints, "_subscribers", [])
     records.reset()
     diagnostics.clear_plugin_secrets()

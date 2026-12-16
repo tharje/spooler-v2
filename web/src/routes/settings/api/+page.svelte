@@ -13,7 +13,7 @@
 	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { ask } from '#lib/spooler/confirm.svelte.js';
-	import { isMoonrakerKey, printerChoices } from '#lib/spooler/slicerKeys.js';
+	import { cameraUrls, isMoonrakerKey, printerChoices } from '#lib/spooler/slicerKeys.js';
 
 	type Token = { id: string; name: string; scope: string; printers?: string[] | '*' | null; hint: string; created: string; last_used?: string | null };
 	const SCOPES = [
@@ -87,6 +87,8 @@
 	}
 
 	const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => toast(`${what} copied`), () => toast.error(`Select and copy the ${what.toLowerCase()}`));
+	// a reading key opens these cameras as the Basic password, for Home Assistant (#149)
+	const cameras = $derived(created ? cameraUrls(origin, created.token, live.printers) : []);
 	const askLink = $derived(created ? `${origin}/ask#key=${encodeURIComponent(created.key)}` : '');
 
 	// The request page with this key and address filled in, to put on another web server.
@@ -102,7 +104,7 @@
 	}
 </script>
 
-<SettingsHeader title="API access" description="Keys for other programs: a key opens only this API, nothing else in Spooler." />
+<SettingsHeader title="API access" description="Keys for other programs: a key opens only this API (a reading key also its printers’ cameras), nothing else in Spooler." />
 
 <div class="max-w-2xl space-y-4">
 	<Card.Root>
@@ -131,6 +133,11 @@
 					<div class="flex items-center gap-2"><code class="bg-muted min-w-0 flex-1 break-all rounded-md px-3 py-2 text-xs">{askLink}</code><Button size="sm" variant="secondary" onclick={() => copy(askLink, 'Link')}><Copy />Copy link</Button></div>
 					<p class="text-muted-foreground text-xs">Or put the page on another web server: download it with this key and address filled in. A web shop uses the same API: POST /api/external/v1/requests with this key.</p>
 					<Button size="sm" variant="secondary" class="self-start" onclick={downloadAskPage}>Download the page</Button>
+				{:else if cameras.length}
+					<p class="text-muted-foreground text-xs">For a camera in Home Assistant, add the MJPEG IP Camera integration with the address below, Basic authentication, user name <code class="text-foreground">spooler</code> and this key as the password. Sent that way, the key opens nothing but the cameras.</p>
+					{#each cameras as c (c.url)}
+						<div class="flex items-center gap-2"><span class="shrink-0 text-xs">{c.name}</span><code class="bg-muted min-w-0 flex-1 break-all rounded-md px-3 py-2 text-xs">{c.url}</code><Button size="sm" variant="secondary" aria-label={`Copy the camera address for ${c.name}`} onclick={() => copy(c.url, 'Address')}><Copy />Copy</Button></div>
+					{/each}
 				{/if}
 			</Card.Content>
 		</Card.Root>
