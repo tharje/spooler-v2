@@ -17,6 +17,7 @@ import state
 import users
 from plugins import host as host_mod
 from plugins import install as install_mod
+from plugins import manifest as manifest_mod
 
 
 def plugin_toml(plugin_id="example", name="Example", version="1.0.0", extra=""):
@@ -205,10 +206,14 @@ def test_preview_shows_requirements_ui_permissions_and_missing_capability(host, 
         label = "Power off"
         confirmation = "x"
         permission = "printer.control"
+    """
+    has_checks = hasattr(manifest_mod, "CheckSpec")
+    if has_checks:
+        extra += """
         [[check]]
         name = "print_start"
         permission = "print.start"
-    """
+        """
     # `confirmation` is not a manifest key: use the valid `confirm` key.
     extra = extra.replace('confirmation = "x"', 'confirm = "Power off?"')
     status, preview = _upload(login["boss"], plugin_zip(extra_manifest=extra))
@@ -218,7 +223,8 @@ def test_preview_shows_requirements_ui_permissions_and_missing_capability(host, 
         {"printer_id": "p1", "missing": ["printer.layer"]}]
     assert preview["asks"]["activation"]["supported"] == ["p2"]
     assert {u["slot"] for u in preview["asks"]["ui"]} == {"nav.page", "printer.card.actions"}
-    assert {"view", "printer.control", "print.start"} <= set(preview["asks"]["permissions"])
+    expected = {"view", "printer.control"} | ({"print.start"} if has_checks else set())
+    assert expected <= set(preview["asks"]["permissions"])
 
 
 @pytest.mark.parametrize("files,message", [

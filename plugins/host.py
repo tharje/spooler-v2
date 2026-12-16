@@ -442,7 +442,7 @@ class PluginHost:
         self._loop = asyncio.get_running_loop()
         directory = Path(directory)
         try:
-            m = self.validate_manifest(directory)
+            m = await asyncio.to_thread(self.validate_manifest, directory)
         except manifest_mod.PluginError as e:
             raise PluginLoadError(str(e)) from e
         if m.id in self.plugins:
@@ -467,7 +467,7 @@ class PluginHost:
         if old.state not in (STOPPED, DISABLED, FAILED):
             await self.stop(plugin_id)
         try:
-            m = self.validate_manifest(directory)
+            m = await asyncio.to_thread(self.validate_manifest, directory)
         except manifest_mod.PluginError as e:
             raise PluginLoadError(str(e)) from e
         if m.id != plugin_id:

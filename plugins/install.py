@@ -282,7 +282,8 @@ def _asks(m: manifest_mod.Manifest, host: PluginHost) -> dict:
     if m.ui.nav_page is not None:
         permissions.add(m.ui.nav_page.permission)
     permissions.update(a.permission for a in m.ui.card_actions)
-    permissions.update(c.permission for c in m.checks)
+    # `checks` joined the manifest in #332; a branch before that has none.
+    permissions.update(c.permission for c in getattr(m, "checks", ()))
     return {
         "capabilities": list(m.capability_requires),
         "plugin_requires": list(m.plugin_requires),
@@ -300,7 +301,7 @@ def _preview(token: str, m: manifest_mod.Manifest, host: PluginHost,
             "id": m.id, "name": m.name, "version": m.version,
             "api_version": m.api_version, "requires": list(m.requires),
             "entry": m.entry, "has_settings": m.settings is not None,
-            "checks": [c.name for c in m.checks],
+            "checks": [c.name for c in getattr(m, "checks", ())],
         },
         "asks": _asks(m, host),
         "upgrade_from": existing.manifest.version if existing is not None else None,
@@ -405,7 +406,16 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
         raise NoSuchUpload("That upload has expired or was already confirmed.")
     backup = staged.root / "old"
     try:
-        m = _checked_manifest(host, staged.plugin_dir)
+        try:
+            m = await asyncio.to_thread(host.validate_manifest, staged.plugin_dir)
+        except manifest_mod.PluginError as e:
+            raise PluginInstallError(str(e)) from e
+        except PluginLoadError as e:
+            raise PluginInstallError(str(e)) from e
+        missing = host.missing_plugin_requires(m)
+        if missing:
+            raise PluginInstallError(
+                f"{m.id!r} requires plugin {missing[0]!r}, which is not installed.")
         existing = _existing_for(m, host)
         target = host.directory / m.id
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -413,9 +423,9 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
         try:
             if existing is not None:
                 await host.stop(m.id)
-                os.replace(target, backup)
+                await asyncio.to_thread(os.replace, target, backup)
                 moved_old = True
-            os.replace(staged.plugin_dir, target)
+            await asyncio.to_thread(os.replace, staged.plugin_dir, target)
             moved_new = True
             if existing is not None:
                 loaded = await host.reload(m.id)
@@ -430,9 +440,9 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
                 if host.plugins.get(m.id) is not None and (moved_new or existing is not None):
                     await host.discard(m.id)
                 if moved_new and target.exists():
-                    _remove_tree(target)
+                    await asyncio.to_thread(_remove_tree, target)
                 if moved_old and backup.exists():
-                    os.replace(backup, target)
+                    await asyncio.to_thread(os.replace, backup, target)
                     restored = await host.load_one(target)
                     if restored.state != STARTED:
                         rollback_error = restored.error or str(restored.state)
@@ -450,7 +460,7 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
                     f"also failed: {rollback_error}") from e
             raise PluginInstallError(f"Could not install {m.id!r}: {detail}") from e
         if backup.exists():
-            _remove_tree(backup)
+            await asyncio.to_thread(_remove_tree, backup)
         if existing is None:
             diagnostics.record(
                 "plugin", "installed",
@@ -466,7 +476,7 @@ async def _confirm(host: PluginHost, token: str, *, user: str = "") -> dict:
             log.error("[Plugins] rollback left the old %s folder in %s", token,
                       backup.parent.name)
         else:
-            _remove_tree(staged.root)
+            await asyncio.to_thread(_remove_tree, staged.root)
 
 
 async def uninstall(host: PluginHost, plugin_id: str, *, remove_data: bool = False,
