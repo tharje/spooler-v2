@@ -102,6 +102,8 @@ export type Printer = {
 		levelled: number | null;
 		plain: number | null;
 		any: number | null;
+		/** How far this printer's prints usually run over the slicer's estimate, in % (#308). */
+		overrun_pct?: number | null;
 		left_s: number | null;
 		finish_in_s: number | null;
 	} | null;

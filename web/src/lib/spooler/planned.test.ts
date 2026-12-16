@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { nextClock, planTimes, plannedText } from './planned';
+import { nextClock, overrunText, planTimes, plannedText } from './planned';
 import type { Printer } from './types';
 
 // Local times, built the way the code reads them.
@@ -37,6 +37,30 @@ describe('planning a start', () => {
 	});
 	it('counts no warm-up before the printer has learned one', () => {
 		expect(planTimes('by', '16:00', NOW, 3600, null)).toEqual({ start_at: at(16, 0) - 3600, finish_at: at(16, 0) });
+	});
+});
+
+describe('a printer whose prints run over the slicer’s estimate (#308)', () => {
+	it('starts a finish-by plan that much earlier, so it is done in time', () => {
+		// 1 h print, +10 %: 66 min of printing after 510 s getting ready
+		expect(planTimes('by', '16:00', NOW, 3600, 510, 10)).toEqual({ start_at: at(16, 0) - 3960 - 510, finish_at: at(16, 0) });
+	});
+	it('expects a start-at plan to be done that much later', () => {
+		expect(planTimes('at', '06:00', NOW, 3600, 510, 10)).toEqual({ start_at: at(6, 0, 1), finish_at: at(6, 0, 1) + 510 + 3960 });
+	});
+	it('never plans later for a printer whose prints finish early', () => {
+		expect(planTimes('by', '16:00', NOW, 3600, 510, -8)).toEqual({ start_at: at(16, 0) - 3600 - 510, finish_at: at(16, 0) });
+	});
+	it('can make a finish-by time too soon once the overrun is counted', () => {
+		// 1 h 50 min left: an hour plus 100 % does not fit
+		expect('error' in planTimes('by', '15:50', NOW, 3600, 0, 100)).toBe(true);
+		expect('error' in planTimes('by', '15:50', NOW, 3600, 0)).toBe(false);
+	});
+	it('says how much extra it allows, only when it allows some', () => {
+		expect(overrunText(10)).toBe('Allows 10 % more than the slicer’s time: this printer’s prints usually run that much over.');
+		expect(overrunText(0.4)).toBeNull();
+		expect(overrunText(-5)).toBeNull();
+		expect(overrunText(null)).toBeNull();
 	});
 });
 

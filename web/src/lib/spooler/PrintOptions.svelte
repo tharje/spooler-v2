@@ -14,7 +14,7 @@
 	import { ask } from './confirm.svelte';
 	import { queueCall } from './queue-api';
 	import { readySeconds, readyText, swatchInk } from './view';
-	import { planTimes, plannedText, type When } from './planned';
+	import { overrunText, planTimes, plannedText, type When } from './planned';
 	import type { PrinterFile } from './types';
 
 	const job = $derived(live.printJob);
@@ -51,9 +51,10 @@
 	let when = $state<When>('now');
 	let clockAt = $state('');
 	const plan = $derived(
-		when === 'now' || !p ? null : planTimes(when, clockAt, Date.now() / 1000, stats.time, readySeconds(p, leveling))
+		when === 'now' || !p ? null : planTimes(when, clockAt, Date.now() / 1000, stats.time, readySeconds(p, leveling), p.warmup?.overrun_pct)
 	);
 	const planError = $derived(plan && 'error' in plan ? plan.error : null);
+	const planOverrun = $derived(stats.time ? overrunText(p?.warmup?.overrun_pct) : null);
 	const planLine = $derived(
 		plan && !('error' in plan) && p ? plannedText({ ...p, planned: { ...plan, filename: '' } }) : null
 	);
@@ -302,6 +303,7 @@
 					<p class="text-xs text-warning" role="status">{planError}</p>
 				{:else if planLine}
 					<p class="text-sm" role="status">{planLine}</p>
+					{#if planOverrun}<p class="text-muted-foreground text-xs">{planOverrun}</p>{/if}
 				{/if}
 				<p class="text-muted-foreground text-xs">Clear the plate now: nobody needs to be at the printer when it starts. If the printer is used, offline or in error by then, the plan is called off and you get a notification.</p>
 			{:else if p?.planned}

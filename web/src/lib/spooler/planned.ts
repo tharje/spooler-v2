@@ -18,17 +18,40 @@ export function nextClock(hhmm: string, now: number): number | null {
 
 export type PlanTimes = { start_at: number; finish_at: number | null } | { error: string };
 
+/** The print's own time, counting how far this printer's prints usually run
+ *  over the slicer's estimate (#308). Never less: a printer whose prints finish
+ *  early still plans on the slicer's time, so a plan errs on finishing early. */
+function printTime(printS: number, overrunPct?: number | null): number {
+	return Math.round(printS * (1 + Math.max(0, overrunPct ?? 0) / 100));
+}
+
 /** When it starts and should be done. "at": the clock is the start; "by": the
- *  clock is the finish, less the print's time and getting ready. */
-export function planTimes(when: 'at' | 'by', hhmm: string, now: number, printS?: number | null, readyS?: number | null): PlanTimes {
+ *  clock is the finish, less the print's time (with the printer's usual
+ *  overrun) and getting ready. */
+export function planTimes(
+	when: 'at' | 'by',
+	hhmm: string,
+	now: number,
+	printS?: number | null,
+	readyS?: number | null,
+	overrunPct?: number | null
+): PlanTimes {
 	const clock = nextClock(hhmm, now);
 	if (clock == null) return { error: 'Pick a time.' };
 	const ready = readyS ?? 0;
-	if (when === 'at') return { start_at: clock, finish_at: printS ? clock + ready + printS : null };
-	if (!printS) return { error: 'This file has no time estimate, so it can’t be planned to finish by a time.' };
-	const start = clock - printS - ready;
+	const takes = printS ? printTime(printS, overrunPct) : null;
+	if (when === 'at') return { start_at: clock, finish_at: takes ? clock + ready + takes : null };
+	if (!takes) return { error: 'This file has no time estimate, so it can’t be planned to finish by a time.' };
+	const start = clock - takes - ready;
 	if (start < now + 60) return { error: 'Too soon: the print takes longer than that. Start it now, or pick a later time.' };
 	return { start_at: start, finish_at: clock };
+}
+
+/** The dialog's note when the plan allows for the printer's usual overrun. */
+export function overrunText(overrunPct?: number | null): string | null {
+	const pct = Math.round(overrunPct ?? 0);
+	if (pct <= 0) return null;
+	return `Allows ${pct} % more than the slicer’s time: this printer’s prints usually run that much over.`;
 }
 
 function clock(s: number, now: number): string {

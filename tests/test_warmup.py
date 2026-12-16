@@ -199,6 +199,38 @@ def test_prints_from_before_it_was_measured_are_left_out():
     assert warmup.learn(history, "cc1")["levelled"] == 510
 
 
+def _runs(printer_id, *pairs, pauses=None, end_state="complete"):
+    """History entries from (slicer estimate, what it took) pairs, oldest first."""
+    return [{"printer_id": printer_id, "estimated_time_s": est, "print_time_s": took,
+             "completed": end_state == "complete", "end_state": end_state, "pauses": pauses or []}
+            for est, took in pairs]
+
+
+def test_how_far_a_printers_prints_run_over_is_the_median_of_its_recent_ones():
+    # #313/#308: +10 %, +5 %, +20 % -> median +10 %
+    history = _runs("cc1", (3600, 3960), (3600, 3780), (3600, 4320)) + _runs("cc2", (1000, 900), (1000, 950), (1000, 980))
+    assert warmup.overrun(history, "cc1") == 10.0
+    assert warmup.overrun(history, "cc2") == -5.0      # finishing early is a figure too; the planner decides
+
+
+def test_only_completed_prints_without_a_pause_and_with_an_estimate_say_how_far_they_run_over():
+    history = (_runs("cc1", (3600, 3960), (3600, 3960), (3600, 3960))
+               + _runs("cc1", (3600, 9000), end_state="cancelled")
+               + _runs("cc1", (3600, 9000), pauses=[{"layer": 10}])
+               + _runs("cc1", (0, 9000), (None, 9000))
+               + _runs("cc1", (3600, 0)))
+    assert warmup.overrun(history, "cc1") == 10.0
+
+
+def test_fewer_than_three_prints_say_nothing_about_running_over():
+    assert warmup.overrun(_runs("cc1", (3600, 3960), (3600, 3960)), "cc1") is None
+
+
+def test_only_the_ten_newest_prints_say_how_far_it_runs_over():
+    history = _runs("cc1", *([(1000, 1500)] * 10)) + _runs("cc1", *([(1000, 1100)] * 10))
+    assert warmup.overrun(history, "cc1") == 10.0
+
+
 def test_a_start_of_one_kind_never_takes_the_other_kinds_time():
     learned = {"levelled": None, "plain": 100, "any": 100}
     assert warmup.expected(learned, True) is None       # only plain prints known: no guess for a levelled one
@@ -251,7 +283,16 @@ async def test_the_state_carries_the_learned_times_for_the_start_dialog(printer,
     _history(monkeypatch, _entries("pid1", 510, 498, 530))
     await printer._broadcast_state()
     await _settle()
-    assert _view(printer) == {"levelled": 510, "plain": None, "any": 510, "left_s": None, "finish_in_s": None}
+    assert _view(printer) == {"levelled": 510, "plain": None, "any": 510, "overrun_pct": None,
+                              "left_s": None, "finish_in_s": None}
+
+
+@pytest.mark.asyncio
+async def test_the_state_carries_how_far_the_printers_prints_run_over(printer, monkeypatch):
+    _history(monkeypatch, _runs("pid1", (3600, 3960), (3600, 3780), (3600, 4320)))
+    await printer._broadcast_state()
+    await _settle()
+    assert _view(printer)["overrun_pct"] == 10.0
 
 
 @pytest.mark.asyncio
