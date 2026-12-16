@@ -294,7 +294,7 @@ OrcaSlicer (2.3.2 or newer) can also add Spooler as a **Moonraker** printer. Orc
 1. Under Settings → **API access**, create a key for one printer: **Upload to the queue** to send files into that printer's queue, or **Send to a printer and start it** to send them straight to the printer.
 2. In Orca, add a physical printer with Host Type **Moonraker**, the host `<spooler>:8080` (no path) and that key.
 
-Make one key, and one printer in Orca, per printer and per choice. With a queue key, **Upload** puts the file in the **Inbox** for that printer and **Upload and print** puts it in its queue, to start once you confirm the plate is clear. With a direct key, **Upload** sends the file to the printer and **Upload and print** also starts it, refused while the printer is busy. G-code sent from the slicer to the printer is refused with every key. It works for every printer that reports its slots and can take files, whichever driver it comes from.
+Make one key, and one printer in Orca, per printer and per choice. With a queue key, **Upload** puts the file in the **Inbox** for that printer and **Upload and print** puts it in its queue, to start once you confirm the plate is clear. With a direct key, **Upload** sends the file to the printer and **Upload and print** also starts it, refused while the printer is busy or when a plugin's print-start check refuses it (`409` with the reason). G-code sent from the slicer to the printer is refused with every key. It works for every printer that reports its slots and can take files, whichever driver it comes from.
 
 ## Print requests
 

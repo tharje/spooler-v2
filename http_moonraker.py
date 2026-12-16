@@ -10,6 +10,7 @@ import http_common
 import job_queue
 import moonraker_host
 import printer_actions
+import plugins.checks as plugin_checks
 import slicer_upload
 import state
 import uploads
@@ -128,7 +129,12 @@ class MoonrakerMixin(HandlerBase):
                 return
             uploads.on_file_uploaded(printer.id, local_path, name)
             try:
-                sent = uploads.send(printer, local_path, name, start, f"{owner['name']} (slicer)", loop)
+                sent = uploads.send(
+                    printer, local_path, name, start, f"{owner['name']} (slicer)", loop,
+                    source="upload", permissions=set(api_tokens.scopes_of(owner)))
+            except plugin_checks.PrintStartBlocked as e:
+                self._json({"error": str(e)}, 409)
+                return
             except TimeoutError:
                 self._json({"error": "The printer did not take the file in time"}, 504)
                 return
@@ -172,9 +178,14 @@ class MoonrakerMixin(HandlerBase):
         async def start():
             # the same start as the printer page, attributed to the key in the history
             printer_actions.ACTOR.set(f"{owner['name']} (slicer)")
-            return await printer_actions.start_print(printer, str(body.get("filename") or ""))
+            return await printer_actions.start_print(
+                printer, str(body.get("filename") or ""), source="direct",
+                permissions=set(api_tokens.scopes_of(owner)))
         try:
             error = asyncio.run_coroutine_threadsafe(start(), loop).result(timeout=30)
+        except plugin_checks.PrintStartBlocked as e:
+            self._json({"error": str(e)}, 409)
+            return
         except TimeoutError:
             self._json({"error": "The printer did not answer in time"}, 504)
             return

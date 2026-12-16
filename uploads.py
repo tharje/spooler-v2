@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from persistence import DATA_DIR
+import plugins.checks as plugin_checks
 
 log = logging.getLogger(__name__)
 
@@ -151,12 +152,19 @@ def reserved(printer_id: str) -> Iterator[bool]:
                 _active.discard(printer_id)
 
 
-def send(printer, local_path: Path, name: str, start: bool, owner: str | None, loop) -> bool:
+def send(printer, local_path: Path, name: str, start: bool, owner: str | None, loop, *,
+         source: str = "upload", job_id: str | None = None, print_id: str | None = None,
+         permissions: set[str] | frozenset[str]) -> bool:
     """Upload a file to the printer on the event loop, and start it when
     `start`. A started print is attributed to `owner` in the history; a send
     that does not start (refused, failed, timed out or raised) clears that
     again, so the next print on the printer is never taken for this one's."""
     if start:
+        reason = plugin_checks.check_print_start_sync(
+            loop, printer_id=printer.id, source=source, job_id=job_id,
+            print_id=print_id, permissions=permissions)
+        if reason is not None:
+            raise plugin_checks.PrintStartBlocked(reason)
         printer.set_pending_print(owner=owner)  # sent directly, not a queue job
     ok = False
     fut = asyncio.run_coroutine_threadsafe(printer.upload_file(local_path, name, start), loop)

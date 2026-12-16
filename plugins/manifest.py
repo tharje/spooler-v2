@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import capabilities
+import users
 
 from . import signals
 from . import ui as ui_mod
@@ -31,7 +32,7 @@ ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}[a-z0-9]")
 MAX_NAME_LEN = 80
 
 REQUIRED_KEYS = ("id", "name", "version", "api_version")
-KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires", "settings", "ui"})
+KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires", "settings", "ui", "check"})
 #: Declared in the draft but accepted only in later rounds (reviewed separately).
 ROUND_TWO_KEYS = {"notify": "notification templates"}
 
@@ -103,6 +104,12 @@ class SettingsAction:
 
 
 @dataclass(frozen=True)
+class CheckSpec:
+    name: str
+    permission: str
+
+
+@dataclass(frozen=True)
 class SettingsSpec:
     schema: int
     groups: tuple[SettingsGroup, ...] = ()
@@ -133,6 +140,7 @@ class Manifest:
     directory: Path
     settings: SettingsSpec | None = None
     ui: ui_mod.UISpec = field(default_factory=ui_mod.UISpec)
+    checks: tuple[CheckSpec, ...] = ()
 
     @property
     def entry_path(self) -> Path:
@@ -147,6 +155,9 @@ class Manifest:
     def capability_requires(self) -> tuple[str, ...]:
         """The printer and file capabilities this one needs."""
         return tuple(r for r in self.requires if r.split(".", 1)[0] in ("printer", "file"))
+
+    def check(self, name: str) -> CheckSpec | None:
+        return next((c for c in self.checks if c.name == name), None)
 
 
 def load(directory: Path) -> Manifest:
@@ -202,6 +213,7 @@ def parse(raw: bytes, directory: Path) -> Manifest:
     requires = _requires(data.get("requires", []), plugin_id)
     settings = _settings(data["settings"], directory) if "settings" in data else None
     settings_actions = {a.key for a in settings.actions} if settings is not None else set()
+    checks = _checks(data.get("check", []), directory)
     try:
         ui = ui_mod.parse_manifest_ui(data.get("ui", []), settings_actions, directory)
     except ui_mod.UIError as e:
@@ -209,7 +221,7 @@ def parse(raw: bytes, directory: Path) -> Manifest:
 
     return Manifest(id=plugin_id, name=name, version=version, api_version=api_version,
                     entry=entry, requires=requires, directory=directory, settings=settings,
-                    ui=ui)
+                    ui=ui, checks=checks)
 
 
 def _refuse_unknown_keys(data: dict, directory: Path) -> None:
@@ -276,6 +288,36 @@ def _requires(value, plugin_id: str) -> tuple[str, ...]:
             raise PluginError(
                 f"requires entry {name!r} must be a printer/file capability or 'plugin:<id>'")
         out.append(name)
+    return tuple(out)
+
+
+# ── [[check]] ────────────────────────────────────────────────────────────────
+
+def _checks(raw, directory: Path) -> tuple[CheckSpec, ...]:
+    where = f"{directory / MANIFEST_NAME} [[check]]"
+    if not isinstance(raw, list):
+        raise PluginError(f"{where} must be a list of tables")
+    out: list[CheckSpec] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise PluginError(f"{where} must contain tables")
+        _only_keys(item, {"name", "permission"}, where)
+        name = item.get("name")
+        if name is None:
+            raise PluginError(f"{where} needs a name")
+        if not isinstance(name, str) or name not in signals.CHECKS:
+            known = ", ".join(sorted(signals.CHECKS))
+            raise PluginError(f"{where}: unknown check {name!r}; known checks: {known}")
+        if name in seen:
+            raise PluginError(f"{where}: duplicate check {name!r}")
+        seen.add(name)
+        permission = item.get("permission")
+        if not isinstance(permission, str) or permission not in users.PERMISSION_KEYS:
+            raise PluginError(
+                f"{where}.permission: unknown permission {permission!r}; must be one of "
+                f"{', '.join(users.PERMISSION_KEYS)}")
+        out.append(CheckSpec(name=name, permission=permission))
     return tuple(out)
 
 
