@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer } from './types';
-import { isMoonrakerKey, printerChoices } from './slicerKeys';
+import { cameraUrls, isMoonrakerKey, printerChoices } from './slicerKeys';
 
 const printer = (id: string, name: string, capabilities: string[]) => ({ id, name, capabilities }) as unknown as Printer;
 const printers = { a: printer('a', 'CC2', ['upload', 'canvas_records']), b: printer('b', 'Plugin printer', []) };
@@ -21,8 +21,36 @@ describe('printerChoices', () => {
 		]);
 	});
 
-	it('offers no printer for other keys', () => {
-		expect(printerChoices(printers, 'read')).toEqual([]);
+	it('lets a reading key cover all printers or just one, for a camera (#149)', () => {
+		for (const scope of ['read', 'write'])
+			expect(printerChoices(printers, scope)).toEqual([
+				{ id: '', name: 'All printers', disabled: false },
+				{ id: 'a', name: 'CC2', disabled: false },
+				{ id: 'b', name: 'Plugin printer', disabled: false }
+			]);
+	});
+
+	it('offers no printer for a request key', () => {
+		expect(printerChoices(printers, 'requests')).toEqual([]);
+	});
+});
+
+describe('cameraUrls', () => {
+	const origin = 'https://spooler.local';
+	it('gives the camera address of each printer a reading key covers', () => {
+		expect(cameraUrls(origin, { scope: 'read', printers: ['a'] }, printers)).toEqual([
+			{ name: 'CC2', url: 'https://spooler.local/api/camera/a' }
+		]);
+		expect(cameraUrls(origin, { scope: 'write', printers: '*' }, printers).map((c) => c.name)).toEqual(['CC2', 'Plugin printer']);
+	});
+
+	it('gives none for a key that cannot read cameras', () => {
+		expect(cameraUrls(origin, { scope: 'upload', printers: ['a'] }, printers)).toEqual([]);
+	});
+
+	it('escapes a printer id in the address', () => {
+		const odd = { 'x y': printer('x y', 'Odd', []) };
+		expect(cameraUrls(origin, { scope: 'read', printers: ['x y'] }, odd)[0].url).toBe('https://spooler.local/api/camera/x%20y');
 	});
 });
 

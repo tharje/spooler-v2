@@ -2,10 +2,12 @@
 Authentication: sessions, password verification, rate limiting.
 """
 
+import base64
 import json
 import os
 import secrets
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -125,6 +127,64 @@ def _auth_ok(handler) -> bool:
         return True
     token = _parse_sid(handler.headers.get("Cookie", ""))
     return _validate_session(token)
+
+
+@dataclass(frozen=True)
+class CameraReader:
+    """Who reads a camera or a print's snapshot (#149): login off ("open"), a
+    browser session, an API key sent as the HTTP Basic password ("key"), or
+    nobody ("refused", with the status to answer and whether to ask for
+    Basic credentials)."""
+    kind: str
+    key: dict | None = None
+    status: int = 0
+    challenge: bool = False
+
+
+def _basic_password(header: str) -> str | None:
+    """The password of an `Authorization: Basic …` header, or None when it is
+    malformed. The user name is not used."""
+    try:
+        raw = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    _user, sep, password = raw.partition(":")
+    return password if sep and password else None
+
+
+def camera_reader(handler) -> CameraReader:
+    """Resolve a camera or snapshot read to a reader. Only those two routes
+    call this: anywhere else a Basic key is no credential at all.
+
+    A browser session counts as before. Without one, an API key may come as the
+    Basic password (Home Assistant's camera can send a user name and password,
+    not a bearer header), checked with the key store and its failed-attempt
+    guard while API access (external_api) is on. A request that brought no
+    credential, or a bad one, is asked for Basic credentials; the browser app's
+    own expired session is not, so it never pops a password dialog."""
+    import api_tokens
+    from features import is_enabled
+    if not AUTH_ENABLED:
+        return CameraReader("open")
+    cookie = _parse_sid(handler.headers.get("Cookie", ""))
+    if _validate_session(cookie):
+        return CameraReader("session")
+    header = handler.headers.get("Authorization", "") or ""
+    if not header:
+        return CameraReader("refused", status=401, challenge=not cookie)
+    client = handler.client_address[0]
+    if header[:6].lower() != "basic ":
+        return CameraReader("refused", status=401, challenge=True)
+    if api_tokens.is_blocked(client):
+        return CameraReader("refused", status=429)
+    if not is_enabled("external_api"):
+        return CameraReader("refused", status=401, challenge=True)
+    password = _basic_password(header)
+    record = api_tokens.verify(password) if password else None
+    if record is None:
+        api_tokens.record_failure(client)
+        return CameraReader("refused", status=401, challenge=True)
+    return CameraReader("key", key=record)
 
 
 def current_user(handler) -> str:
