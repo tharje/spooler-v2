@@ -54,7 +54,7 @@ export function overrunText(overrunPct?: number | null): string | null {
 	return `Allows ${pct} % more than the slicer’s time: this printer’s prints usually run that much over.`;
 }
 
-function clock(s: number, now: number): string {
+export function formatClock(s: number, now: number): string {
 	const d = new Date(s * 1000);
 	const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
 	const ahead = Math.round((day(d) - day(new Date(now * 1000))) / 86_400_000);
@@ -68,6 +68,6 @@ function clock(s: number, now: number): string {
 export function plannedText(p: Printer, now = Date.now() / 1000): string | null {
 	const plan = p.planned;
 	if (!plan) return null;
-	const done = plan.finish_at ? ` · done ~${clock(plan.finish_at, now)}` : '';
-	return `Starts ${clock(plan.start_at, now)}${done}`;
+	const done = plan.finish_at ? ` · done ~${formatClock(plan.finish_at, now)}` : '';
+	return `Starts ${formatClock(plan.start_at, now)}${done}`;
 }

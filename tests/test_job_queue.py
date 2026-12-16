@@ -1069,3 +1069,133 @@ def test_the_list_says_which_free_printer_a_waiting_job_can_start_on(tmp_path):
     assert ready_on["a.gcode"] is None          # already the ready one
     assert job_queue.get_job(c1["id"]).get("ready_on") is None    # not stored
     assert c2["id"]
+
+
+# ── queue job time windows (#327) ──────────────────────────────────────────
+
+class WarmPrinter(FakePrinter):
+    def __init__(self, id, warmup=300, **kw):
+        super().__init__(id, **kw)
+        self.warmup = warmup
+
+    def to_dict(self):
+        return {"state": self._state, "warmup": {"any": self.warmup,
+                                                 "levelled": None, "plain": None,
+                                                 "left_s": None, "finish_in_s": None}}
+
+
+def _edit_job(job_id, **fields):
+    with job_queue._lock:
+        jobs = job_queue._load()
+        job = next(j for j in jobs if j["id"] == job_id)
+        job.update(fields)
+        job_queue._save(jobs)
+
+
+def test_a_job_has_optional_time_bounds_that_are_null_when_unset(tmp_path):
+    plain = job_queue.add_job(_gcode(tmp_path, "a.gcode"), "a.gcode", {})
+    assert plain["not_before"] is None and plain["finish_by"] is None
+    start, finish = 2_000_000_000.0, 2_000_003_600.0
+    timed = job_queue.add_job(_gcode(tmp_path, "b.gcode"), "b.gcode",
+                              {"not_before": start, "finish_by": finish})
+    assert timed["not_before"] == start and timed["finish_by"] == finish
+    assert job_queue.list_jobs()[1]["not_before"] == start
+    assert job_queue.update_job(timed["id"], {"not_before": "", "finish_by": None})["not_before"] is None
+    for bad in ("soon", float("nan"), float("inf"), 1.0):
+        with pytest.raises(job_queue.QueueError):
+            job_queue.add_job(_gcode(tmp_path, "bad.gcode"), "bad.gcode", {"not_before": bad})
+
+
+def test_an_older_job_without_the_time_fields_reads_them_as_null(tmp_path):
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {})
+    with job_queue._lock:
+        jobs = job_queue._load()
+        jobs[0].pop("not_before")
+        jobs[0].pop("finish_by")
+        job_queue._save(jobs)
+    listed = job_queue.list_jobs()[0]
+    assert listed["not_before"] is None and listed["finish_by"] is None
+
+
+def test_assign_ready_jobs_waits_for_not_before(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    state.printers["p1"] = FakePrinter("p1")
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"not_before": now[0] + 100})
+    job_queue.assign_ready_jobs()
+    assert job_queue.get_job(job["id"])["status"] == "queued"
+    now[0] += 100
+    job_queue.assign_ready_jobs()
+    assert job_queue.get_job(job["id"])["status"] == "assigned"
+
+
+def test_finish_by_holds_a_job_until_its_latest_start_with_the_printers_warmup(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    state.printers["p1"] = WarmPrinter("p1", warmup=300)
+    finish = now[0] + 4000
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"finish_by": finish})
+    _edit_job(job["id"], print_info={"print_time": 3600})
+    # 1 h print + 5 min getting ready = 65 min; latest start is finish - 3900 s.
+    assert job_queue.start_after(job_queue.get_job(job["id"]), state.printers["p1"]) == finish - 3900
+    now[0] = finish - 3901
+    job_queue.assign_ready_jobs()
+    assert job_queue.get_job(job["id"])["status"] == "queued"
+    now[0] = finish - 3900
+    job_queue.assign_ready_jobs()
+    assert job_queue.get_job(job["id"])["status"] == "assigned"
+
+
+def test_start_after_takes_the_later_of_both_bounds_and_counts_each_copy(tmp_path):
+    state.printers["p1"] = WarmPrinter("p1", warmup=60)
+    base = {"print_info": {"print_time": 600}, "quantity": 2, "not_before": 1000.0}
+    # two copies x (600 + 60) = 1320 s after a 5000 s finish-by -> 3680; not-before 1000 loses.
+    p = state.printers["p1"]
+    assert job_queue.start_after(dict(base, finish_by=5000.0), p) == 5000 - 1320
+    assert job_queue.start_after(dict(base, finish_by=5000.0, not_before=4000.0), p) == 4000
+    assert job_queue.start_after(dict(base, finish_by=None), p) == 1000.0
+    assert job_queue.start_after(dict(base, finish_by=None, not_before=None), p) is None
+
+
+def test_a_waiting_job_held_back_is_not_offered_as_ready_on_a_free_printer(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    state.printers["p1"] = FakePrinter("p1")
+    assigned = job_queue.add_job(_gcode(tmp_path, "ready.gcode"), "ready.gcode", {})
+    held = job_queue.add_job(_gcode(tmp_path, "held.gcode"), "held.gcode",
+                             {"not_before": now[0] + 100})
+    job_queue.assign_ready_jobs()             # ready gets p1; held waits
+    assert job_queue.get_job(assigned["id"])["status"] == "assigned"
+    jobs = job_queue.list_jobs()
+    assert next(j for j in jobs if j["id"] == held["id"])["ready_on"] is None
+    now[0] += 100
+    jobs = job_queue.list_jobs()
+    assert next(j for j in jobs if j["id"] == held["id"])["ready_on"] == "p1"
+
+
+def test_update_job_can_set_and_clear_the_time_bounds_and_reassigns(tmp_path, monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(job_queue.time, "time", lambda: now[0])
+    state.printers["p1"] = FakePrinter("p1")
+    job = job_queue.add_job(_gcode(tmp_path), "a.gcode", {"not_before": now[0] + 100})
+    job_queue.assign_ready_jobs()
+    assert job_queue.get_job(job["id"])["status"] == "queued"
+    updated = job_queue.update_job(job["id"], {"not_before": None})
+    assert updated["not_before"] is None and updated["status"] == "assigned"
+    moved = job_queue.update_job(job["id"], {"not_before": now[0] + 100})
+    assert moved["status"] == "queued" and moved["assigned_printer_id"] is None
+
+
+def test_the_queue_schedule_respects_time_bounds():
+    printers = [{"id": "p1", "printer_type": "cc1", "state": "idle",
+                 "warmup": {"any": 100}}]
+    held = {"id": "a", "status": "queued", "printer_type": "cc1", "printer_id": None,
+            "assigned_printer_id": None, "print_info": {"print_time": 100}, "quantity": 1,
+            "not_before": 500.0, "finish_by": None}
+    out = job_queue.schedule([held], printers, now=100.0)
+    assert out["a"]["start"] == 500.0
+    assert out["a"]["end"] == 700.0
+    by = dict(held, not_before=None, finish_by=900.0)
+    out = job_queue.schedule([by], printers, now=100.0)
+    # 100 s print + 100 s warm-up: latest start 700, end 900.
+    assert out["a"]["start"] == 700.0 and out["a"]["end"] == 900.0

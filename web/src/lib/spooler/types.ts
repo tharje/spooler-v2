@@ -159,6 +159,10 @@ export type QueueJob = {
 	quantity?: number;
 	priority?: number;
 	due?: number | null;
+	/** Earliest time the queue may hand this job to a printer (#327). */
+	not_before?: number | null;
+	/** Time it should be finished by (#327); the queue holds it until the latest start. */
+	finish_by?: number | null;
 	project?: string | null;
 	reference?: string | null;
 	note?: string | null;

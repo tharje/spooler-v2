@@ -8,6 +8,10 @@ import {
 	dueToInput,
 	infoText,
 	jobMaterials,
+	jobSeconds,
+	jobStartAfter,
+	jobTimeText,
+	timeBoundsText,
 	listSections,
 	finishAt,
 	priorityLevel,
@@ -245,5 +249,64 @@ describe('readyPrinterFor', () => {
 	});
 	it('is null for a job that is not waiting', () => {
 		expect(readyPrinterFor({ ...ready, ready_on: 'cc1' }, [ready])).toBeNull();
+	});
+});
+
+
+describe('queue job time bounds (#327)', () => {
+	const at = (h: number, m: number, dayOffset = 0) => new Date(2026, 11, 16 + dayOffset, h, m, 0, 0).getTime() / 1000;
+	const now = at(14, 0);
+	const clock = (s: number) => new Date(s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const printers = { cc1: { id: 'cc1', printer_type: 'cc1', warmup: { any: 300, finish_in_s: null } } };
+	const timed = (over: Partial<QueueJob> = {}) => job({ id: 'a', print_info: { print_time: 3600 }, ...over });
+
+	it('holds a job until not_before, and after that shows when it starts', () => {
+		const j = timed({ not_before: at(16, 30) });
+		expect(jobTimeText(j, printers, now)).toEqual({ text: `Starts ${clock(at(16, 30))}`, late: false });
+		expect(jobTimeText(timed({ not_before: at(16, 30, 1) }), printers, now)).toEqual({
+			text: `Starts tomorrow ${clock(at(16, 30, 1))}`, late: false
+		});
+	});
+
+	it('works finish_by back through the print and the printer warm-up, in the planned-start wording', () => {
+		const finish = at(16, 0);
+		const j = timed({ finish_by: finish });
+		const start = finish - 3600 - 300;
+		expect(jobStartAfter(j, printers.cc1)).toBe(start);
+		expect(jobTimeText(j, printers, now)).toEqual({
+			text: `Starts ${clock(start)} · done ~${clock(finish)}`, late: false
+		});
+		expect(jobTimeText(j, printers, start + 1)).toEqual({
+			text: `Late · Starts ${clock(start)} · done ~${clock(finish)}`, late: true
+		});
+	});
+
+	it('takes the later of both bounds and counts every copy', () => {
+		const finish = at(16, 0);
+		const j = timed({ finish_by: finish, quantity: 2 });
+		expect(jobSeconds(j, printers.cc1)).toBe(2 * (3600 + 300));
+		expect(jobStartAfter(j, printers.cc1)).toBe(finish - 2 * 3900);
+		const both = timed({ not_before: at(15, 0), finish_by: finish });
+		expect(jobStartAfter(both, printers.cc1)).toBe(at(15, 0));
+		expect(timeBoundsText(at(15, 0), finish, now)).toBe(`Starts ${clock(at(15, 0))} · done ~${clock(finish)}`);
+	});
+
+	it('shows the chosen bounds in the add-to-queue dialog without a file estimate', () => {
+		expect(timeBoundsText(at(5, 42, 1), null, now)).toBe(`Starts tomorrow ${clock(at(5, 42, 1))}`);
+		expect(timeBoundsText(null, at(16, 0), now)).toBe(`done ~${clock(at(16, 0))}`);
+		expect(timeBoundsText(null, null, now)).toBeNull();
+	});
+
+	it('delays the queue schedule until not_before or the latest finish_by start', () => {
+		const nowMs = 2_000_000_000_000;
+		const nowS = nowMs / 1000;
+		const held = timed({ not_before: nowS + 100 });
+		const r = queueSchedule([held], printers, nowMs);
+		expect(r.jobs.a.end).toBe((nowS + 100 + 3600 + 300) * 1000);
+
+		const finish = nowS + 5000;
+		const by = timed({ finish_by: finish });
+		const r2 = queueSchedule([by], printers, nowMs);
+		expect(r2.jobs.a.end).toBe(finish * 1000);
 	});
 });

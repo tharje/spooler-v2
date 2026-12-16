@@ -17,7 +17,7 @@
 	import type { QueueJob } from './types';
 	import {
 		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canWriteNote, dueFromInput, dueText, dueToInput, finishAt,
-		infoText, isWaiting, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule,
+		infoText, isWaiting, jobTimeText, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule,
 		readyPrinterFor
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
@@ -51,6 +51,7 @@
 	const info = $derived(infoText(j));
 	const tools = $derived(usedTools(j));
 	const due = $derived(dueText(j, live.now * 1000));
+	const times = $derived(jobTimeText(j, live.printers, live.now));
 	const added = $derived(addedText(j));
 	const at = $derived(plan.jobs[j.id]);
 	const eta = $derived(at?.end ? finishAt(at.end, live.now * 1000) + (j.status === 'queued' && !j.printer_id ? ` on ${printerName(at.printer, live.printers)}` : '') : '');
@@ -91,6 +92,8 @@
 	let project = $state('');
 	let reference = $state('');
 	let dueIn = $state('');
+	let notBeforeIn = $state('');
+	let finishByIn = $state('');
 	let priority = $state('0');
 	let tie = $state('');
 	let noteEl = $state<HTMLTextAreaElement | null>(null);
@@ -102,6 +105,8 @@
 		project = j.project ?? '';
 		reference = j.reference ?? '';
 		dueIn = dueToInput(j.due);
+		notBeforeIn = dueToInput(j.not_before);
+		finishByIn = dueToInput(j.finish_by);
 		priority = String(priorityLevel(j.priority));
 		tie = j.printer_id ?? '';
 		editing = true;
@@ -114,7 +119,9 @@
 		if (canTie && tie !== (j.printer_id ?? '')) {
 			if (!(await patchJob(j.id, { printer_id: tie }))) return;
 		}
-		if (await patchJob(j.id, { note, project, reference, due: dueFromInput(dueIn) })) editing = false;
+		const patch = { note, project, reference, due: dueFromInput(dueIn),
+			...(waiting ? { not_before: dueFromInput(notBeforeIn), finish_by: dueFromInput(finishByIn) } : {}) };
+		if (await patchJob(j.id, patch)) editing = false;
 	}
 
 	async function cancel() {
@@ -179,6 +186,7 @@
 			{/if}
 			{#if eta}<div class="text-muted-foreground text-xs">{eta}</div>{/if}
 			{#if due}<div class="text-xs {due.late ? 'text-danger' : 'text-muted-foreground'}">{due.text}</div>{/if}
+			{#if times}<div class="text-xs {times.late ? 'text-danger' : 'text-muted-foreground'}">{times.text}</div>{/if}
 			{#if added}<div class="text-muted-foreground text-xs">{added}</div>{/if}
 			{#if j.error}<div class="text-danger text-xs">{j.error}</div>{/if}
 			{#if j.filament_warning}<div class="text-warning flex items-center gap-1 text-xs"><TriangleAlert class="size-3.5" />{j.filament_warning}</div>{/if}
@@ -209,6 +217,12 @@
 						</div>
 					{/if}
 				</div>
+				{#if waiting}
+					<div class="grid grid-cols-2 gap-2">
+						<div class="grid gap-1"><Label for="nb-{j.id}" class="text-xs">Not before</Label><Input id="nb-{j.id}" type="datetime-local" title="The queue won't hand this job to a printer before this time" bind:value={notBeforeIn} /></div>
+						<div class="grid gap-1"><Label for="fb-{j.id}" class="text-xs">Finish by</Label><Input id="fb-{j.id}" type="datetime-local" title="The queue waits until the latest start for this finish time" bind:value={finishByIn} /></div>
+					</div>
+				{/if}
 				{#if canTie}
 					<div class="grid gap-1">
 						<Label class="text-xs">Printer</Label>

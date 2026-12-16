@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import asyncio
 import json
 import logging
+import math
 import re
 import shutil
 import threading
@@ -61,7 +62,8 @@ PROJECT_MAX = 40
 # They follow the print into its history entry (reference is the history's own
 # "Reference number", e.g. an order number; result is the person's own verdict
 # on the print, "ok" or "failed", whatever the printer said).
-LABEL_FIELDS = ("note", "project", "reference", "result", "due", "inbox")
+LABEL_FIELDS = ("note", "project", "reference", "result", "due", "inbox",
+                "not_before", "finish_by")
 RESULTS = ("ok", "failed")
 # A job with a due date (epoch seconds) gets its priority from the time left:
 # slack = due - now - its print time. Under a day Urgent, under three days High,
@@ -78,9 +80,15 @@ class QueueError(Exception):
 
 def _load() -> list:
     try:
-        return json.loads(QUEUE_FILE.read_text())
+        jobs = json.loads(QUEUE_FILE.read_text())
     except Exception:
         return []
+    if isinstance(jobs, list):
+        for job in jobs:
+            if isinstance(job, dict):
+                job.setdefault("not_before", None)
+                job.setdefault("finish_by", None)
+    return jobs
 
 
 def _save(jobs: list) -> None:
@@ -194,9 +202,11 @@ def _mark_ready_on(jobs: list) -> None:
     when there is none. Only in the list, never saved."""
     free = [state.printers[j["assigned_printer_id"]] for j in jobs
             if j["status"] == "assigned" and j["assigned_printer_id"] in state.printers]
+    now = time.time()
     for j in jobs:
         if j["status"] == "queued":
-            j["ready_on"] = None if j.get("inbox") else next((p.id for p in free if _matches(j, p)), None)
+            j["ready_on"] = None if j.get("inbox") else next(
+                (p.id for p in free if _matches(j, p) and _can_start_at(j, p, now)), None)
 
 
 _BUSY_STATES = ("preparing", "printing", "pausing", "paused", "stopping")
@@ -220,6 +230,7 @@ def schedule(jobs: list, printers: list, now: float) -> dict:
         free[p["id"]] = now + (float(p.get("time_remaining") or 0) if busy else 0)
         types[p["id"]] = p.get("printer_type")
     unsure = {pid: False for pid in free}
+    by_id = {p["id"]: p for p in printers}
     out: dict = {}
     for j in jobs:
         pid = j.get("assigned_printer_id")
@@ -236,12 +247,17 @@ def schedule(jobs: list, printers: list, now: float) -> dict:
         usable = [pid for pid in ids if pid in free]
         if not usable:
             continue
-        pid = min(usable, key=lambda i: free[i])
-        start = None if unsure[pid] else free[pid]
-        secs = ((j.get("print_info") or {}).get("print_time") or 0) * (j.get("quantity") or 1)
+        def begin(pid: str, job: dict = j) -> float:
+            after = start_after(job, by_id[pid])
+            return max(free[pid], after or 0.0)
+        pid = min(usable, key=lambda i: (begin(i), i))
+        start_at = begin(pid)
+        start = None if unsure[pid] else start_at
+        print_time = ((j.get("print_info") or {}).get("print_time") or 0)
+        secs = job_seconds(j, by_id[pid]) if print_time else 0
         if not secs:
             unsure[pid] = True
-        free[pid] += secs
+        free[pid] = start_at + secs
         out[j["id"]] = {"printer": pid, "start": start, "end": None if unsure[pid] else free[pid]}
     return out
 
@@ -570,6 +586,62 @@ def clean_due(value) -> float | None:
     return due
 
 
+def clean_job_time(value, label: str) -> float | None:
+    """An optional queue time bound (epoch seconds), or None to clear it."""
+    if value in (None, ""):
+        return None
+    try:
+        stamp = float(value)
+    except (TypeError, ValueError):
+        raise QueueError(f"The {label} time must be a time in seconds.")
+    if not math.isfinite(stamp) or not 946684800 <= stamp <= 4102444800:
+        raise QueueError(f"The {label} time is not a sensible date.")
+    return stamp
+
+
+def _warmup_seconds(printer) -> float:
+    """The printer's learned warm-up in seconds (state.warmups.any), or 0."""
+    if printer is None:
+        return 0.0
+    try:
+        data = printer if isinstance(printer, dict) else printer.to_dict()
+        warm = (data.get("warmup") or {}).get("any")
+    except Exception:
+        return 0.0
+    try:
+        return max(0.0, float(warm or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def job_seconds(job: dict, printer=None) -> float:
+    """How long this job occupies its printer: every copy's print time plus
+    the printer's learned warm-up before each copy (#315, #327)."""
+    try:
+        print_time = max(0.0, float((job.get("print_info") or {}).get("print_time") or 0))
+    except (TypeError, ValueError):
+        print_time = 0.0
+    copies = max(1, int(job.get("quantity") or 1))
+    return (print_time + _warmup_seconds(printer)) * copies
+
+
+def start_after(job: dict, printer=None) -> float | None:
+    """The earliest epoch this job may be handed to `printer`: not_before, or
+    finish_by less the print time and learned warm-up (#327); with both, the
+    later. None when neither time is set."""
+    bounds = []
+    if job.get("not_before") is not None:
+        bounds.append(float(job["not_before"]))
+    if job.get("finish_by") is not None:
+        bounds.append(float(job["finish_by"]) - job_seconds(job, printer))
+    return max(bounds) if bounds else None
+
+
+def _can_start_at(job: dict, printer, now: float) -> bool:
+    when = start_after(job, printer)
+    return when is None or now >= when
+
+
 def due_priority(job: dict, now: float) -> int | None:
     """The priority a job's due date gives it (None: it has none). Pure."""
     due = job.get("due")
@@ -665,6 +737,8 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
         "due": clean_due(requirements.get("due")),
+        "not_before": clean_job_time(requirements.get("not_before"), "not-before"),
+        "finish_by": clean_job_time(requirements.get("finish_by"), "finish-by"),
         "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
@@ -708,6 +782,8 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
         "due": clean_due(requirements.get("due")),
+        "not_before": clean_job_time(requirements.get("not_before"), "not-before"),
+        "finish_by": clean_job_time(requirements.get("finish_by"), "finish-by"),
         "inbox": bool(requirements.get("inbox")),
         "error": None,
     }
@@ -755,15 +831,28 @@ def update_job(job_id: str, changes: dict) -> dict:
                     job["due"] = clean_due(changes["due"])
                     if job["due"] and job["status"] in ("queued", "assigned"):
                         job["priority"] = due_priority(job, time.time())
+                schedule_changed = bool({"not_before", "finish_by"} & set(changes))
+                if schedule_changed:
+                    if job["status"] not in ("queued", "assigned"):
+                        raise QueueError("The queue times can only be changed while the job is waiting.")
+                    if "not_before" in changes:
+                        job["not_before"] = clean_job_time(changes["not_before"], "not-before")
+                    if "finish_by" in changes:
+                        job["finish_by"] = clean_job_time(changes["finish_by"], "finish-by")
                 if "result" in changes:
                     if job["status"] not in FINISHED:
                         raise QueueError("Only a finished print can be marked OK or failed.")
                     job["result"] = clean_result(changes["result"])
                 if changes and set(changes) <= set(LABEL_FIELDS):
+                    if schedule_changed and job["status"] == "assigned":
+                        printer = state.printers.get(job.get("assigned_printer_id"))
+                        if not _can_start_at(job, printer, time.time()):
+                            job["status"] = "queued"
+                            job["assigned_printer_id"] = None
                     _save(jobs)
                     if job.get("history_id"):
                         update_history_entry(job["history_id"], _history_labels(job))
-                    return job
+                    break
                 if job["status"] not in ("queued", "assigned") and changes.get("status") != "cancelled":
                     raise QueueError("That job is no longer in the queue.")
                 if "printer_id" in changes:
@@ -782,6 +871,9 @@ def update_job(job_id: str, changes: dict) -> dict:
             raise QueueError("Job not found.")
     if "printer_id" in changes:
         assign_ready_jobs()     # its new printer may be free for it, its old one gets the next job
+        return get_job(job_id) or job
+    if {"not_before", "finish_by"} & set(changes):
+        assign_ready_jobs()     # clearing a bound or waiting out the pause can make it ready now
         return get_job(job_id) or job
     return job
 
@@ -877,7 +969,8 @@ def print_again(job_id: str, owner: str | None = None) -> dict:
     if old["status"] not in FINISHED:
         raise QueueError("That job is still in the queue.")
     requirements = {k: old.get(k) for k in ("printer_type", "printer_id", "material", "colour",
-                                              "note", "project", "reference", "due")}
+                                              "note", "project", "reference", "due",
+                                              "not_before", "finish_by")}
     requirements.update(quantity=1, priority=old.get("priority", 0), owner=owner or old.get("owner"))
     if old.get("source") == "printer_file":
         return add_existing_job(old["printer_id"], old["filename"], requirements)
@@ -950,8 +1043,9 @@ def _matches(job: dict, printer) -> bool:
     return _model_matches(job["gcode_printer_model"], printer.printer_type)
 
 
-def _best_printer_for(job: dict, available: list) -> "PrinterConnection | None":
-    candidates = [p for p in available if _matches(job, p)]
+def _best_printer_for(job: dict, available: list, now: float | None = None) -> "PrinterConnection | None":
+    now = time.time() if now is None else now
+    candidates = [p for p in available if _matches(job, p) and _can_start_at(job, p, now)]
     if not candidates:
         return None
     material = (job["material"] or "").lower()
@@ -979,8 +1073,9 @@ def assign_ready_jobs() -> None:
         if not available:
             return
         changed = False
+        now = time.time()
         for job in _queue_order(jobs):
-            printer = _best_printer_for(job, available)
+            printer = _best_printer_for(job, available, now)
             if printer is not None:
                 job["status"] = "assigned"
                 job["assigned_printer_id"] = printer.id

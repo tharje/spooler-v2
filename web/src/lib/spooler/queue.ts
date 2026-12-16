@@ -2,6 +2,7 @@
 // filters, the texts on a job card, and how jobs split into the list's
 // sections and the board's columns. Pure, so it is tested on its own.
 import type { QueueJob, QueueTool } from './types';
+import { formatClock } from './planned';
 
 /** Only what the queue reads from a printer. */
 export type QueuePrinter = {
@@ -58,6 +59,57 @@ export function dueFromInput(v: string): number | null {
 	const t = v ? new Date(v).getTime() : NaN;
 	return isNaN(t) ? null : Math.round(t / 1000);
 }
+/** How long this printer takes to get ready, or 0 before it learned one. */
+export function warmupSeconds(p?: QueuePrinter | null): number {
+	return Math.max(0, p?.warmup?.any ?? 0);
+}
+
+/** How long this job occupies its printer: every copy's print time plus the
+ *  printer's learned warm-up before each copy (#315, #327). */
+export function jobSeconds(j: QueueJob, p?: QueuePrinter | null): number {
+	const print = j.print_info?.print_time || 0;
+	return (print + warmupSeconds(p)) * Math.max(1, j.quantity || 1);
+}
+
+/** Earliest epoch the queue may hand this job to this printer: not_before, or
+ *  finish_by less the print time and learned warm-up; with both, the later. */
+export function jobStartAfter(j: QueueJob, p?: QueuePrinter | null): number | null {
+	const bounds: number[] = [];
+	if (j.not_before != null) bounds.push(j.not_before);
+	if (j.finish_by != null) bounds.push(j.finish_by - jobSeconds(j, p));
+	return bounds.length ? Math.max(...bounds) : null;
+}
+
+function printerForJob(j: QueueJob, printers: Printers): QueuePrinter | undefined {
+	if (j.assigned_printer_id) return printers[j.assigned_printer_id];
+	if (j.printer_id) return printers[j.printer_id];
+	const fits = Object.values(printers).filter((p) => !j.printer_type || p.printer_type === j.printer_type);
+	return fits.sort((a, b) => warmupSeconds(a) - warmupSeconds(b))[0];
+}
+
+/** Selected clock bounds, in the planned-start wording: "Starts 05:42 · done ~16:00". */
+export function timeBoundsText(notBefore?: number | null, finishBy?: number | null, now = Date.now() / 1000): string | null {
+	const bits: string[] = [];
+	if (notBefore != null) bits.push(`Starts ${formatClock(notBefore, now)}`);
+	if (finishBy != null) bits.push(`done ~${formatClock(finishBy, now)}`);
+	return bits.length ? bits.join(' · ') : null;
+}
+
+/** The queue card's time line for not_before/finish_by (#327), in the same
+ *  wording as the planned-start line; "Late · …" once a waiting job's latest
+ *  start for finish_by has passed. */
+export function jobTimeText(j: QueueJob, printers: Printers, now = Date.now() / 1000): { text: string; late: boolean } | null {
+	if (j.not_before == null && j.finish_by == null) return null;
+	const p = printerForJob(j, printers);
+	const start = jobStartAfter(j, p);
+	const bits: string[] = [];
+	if (start != null) bits.push(`Starts ${formatClock(start, now)}`);
+	if (j.finish_by != null) bits.push(`done ~${formatClock(j.finish_by, now)}`);
+	const waiting = j.status === 'queued' || j.status === 'assigned';
+	const late = j.finish_by != null && waiting && start != null && now > start;
+	return { text: `${late ? 'Late · ' : ''}${bits.join(' · ')}`, late };
+}
+
 /** "Due Tue 8 Dec, 14:30", and whether it is late. */
 export function dueText(j: QueueJob, now = Date.now()): { text: string; late: boolean } | null {
 	if (!j.due) return null;
@@ -102,7 +154,8 @@ export function queueSchedule(jobs: QueueJob[], printers: Printers, now: number)
 				: Object.keys(free).filter((id) => (!j.printer_id || id === j.printer_id) && (!j.printer_type || printers[id]?.printer_type === j.printer_type));
 		const usable = ids.filter((id) => free[id] != null);
 		if (!usable.length) continue;
-		const pid = usable.reduce((a, b) => (free[b] < free[a] ? b : a));
+		const begin = (id: string) => Math.max(free[id], (jobStartAfter(j, printers[id]) ?? -Infinity) * 1000);
+		const pid = usable.reduce((a, b) => (begin(b) < begin(a) ? b : a));
 		// Each copy also waits for the printer to get ready; which levelling a later
 		// start will ask for is not known yet, so all its prints count (#315).
 		const print = j.print_info?.print_time || 0;
@@ -111,7 +164,7 @@ export function queueSchedule(jobs: QueueJob[], printers: Printers, now: number)
 		sum.count += 1;
 		if (!secs) sum.unsure = true;
 		sum.secs += secs;
-		free[pid] += secs * 1000;
+		free[pid] = begin(pid) + secs * 1000;
 		sum.end = free[pid];
 		out.jobs[j.id] = { printer: pid, end: sum.unsure ? null : free[pid] };
 	}
