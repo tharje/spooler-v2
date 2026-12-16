@@ -129,6 +129,10 @@ MESSAGES: dict[str, _Message] = {
                         "body": lambda d: f"Nozzle cooled to {round(d['temp'])}°C; the plug was switched off."},
     "nozzle_overheat": {"title": "{printer} — Nozzle overheat",
                         "body": lambda d: f"Nozzle is {round(d['temp'])}°C during print."},
+    # #148: a spool at or under the spool_low threshold while it prints, by
+    # Spooler's estimate (Spoolman's own weight moves when the print ends).
+    "spool_low":       {"title": "{printer} — Spool almost empty",
+                        "body": lambda d: f"{d['name']} has about {d['remaining_g']} g left."},
     "spool_short":     {"title": "{printer} — Too little filament",
                         "body": lambda d: d.get("message") or "The spool has less left than this print needs."},
     "layer_reached":   {"title": "{printer} — Layer {target} reached",

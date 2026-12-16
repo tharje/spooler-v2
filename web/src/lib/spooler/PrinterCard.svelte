@@ -17,6 +17,7 @@
 	import { queueCall } from './queue-api';
 	import { toast } from 'svelte-sonner';
 	import { ago, badgeText, cameraSrc, doneAt, duration, paceText, timeLeft, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
+	import { cameraFeed } from './camera-feed.svelte';
 
 	// The card lays itself out from its own width: a wide card puts the camera beside the details,
 	// a narrow one puts the camera first with the print and details below it.
@@ -25,8 +26,13 @@
 	const st = $derived(stateOf(p));
 	const active = $derived(isActive(p));
 	const cam = $derived(cameraSrc(p));
+	// Dropped while the tab is hidden and reopened when the page is back (#318).
+	cameraFeed.start();
+	const camShown = $derived(cameraFeed.srcFor(cam));
 	const canvas = $derived(slots(p));
 	const single = $derived(canvas.length ? null : singleSpool(p, spools));
+	// A spool's grams during a print are Spooler's estimate (#148): marked ≈, said in words below.
+	const estimating = $derived(canvas.some((s) => s.estimated) || !!single?.estimated);
 	const used = $derived(filament(p));
 	const spoolman = $derived(live.enabled('spoolman'));
 	const openPicker = (trayId: number | null) => {
@@ -60,7 +66,8 @@
 	// The camera stream dropped: say so, with the CC2's known fix.
 	let camFailed = $state(false);
 	$effect(() => {
-		if (cam) camFailed = false;
+		// A new stream (another printer camera, or a reconnect) gets a fresh chance.
+		if (camShown) camFailed = false;
 	});
 	// Only a printer that reports its light (CC2) gets the "Light off" cover on the camera.
 	const lightKnown = $derived(p.status?.LightStatus != null);
@@ -148,8 +155,8 @@
 	<div class="card-body">
 		<div class="camera-col">
 			<div class="relative aspect-video overflow-hidden bg-black">
-				{#if cam && live.enabled('camera') && !camFailed}
-					<img src={cam} alt="Camera of {p.name}" class="absolute inset-0 size-full scale-[1.01] object-cover" onerror={() => (camFailed = true)} />
+				{#if camShown && live.enabled('camera') && !camFailed}
+					<img src={camShown} alt="Camera of {p.name}" class="absolute inset-0 size-full scale-[1.01] object-cover" onerror={() => (camFailed = true)} />
 					<Badge class="absolute left-3 top-3 bg-black/60 text-white backdrop-blur">● Live</Badge>
 					{#if lightKnown && !live.lightOn(p)}
 						<button class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/55 text-sm text-white/90 hover:bg-black/45" onclick={() => live.action(p.id, 'light_on')}>
@@ -286,7 +293,7 @@
 									onclick={() => openPicker(s.n - 1)}
 								>
 									<Reel pct={s.empty ? 0 : s.grams != null ? s.pct : null} color={s.color} label={String(s.n)} size={reelSize} />
-									<div class="w-full text-2xs font-semibold break-words">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
+									<div class="w-full text-2xs font-semibold break-words">{s.material || '—'}{#if s.grams != null}{' '}{#if s.estimated}<span aria-hidden="true">≈</span><span class="sr-only">about </span>{/if}{s.grams}g{/if}</div>
 									<div class="w-full text-3xs break-words {s.ask || (s.unlinked && spoolman) ? 'text-warning font-semibold leading-tight' : 'text-muted-foreground'}">{s.name}</div>
 								</button>
 							{/each}
@@ -296,7 +303,7 @@
 							<Reel pct={single.pct} color={single.color} label="1" size={reelSize} />
 							<div class="min-w-0 text-xs leading-tight">
 								<div class="font-semibold break-words">
-									{single.material} · {single.grams} g / {single.total} g
+									{single.material} · {#if single.estimated}<span aria-hidden="true">≈ </span><span class="sr-only">about </span>{/if}{single.grams} g / {single.total} g
 									{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-danger/20 px-1.5 text-3xs text-danger">Empty</Badge>
 									{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-warning/20 px-1.5 text-3xs text-warning">Low</Badge>{/if}
 								</div>
@@ -307,6 +314,9 @@
 						<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center justify-center rounded-sm border border-dashed p-3 text-sm" onclick={() => openPicker(null)}>
 							No spool assigned · Assign
 						</button>
+					{/if}
+					{#if estimating}
+						<p class="text-muted-foreground mt-1.5 text-3xs">≈ Estimated while it prints. The real weight follows when the print ends.</p>
 					{/if}
 				</Card.Content>
 			{/if}

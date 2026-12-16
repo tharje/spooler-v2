@@ -456,3 +456,24 @@ describe('text on a filament swatch', () => {
 		expect(swatchInk('blue')).toBeNull();
 	});
 });
+
+describe('what a spool has left during a print (#148)', () => {
+	const canvas = { active_tray: 0, trays: [{ id: 0, status: 2, material: 'PETG', name: null, brand: null, color: '#000000' }] };
+	const linked = [{ tray_id: 0, spool_id: 8, name: 'Elegoo PETG Purple', vendor: 'Elegoo', material: 'PETG', color_hex: '#603BA0', remaining_g: 291.4, total_g: 1000, remaining_pct: 29, link_status: 'ok' }];
+
+	it('shows the estimate on a Canvas slot, marked as one', () => {
+		const s = slots(printer({ tray_slots: 1, canvas, tray_spools: linked, spool_estimates: { '8': 211 } }))[0];
+		expect(s).toMatchObject({ grams: 211, pct: 21, estimated: true });
+	});
+
+	it.each([null, {}])("shows Spoolman's weight when there is no estimate (%o)", (spool_estimates) => {
+		const s = slots(printer({ tray_slots: 1, canvas, tray_spools: linked, spool_estimates }))[0];
+		expect(s).toMatchObject({ grams: 291, pct: 29 });
+		expect(s.estimated).toBeFalsy();
+	});
+
+	it('shows the estimate on the one spool of a printer without a Canvas, with its Low tag', () => {
+		const s = singleSpool(printer({ name: 'CC1', spool_estimates: { '1': 80 } }), [spool({ location: 'CC1' })]);
+		expect(s).toMatchObject({ grams: 80, pct: 8, estimated: true, low: true, none: false });
+	});
+});

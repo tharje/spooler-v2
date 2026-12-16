@@ -89,6 +89,9 @@ export type Printer = {
 	// pct: the slicer's time position of the pause (0–100), when its M73 lines give one.
 	/** "Too little filament: …" while a print that started short runs (#141). */
 	filament_notice?: string | null;
+	/** What the loaded spools have left now, during a print (#148): {spool id: grams}; null when
+	 *  no print runs or nothing is known. */
+	spool_estimates?: Record<string, number> | null;
 	gcode_pauses: { layer: number; z?: number | string | null; pct?: number | null }[];
 	/** The time left from the file's own time map at the measured pace (#158); null without one. */
 	eta?: { remaining_s: number; pace: number; pause_in_s: Record<string, number> } | null;
