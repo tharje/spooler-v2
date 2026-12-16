@@ -5,6 +5,16 @@ import { toast } from 'svelte-sonner';
 import { ask } from './confirm.svelte';
 import { actionBody, itemsFor, parseSnapshot, type Slot, type UIItem } from './plugin-ui';
 
+/** A call to a plugin route, read the same way everywhere: ok, the answer, and a
+ *  message to show ("No answer from Spooler", the server's error, or the plugin's). */
+export async function pluginCall(url: string, method: 'POST' | 'PATCH', body: unknown): Promise<{ ok: boolean; data: Record<string, unknown> | null; message: string }> {
+	const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+	if (!r) return { ok: false, data: null, message: 'No answer from Spooler' };
+	const data = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!r.ok) return { ok: false, data, message: String(data?.error ?? `Spooler answered ${r.status}`) };
+	return { ok: data?.ok !== false, data, message: typeof data?.message === 'string' ? data.message : '' };
+}
+
 class PluginUI {
 	items = $state<UIItem[]>([]);
 	/** false until the first answer, so a page does not say "not available" while it loads. */
@@ -13,9 +23,10 @@ class PluginUI {
 	busy = $state<Record<string, boolean>>({});
 
 	async load() {
+		// Signed out, an older server (contract 0) or no answer: no plugin items, so
+		// none from before the reconnect stay on the page.
 		const r = await fetch('/api/ui').catch(() => null);
-		if (!r?.ok) return void (this.loaded = true);   // signed out, or an older server: no plugin items
-		this.apply(await r.json().catch(() => null));
+		this.apply(r?.ok ? await r.json().catch(() => null) : null);
 	}
 
 	apply(raw: unknown) {
@@ -32,16 +43,9 @@ class PluginUI {
 		const id = `${item.plugin_id}/${action}/${item.key}`;
 		this.busy[id] = true;
 		try {
-			const r = await fetch(`/api/plugins/${encodeURIComponent(item.plugin_id)}/actions/${encodeURIComponent(action)}`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(actionBody(item))
-			}).catch(() => null);
-			const d = await r?.json().catch(() => null);
-			if (!r) toast.error(`${label}: no answer from Spooler`);
-			else if (!r.ok) toast.error(`${label}: ${d?.error ?? r.status}`);
-			else if (d?.ok === false) toast.error(d.message || `${label} did not work`);
-			else toast.success(d?.message || `${label}: done`);
+			const res = await pluginCall(`/api/plugins/${encodeURIComponent(item.plugin_id)}/actions/${encodeURIComponent(action)}`, 'POST', actionBody(item));
+			if (res.ok) toast.success(res.message || `${label}: done`);
+			else toast.error(`${label}: ${res.message || 'did not work'}`);
 		} finally {
 			delete this.busy[id];
 		}

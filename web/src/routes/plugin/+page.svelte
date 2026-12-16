@@ -5,8 +5,9 @@
 	import * as Card from '#lib/components/ui/card/index.js';
 	import PluginItem from '#lib/spooler/PluginItem.svelte';
 	import { pluginUi } from '#lib/spooler/plugin-ui.svelte.js';
+	import { pluginOfPage } from '#lib/spooler/plugin-slots.js';
 
-	const id = $derived(page.url.searchParams.get('id') ?? '');
+	const id = $derived(pluginOfPage(page.url) ?? '');
 	const item = $derived(pluginUi.of('nav.page').find((p) => p.plugin_id === id));
 </script>
 

@@ -6,40 +6,45 @@
 	import { Label } from '#lib/components/ui/label/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
 	import { toast } from 'svelte-sonner';
 	import { ChevronRight } from '@lucide/svelte';
 	import PluginItem from './PluginItem.svelte';
-	import { pluginUi } from './plugin-ui.svelte';
-	import { actionValues, fieldVisible, settingsPatch, type PluginView, type SettingsField } from './plugin-ui';
+	import { pluginCall, pluginUi } from './plugin-ui.svelte';
+	import { actionValues, fieldVisible, settingsPatch, TONE_BADGE, type PluginView, type SettingsField, type Tone } from './plugin-ui';
 
 	let { view = $bindable() }: { view: PluginView } = $props();
 
 	const formOf = (v: PluginView) =>
-		Object.fromEntries(v.fields.map((f) => [f.key, f.type === 'password' ? '' : f.type === 'bool' ? Boolean(f.value) : (f.value ?? '')])) as Record<string, unknown>;
+		Object.fromEntries(v.fields.map((f) => [f.key, f.type === 'password' ? '' : f.type === 'bool' ? (f.value ?? null) : (f.value ?? '')])) as Record<string, unknown>;
 	let form = $state<Record<string, unknown>>({});
 	let toClear = $state<string[]>([]);
 	let saving = $state(false);
 	let running = $state<string | null>(null);
 	let results = $state<Record<string, { ok: boolean; message: string }>>({});
+	let open = $state(false);
+	// An optional choice left empty: the select needs a value of its own for "none".
+	const NONE = '\u0000none';
 	$effect.pre(() => {
 		form = formOf(view);
 		toClear = [];
 	});
 
-	const STATE: Record<string, { label: string; tone: string }> = {
+	const STATE: Record<string, { label: string; tone: Tone }> = {
 		// plugins/host.py PluginState; "started" is the one that runs.
-		started: { label: 'Running', tone: 'bg-success/15 text-success' },
-		stopped: { label: 'Stopped', tone: 'bg-secondary text-secondary-foreground' },
-		suspended: { label: 'Suspended', tone: 'bg-warning/15 text-warning' },
-		disabled: { label: 'Disabled', tone: 'bg-danger/15 text-danger' },
-		failed: { label: 'Failed', tone: 'bg-danger/15 text-danger' }
+		started: { label: 'Running', tone: 'success' },
+		stopped: { label: 'Stopped', tone: 'neutral' },
+		suspended: { label: 'Suspended', tone: 'warning' },
+		disabled: { label: 'Disabled', tone: 'danger' },
+		failed: { label: 'Failed', tone: 'danger' }
 	};
-	const stateOf = (s: string) => STATE[s] ?? { label: s.charAt(0).toUpperCase() + s.slice(1), tone: 'bg-secondary text-secondary-foreground' };
+	const stateOf = (s: string) => STATE[s] ?? { label: s.charAt(0).toUpperCase() + s.slice(1), tone: 'neutral' as Tone };
 
 	const groups = $derived([
 		{ key: null as string | null, label: '', description: '' },
 		...view.groups
-	].map((g) => ({ ...g, fields: view.fields.filter((f) => (f.group ?? null) === g.key && fieldVisible(f, form)) })).filter((g) => g.fields.length));
+	].map((g) => ({ ...g, fields: view.fields.filter((f) => (f.group ?? null) === g.key && fieldVisible(f, form, view.fields)) })).filter((g) => g.fields.length));
 	const live = $derived(pluginUi.of('settings.plugin').find((i) => i.plugin_id === view.id));
 	const patch = $derived(settingsPatch(view.fields, form, toClear));
 	const dirty = $derived(Object.keys(patch.values).length > 0 || patch.clear.length > 0);
@@ -47,11 +52,10 @@
 
 	async function save() {
 		saving = true;
-		const r = await fetch(`${base}/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }).catch(() => null);
-		const d = await r?.json().catch(() => null);
+		const res = await pluginCall(`${base}/settings`, 'PATCH', patch);
 		saving = false;
-		if (!r?.ok) return toast.error(d?.error || 'Could not save');
-		view = { ...view, ...d.settings };
+		if (!res.ok) return toast.error(`Could not save: ${res.message}`);
+		view = { ...view, ...(res.data?.settings as Partial<PluginView>) };
 		toast.success(`${view.name}: saved`);
 	}
 
@@ -62,26 +66,22 @@
 
 	async function run(action: PluginView['actions'][number]) {
 		running = action.key;
-		const r = await fetch(`${base}/actions/${encodeURIComponent(action.key)}`, {
-			method: 'POST', headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ values: actionValues(view.fields, form, action) })
-		}).catch(() => null);
-		const d = await r?.json().catch(() => null);
+		const res = await pluginCall(`${base}/actions/${encodeURIComponent(action.key)}`, 'POST', { values: actionValues(view.fields, form, action) });
 		running = null;
-		results[action.key] = !r ? { ok: false, message: 'No answer from Spooler' } : !r.ok ? { ok: false, message: d?.error || String(r.status) } : { ok: d?.ok !== false, message: d?.message ?? '' };
+		results[action.key] = { ok: res.ok, message: res.message };
 	}
 </script>
 
-<details class="group">
-	<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
+<Collapsible.Root bind:open>
+	<Collapsible.Trigger class="hover:bg-accent flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left">
 		<span class="min-w-0 flex-1">
 			<span class="font-medium break-words">{view.name}</span>
 			<span class="text-muted-foreground ml-1 text-xs">{view.version}</span>
 		</span>
-		<Badge variant="secondary" class={stateOf(view.state).tone}>{stateOf(view.state).label}</Badge>
-		<ChevronRight class="text-muted-foreground size-4 shrink-0 transition-transform group-open:rotate-90" aria-hidden="true" />
-	</summary>
-	<div class="space-y-5 border-t px-4 py-4">
+		<Badge variant="secondary" class={TONE_BADGE[stateOf(view.state).tone]}>{stateOf(view.state).label}</Badge>
+		<ChevronRight class="text-muted-foreground size-4 shrink-0 transition-transform {open ? 'rotate-90' : ''}" aria-hidden="true" />
+	</Collapsible.Trigger>
+	<Collapsible.Content class="space-y-5 border-t px-4 py-4">
 		{#if view.error}<p class="text-danger text-sm break-words" role="alert">{view.error}</p>{/if}
 
 		{#each groups as g (g.key)}
@@ -104,10 +104,13 @@
 							<Label for={id} class="font-normal">{f.label}{f.required ? ' *' : ''}</Label>
 							<div class="flex gap-2">
 								{#if f.type === 'choice'}
-									<select {id} class="border-input bg-background h-9 w-full min-w-0 rounded-md border px-2 text-sm" bind:value={form[f.key]}>
-										{#if !f.required}<option value="">—</option>{/if}
-										{#each f.choices ?? [] as c (c)}<option value={c}>{c}</option>{/each}
-									</select>
+									<Select.Root type="single" value={(form[f.key] as string) || NONE} onValueChange={(v) => (form[f.key] = v === NONE ? '' : v)}>
+										<Select.Trigger {id} class="w-full min-w-0">{(form[f.key] as string) || '—'}</Select.Trigger>
+										<Select.Content>
+											{#if !f.required}<Select.Item value={NONE} label="—">—</Select.Item>{/if}
+											{#each f.choices ?? [] as c (c)}<Select.Item value={c} label={c}>{c}</Select.Item>{/each}
+										</Select.Content>
+									</Select.Root>
 								{:else}
 									<Input {id} autocomplete="off"
 										type={f.type === 'password' ? 'password' : f.type === 'int' || f.type === 'float' ? 'number' : f.type === 'url' ? 'url' : 'text'}
@@ -148,5 +151,5 @@
 		{#if live?.components.length}
 			<div class="border-t pt-4"><PluginItem item={live} /></div>
 		{/if}
-	</div>
-</details>
+	</Collapsible.Content>
+</Collapsible.Root>

@@ -88,3 +88,25 @@ describe('a settings action (Test connection)', () => {
 		expect(actionValues(fields, { url: 'http://b', timeout: '30', token: '' }, action)).toEqual({ url: 'http://b', token: '' });
 	});
 });
+
+describe('the settings form after editing (#323 review)', () => {
+	it('a new password typed after Clear is saved instead of the secret being deleted', () => {
+		const fields = [f({ key: 'token', type: 'password', set: true })];
+		expect(settingsPatch(fields, { token: 'new-1' }, ['token'])).toEqual({ values: { token: 'new-1' }, clear: [] });
+		expect(settingsPatch(fields, { token: '' }, ['token'])).toEqual({ values: {}, clear: ['token'] });
+	});
+
+	it('a number field still meets visible_if once it has been typed in', () => {
+		const fields = [f({ key: 'retries', type: 'int', value: 3 }), f({ key: 'backoff', visible_if: [{ field: 'retries', equals: 5 }] }), f({ key: 'slow', visible_if: [{ field: 'retries', in: [4, 5] }] })];
+		expect(fieldVisible(fields[1], { retries: '5' }, fields)).toBe(true);
+		expect(fieldVisible(fields[2], { retries: '4' }, fields)).toBe(true);
+		expect(fieldVisible(fields[1], { retries: '3' }, fields)).toBe(false);
+	});
+
+	it('an optional field left empty runs the action with no value', () => {
+		const fields = [f({ key: 'host' }), f({ key: 'port', type: 'int' }), f({ key: 'zone', type: 'choice', choices: ['a'] }), f({ key: 'link', type: 'url' }), f({ key: 'tls', type: 'bool' })];
+		const action = { key: 'test', label: 'Test', fields: ['host', 'port', 'zone', 'link', 'tls'] };
+		expect(actionValues(fields, { host: '', port: '', zone: '', link: '', tls: null }, action)).toEqual({ host: null, port: null, zone: null, link: null, tls: null });
+		expect(actionValues(fields, { host: 'h', port: '80', zone: 'a', link: 'http://x', tls: false }, action)).toEqual({ host: 'h', port: 80, zone: 'a', link: 'http://x', tls: false });
+	});
+});

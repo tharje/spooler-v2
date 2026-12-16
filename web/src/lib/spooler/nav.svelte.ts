@@ -9,6 +9,7 @@ import { requests } from './requests.svelte';
 import { service } from './service.svelte';
 import { pluginUi } from './plugin-ui.svelte';
 import { pluginIcon } from './plugin-icons';
+import { PLUGIN_PAGE_ROUTE, pluginOfPage, pluginPageQuery } from './plugin-slots';
 
 export type NavItem = { icon: typeof LayoutGrid; label: string; href: string; active: boolean; count?: number; tab?: boolean };
 
@@ -47,11 +48,11 @@ export function navItems(): NavItem[] {
 
 // A plugin's own page (nav.page, #182): one entry per plugin, at /plugin?id=<plugin>.
 function pluginPages(): NavItem[] {
-	const open = page.url.pathname.replace(/\/$/, '') === resolve('/plugin') ? page.url.searchParams.get('id') : null;
+	const open = page.url.pathname.replace(/\/$/, '') === resolve(PLUGIN_PAGE_ROUTE) ? pluginOfPage(page.url) : null;
 	return pluginUi.of('nav.page').map((p) => ({
 		icon: (pluginIcon(p.icon) ?? Plug) as NavItem['icon'],
 		label: p.label ?? p.plugin_id,
-		href: `${resolve('/plugin')}?id=${encodeURIComponent(p.plugin_id)}`,
+		href: `${resolve(PLUGIN_PAGE_ROUTE)}${pluginPageQuery(p.plugin_id)}`,
 		active: open === p.plugin_id
 	}));
 }

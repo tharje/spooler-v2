@@ -5,33 +5,19 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import { ExternalLink } from '@lucide/svelte';
-	import { isExternal, type Tone, type UIItem } from './plugin-ui';
+	import { isExternal, TONE_BADGE, TONE_TEXT, type UIItem } from './plugin-ui';
 	import { pluginIcon } from './plugin-icons';
 	import { pluginUi } from './plugin-ui.svelte';
 
 	let { item, class: className = '' }: { item: UIItem; class?: string } = $props();
 
-	const TEXT: Record<Tone, string> = {
-		neutral: 'text-foreground',
-		info: 'text-info',
-		success: 'text-success',
-		warning: 'text-warning',
-		danger: 'text-danger'
-	};
-	const BADGE: Record<Tone, string> = {
-		neutral: 'bg-secondary text-secondary-foreground',
-		info: 'bg-info/15 text-info',
-		success: 'bg-success/15 text-success',
-		warning: 'bg-warning/15 text-warning',
-		danger: 'bg-danger/15 text-danger'
-	};
 </script>
 
 <div class="flex flex-col gap-3 {className}">
 	{#each item.components as c, i (i)}
 		{#if c.component === 'text'}
 			{@const Icon = pluginIcon(c.data.icon)}
-			<p class="flex items-start gap-1.5 text-sm break-words {c.data.tone ? TEXT[c.data.tone] : ''}">
+			<p class="flex items-start gap-1.5 text-sm break-words {c.data.tone ? TONE_TEXT[c.data.tone] : ''}">
 				{#if Icon}<Icon class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{/if}
 				{#if c.data.href && isExternal(c.data.href)}
 					<a href={c.data.href} target="_blank" rel="noopener noreferrer external" class="underline underline-offset-4">{c.data.text}<ExternalLink class="ml-1 inline size-3" aria-label="(opens in a new tab)" /></a>
@@ -43,7 +29,7 @@
 			</p>
 		{:else if c.component === 'badge'}
 			{@const Icon = pluginIcon(c.data.icon)}
-			<Badge variant="secondary" class="max-w-full {BADGE[c.data.tone ?? 'neutral']}">
+			<Badge variant="secondary" class="max-w-full {TONE_BADGE[c.data.tone ?? 'neutral']}">
 				{#if Icon}<Icon aria-hidden="true" />{/if}<span class="truncate">{c.data.text}</span>
 			</Badge>
 		{:else if c.component === 'kv'}

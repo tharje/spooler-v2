@@ -7,15 +7,12 @@
 // The settings form (§7, GET /api/plugins/<id>/settings) is here too.
 // These shapes are written by hand until the API types are generated (#184).
 
+import { actionBody, isSlot, slotComponents, type Slot } from './plugin-slots';
+
+export { actionBody };
 export const CONTRACT = 1;
 
-export type Slot =
-	| 'settings.plugin'
-	| 'nav.page'
-	| 'printer.card.actions'
-	| 'printer.card.status'
-	| 'print.page.facts'
-	| 'print.page.section';
+export type { Slot } from './plugin-slots';
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
 
@@ -39,17 +36,23 @@ export type UIItem = {
 	components: UIComponent[];
 };
 
-// The components each slot may hold (docs/plugins.md, "UI slots").
-const SLOTS: Record<Slot, readonly UIComponent['component'][]> = {
-	'settings.plugin': ['kv', 'table', 'button'],
-	'nav.page': ['kv', 'table', 'button', 'progress', 'text'],
-	'printer.card.actions': ['button'],
-	'printer.card.status': ['badge', 'text'],
-	'print.page.facts': ['kv'],
-	'print.page.section': ['kv', 'table', 'button', 'progress', 'text']
-};
-
 const TONES = new Set<string>(['neutral', 'info', 'success', 'warning', 'danger']);
+
+/** How a tone looks: as text, and as a badge. Plugin items and plugin states share them. */
+export const TONE_TEXT: Record<Tone, string> = {
+	neutral: 'text-foreground',
+	info: 'text-info',
+	success: 'text-success',
+	warning: 'text-warning',
+	danger: 'text-danger'
+};
+export const TONE_BADGE: Record<Tone, string> = {
+	neutral: 'bg-secondary text-secondary-foreground',
+	info: 'bg-info/15 text-info',
+	success: 'bg-success/15 text-success',
+	warning: 'bg-warning/15 text-warning',
+	danger: 'bg-danger/15 text-danger'
+};
 
 // plugins/ui.py ICONS; plugin-icons.ts draws them.
 export const ICONS = [
@@ -77,11 +80,11 @@ export function parseSnapshot(raw: unknown): UIItem[] {
 	if (!isRecord(raw) || raw.contract !== CONTRACT || !Array.isArray(raw.slots)) return [];
 	const items: UIItem[] = [];
 	for (const s of raw.slots) {
-		if (!isRecord(s) || typeof s.slot !== 'string' || !(s.slot in SLOTS)) continue;
+		if (!isRecord(s) || typeof s.slot !== 'string' || !isSlot(s.slot)) continue;
 		if (typeof s.plugin_id !== 'string' || typeof s.key !== 'string') continue;
-		const slot = s.slot as Slot;
+		const slot = s.slot;
 		const components = (Array.isArray(s.components) ? s.components : [])
-			.map((c) => component(c, SLOTS[slot]))
+			.map((c) => component(c, slotComponents(slot)))
 			.filter((c): c is UIComponent => c !== null);
 		const item: UIItem = { slot, plugin_id: s.plugin_id, key: s.key, permission: String(s.permission ?? ''), components };
 		if (typeof s.label === 'string') item.label = s.label;
@@ -99,13 +102,6 @@ export function itemsFor(items: UIItem[], slot: Slot, key?: string): UIItem[] {
 /** A link a plugin gives: http(s) opens outside Spooler, a /path inside it. */
 export function isExternal(href: string): boolean {
 	return /^https?:\/\//i.test(href);
-}
-
-/** The body of POST /api/plugins/<id>/actions/<key> for a button in this item. */
-export function actionBody(item: Pick<UIItem, 'slot' | 'key'>): Record<string, string> {
-	if (item.slot === 'printer.card.actions' || item.slot === 'printer.card.status') return { printer_id: item.key };
-	if (item.slot === 'print.page.section' || item.slot === 'print.page.facts') return { print_id: item.key };
-	return {};
 }
 
 // ── the settings form (§7) ───────────────────────────────────────────────────
@@ -150,14 +146,20 @@ export type PluginView = {
 
 export type RefusedPlugin = { directory: string; state: string; error: string };
 
-/** visible_if: every condition must hold against the form's current values. */
-export function fieldVisible(field: SettingsField, values: Record<string, unknown>): boolean {
-	return field.visible_if.every((c) => (c.in ? c.in.includes(values[c.field]) : values[c.field] === c.equals));
+/** visible_if: every condition must hold against the form's current values,
+ *  read as their fields' types (a number input gives "5", the manifest says 5). */
+export function fieldVisible(field: SettingsField, values: Record<string, unknown>, fields: SettingsField[] = []): boolean {
+	const valueOf = (key: string) => {
+		const other = fields.find((x) => x.key === key);
+		return other ? typed(other, values[key]) : values[key];
+	};
+	return field.visible_if.every((c) => (c.in ? c.in.includes(valueOf(c.field)) : valueOf(c.field) === c.equals));
 }
 
-/** A form value as the field's type: inputs give strings, the server wants numbers. */
+/** A form value as the field's type: inputs give strings, the server wants numbers.
+ *  A switch never touched has no value (null), like an empty field. */
 export function typed(field: SettingsField, v: unknown): Value {
-	if (field.type === 'bool') return Boolean(v);
+	if (field.type === 'bool') return v === null || v === undefined ? null : Boolean(v);
 	if (field.type === 'int' || field.type === 'float') {
 		if (v === '' || v === null || v === undefined) return null;
 		const n = Number(v);
@@ -167,29 +169,34 @@ export function typed(field: SettingsField, v: unknown): Value {
 }
 
 /** The PATCH body: changed public values, typed passwords, and the keys to clear.
- *  A blank password means "leave it as it is". */
+ *  A blank password means "leave it as it is"; a password typed after Clear is the
+ *  new one, so it is sent and not cleared. */
 export function settingsPatch(fields: SettingsField[], form: Record<string, unknown>, clear: string[]): { values: Record<string, Value>; clear: string[] } {
 	const values: Record<string, Value> = {};
+	const typedSecret = (key: string) => typeof form[key] === 'string' && form[key] !== '';
 	for (const field of fields) {
-		if (clear.includes(field.key) || !(field.key in form)) continue;
+		if (!(field.key in form)) continue;
 		if (field.type === 'password') {
-			if (typeof form[field.key] === 'string' && form[field.key] !== '') values[field.key] = form[field.key] as string;
+			if (typedSecret(field.key)) values[field.key] = form[field.key] as string;
 			continue;
 		}
+		if (clear.includes(field.key)) continue;
 		const v = typed(field, form[field.key]);
 		if (v !== (field.value ?? null)) values[field.key] = v;
 	}
-	return { values, clear: [...clear] };
+	return { values, clear: clear.filter((key) => !(key in values)) };
 }
 
 /** The values a settings action is run with: the form as it stands (saved or
- *  not), for the fields the action names. A blank password means the saved one. */
+ *  not), for the fields the action names. A blank password means the saved one;
+ *  any other empty field has no value and passes null (docs/plugins.md §7). */
 export function actionValues(fields: SettingsField[], form: Record<string, unknown>, action: { fields: string[] }): Record<string, Value> {
 	const out: Record<string, Value> = {};
 	for (const key of action.fields) {
 		const field = fields.find((x) => x.key === key);
 		if (!field || !(key in form)) continue;
-		out[key] = field.type === 'password' ? String(form[key] ?? '') : typed(field, form[key]);
+		const v = field.type === 'password' ? String(form[key] ?? '') : typed(field, form[key]);
+		out[key] = v === '' && field.type !== 'password' ? null : v;
 	}
 	return out;
 }
