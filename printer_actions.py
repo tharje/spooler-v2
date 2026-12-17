@@ -172,8 +172,14 @@ async def delete_file(printer, filename) -> str | None:
 
 def get_file_info(printer, filename) -> None:
     filename = (filename or "").strip()
-    if filename and hasattr(printer, "fetch_file_info"):
+    if not filename:
+        return
+    if "file_info" in printer.capabilities:
         asyncio.create_task(printer.fetch_file_info(filename))
+    # A file Spooler never received: read it back while the dialog is open,
+    # so its pauses and layer times are known before it starts (#156).
+    if "read_back" in printer.capabilities:
+        asyncio.create_task(printer.learn_file(filename))
 
 
 # ── Advanced control (T12) ────────────────────────────────────────────────────

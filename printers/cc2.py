@@ -164,7 +164,7 @@ class CC2Connection(PrinterConnection):
     # 02.01.01.13 (a scan, a slot set on the screen, unload and load, a spool
     # pulled out).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper",
-                              "upload", "light", "layer", "canvas_records"})
+                              "upload", "light", "layer", "canvas_records", "file_info", "read_back"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True},
               # Firmware refuses box_fan (error 1009) while printing
@@ -198,6 +198,11 @@ class CC2Connection(PrinterConnection):
                                             # 6000 partials carry current_layer only
         self._last_active_filament_mm = 0.0 # snapshot for cancelled prints
         self._meta_fetch_filename    = ""   # avoid duplicate 1046 fetches
+        # Reading a file back (#156): the printer is busy while it sends one,
+        # so a start waits for a read in progress; a failed read waits too.
+        self._read_lock = asyncio.Lock()
+        self._read_failed: dict[str, float] = {}
+        self._read_after_print = ""        # the file name to read back once idle
 
     async def connect(self) -> None:
         self._prev_active_tray_id = -2
@@ -688,13 +693,14 @@ class CC2Connection(PrinterConnection):
         from uploads import UploadError, forward_timeout, put_file_chunked
         size = local_path.stat().st_size
         loop = asyncio.get_running_loop()
-        token = self.access_code or "123456"   # the SDK's default when no code is set
+        token = self._token()
 
         def _send():
             return put_file_chunked(self.ip, 80, "/upload", local_path, remote_name, token,
                                     timeout=forward_timeout(size))
         try:
-            reply = await loop.run_in_executor(None, _send)
+            async with self._read_lock:    # one transfer with the printer at a time
+                reply = await loop.run_in_executor(None, _send)
         except OSError as e:
             raise UploadError(f"Could not reach the printer: {e}") from e
         log.info(f"[Printer {self.name}] CC2 upload -> {reply}")
@@ -825,7 +831,96 @@ class CC2Connection(PrinterConnection):
         # so one request switches both off.
         return await self.send_cmd(1028, {"extruder": 0, "heater_bed": 0})
 
+    READ_RETRY_S = 600
+
+    async def learn_file(self, filename: str) -> bool:
+        """Read a file Spooler never received back from the printer and keep
+        what the slicer wrote in it (pauses, layer times), as for an upload.
+        Only while the printer is idle: it refuses while busy. True when a
+        file was read; False when it was known, the printer busy, or the read
+        failed (then it is not tried again for READ_RETRY_S)."""
+        async with self._read_lock:
+            return await self._learn_file(filename)
+
+    async def _learn_file(self, filename: str) -> bool:
+        import gcode
+        import uploads
+        # Checked under the lock: a start that went first may have made the
+        # printer busy, and a busy printer just stays silent until the timeout.
+        if not filename or not filename.lower().endswith((".gcode", ".gco")):
+            return False
+        if gcode.cached_meta(filename) or not self._idle():
+            return False
+        if time.monotonic() - self._read_failed.get(filename, -1e9) < self.READ_RETRY_S:
+            return False
+        loop = asyncio.get_running_loop()
+        dest = uploads.UPLOAD_DIR / f".read-back-{uuid.uuid4().hex}.gcode"
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            await loop.run_in_executor(None, lambda: uploads.get_file_from_cc2(
+                self.ip, 80, filename, self._token(), dest))
+            meta = await loop.run_in_executor(None, gcode.meta_for_file, dest, filename)
+        except Exception as e:  # a read back is optional: any failure keeps today's behaviour, logged
+            self._read_failed[filename] = time.monotonic()
+            log.info(f"[Printer {self.name}] Could not read {filename} back from the printer: {e!r}")
+            return False
+        finally:
+            dest.unlink(missing_ok=True)
+        self._read_failed.pop(filename, None)
+        self._meta_memo = None                # the minute-long memo still says "unknown"
+        await loop.run_in_executor(None, self._fill_last_estimate, filename, meta)
+        log.info(f"[Printer {self.name}] Read {filename} back from the printer; its pauses and layer times are known now")
+        return True
+
+    def _fill_last_estimate(self, filename: str, meta: dict) -> None:
+        """The print of `filename` that just ended here was saved without the
+        slicer's estimate, which Stats measures it against (#157): add it."""
+        import gcode
+        from persistence import load_history, update_history_entry
+        planned = gcode.planned_time_s(meta)
+        if not planned:
+            return
+        for entry in reversed(load_history()):
+            if entry.get("printer_id") == self.id and entry.get("filename") == filename:
+                if entry.get("estimated_time_s") is None:
+                    update_history_entry(entry["id"], {"estimated_time_s": planned})
+                return
+
+    def _token(self) -> str:
+        return self.access_code or "123456"   # the SDK's default when no code is set
+
+    def _read_back_when_idle(self, state_str: str) -> None:
+        """A file printed here (from the slicer or the screen, so perhaps never
+        seen by Spooler) is read back once the printer is idle again, so the
+        next print of it knows its pauses and layer times."""
+        if state_str in ("printing", "paused") and self._current_filename:
+            self._read_after_print = self._current_filename
+            return
+        name = self._read_after_print
+        if not name or not self._idle():
+            return
+        self._read_after_print = ""
+        try:
+            asyncio.get_running_loop().create_task(self.learn_file(name))
+        except RuntimeError:
+            # No running loop: a status applied outside the event loop (a test,
+            # or a replay). Nothing to read back then; learn_file logs its own
+            # failures, so nothing is lost by skipping it here.
+            pass
+
+    def _idle(self) -> bool:
+        return (self._cc2_state.get("machine_status") or {}).get("status") == 1
+
     async def start_print_file(self, filename: str, print_opts: dict | None = None) -> bool:
+        # The printer is busy while it sends a file, so a start waits for a
+        # read in progress. A file Spooler never saw (sent straight from the
+        # slicer, or queued from the printer's list) is read first, so its
+        # pauses and layer times are known for this print (#156).
+        async with self._read_lock:
+            await self._learn_file(filename)
+            return await self._start_print_file(filename, print_opts)
+
+    async def _start_print_file(self, filename: str, print_opts: dict | None = None) -> bool:
         self._current_filename = filename
         opts = print_opts or {}
         leveling = bool(opts.get("leveling"))
@@ -893,6 +988,7 @@ class CC2Connection(PrinterConnection):
         if filename_from_ps:
             self._current_filename = filename_from_ps
         sub_status     = ms.get("sub_status", 0)
+        self._read_back_when_idle(state_str)
 
         # external_device.camera -- verified against Elegoo's elegoo-link SDK
         # (externalDeviceStatus.cameraConnected) as the printer's own signal

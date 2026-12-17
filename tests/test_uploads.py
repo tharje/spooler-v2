@@ -381,3 +381,137 @@ def test_a_file_sent_without_starting_it_is_announced(tmp_path, running_loop, mo
     f.write_bytes(b"G28\n")
     uploads.send(_Printer(lambda: ok), f, "a.gcode", start, "emma", running_loop)
     assert (("file_sent", "p1") in seen) is announced
+
+
+# ── reading a file back from a CC2 (#156) ────────────────────────────────────
+# Measured on a real CC2 (stock 02.01.01.13): GET /download?file_name=&X-Token=
+# answers 200, chunked, with Content-Length; a wrong token or a missing file
+# gets no answer at all.
+
+class _CC2Download(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    files = {}
+    token = "123456"
+    seen = []
+    released = threading.Event()
+
+    def do_GET(self):
+        from urllib.parse import parse_qs, urlparse
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        _CC2Download.seen.append((u.path, q.get("file_name")))
+        body = _CC2Download.files.get(q.get("file_name"))
+        if u.path != "/download" or q.get("X-Token") != _CC2Download.token or body is None:
+            _CC2Download.released.wait(5)      # silence, like the printer
+            self.close_connection = True
+            return
+        self.send_response(200)
+        self.send_header("Content-Disposition", f'attachment; filename="{q["file_name"]}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for i in range(0, len(body), 1000):
+            part = body[i:i + 1000]
+            self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+        self.wfile.write(b"0\r\n\r\n")
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def cc2_files():
+    from socketserver import ThreadingMixIn
+
+    class Srv(ThreadingMixIn, HTTPServer):
+        daemon_threads = False
+    _CC2Download.files, _CC2Download.seen = {}, []
+    _CC2Download.released = threading.Event()
+    srv = Srv(("127.0.0.1", 0), _CC2Download)
+    srv.block_on_close = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    _CC2Download.released.set()
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_a_file_is_read_back_whole_from_the_cc2(tmp_path, cc2_files):
+    body = b"; HEADER_BLOCK_START\n" + bytes(range(256)) * 40 + b"\n;LAYER:1\n"
+    _CC2Download.files["Benchy plate 1.gcode"] = body
+    dest = tmp_path / "x.gcode"
+    uploads.get_file_from_cc2("127.0.0.1", cc2_files, "Benchy plate 1.gcode", "123456", dest)
+    assert dest.read_bytes() == body
+    assert _CC2Download.seen == [("/download", "Benchy plate 1.gcode")]
+
+
+def test_silence_from_the_cc2_is_a_quick_readable_failure(tmp_path, cc2_files):
+    import time
+    dest = tmp_path / "x.gcode"
+    t = time.monotonic()
+    with pytest.raises(uploads.UploadError, match="did not answer"):
+        uploads.get_file_from_cc2("127.0.0.1", cc2_files, "gone.gcode", "123456", dest, timeout=0.5)
+    assert time.monotonic() - t < 3 and not dest.exists()
+
+
+def test_a_file_over_the_limit_is_dropped_not_left_half_written(tmp_path, cc2_files):
+    _CC2Download.files["big.gcode"] = b"x" * 5000
+    dest = tmp_path / "x.gcode"
+    with pytest.raises(uploads.UploadError, match="too large"):
+        uploads.get_file_from_cc2("127.0.0.1", cc2_files, "big.gcode", "123456", dest, max_bytes=4000)
+    assert not dest.exists() and not list(tmp_path.iterdir())
+
+
+class _CC2Broken(BaseHTTPRequestHandler):
+    """A CC2 that goes wrong mid-send: cut off, too slow, or no length."""
+    protocol_version = "HTTP/1.1"
+    mode = "cut"
+
+    def do_GET(self):
+        body = b"x" * 5000
+        self.send_response(200)
+        if _CC2Broken.mode != "no-length":
+            self.send_header("Content-Length", str(len(body)))
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        if _CC2Broken.mode == "cut":
+            self.wfile.write(b"3e8\r\n" + body[:1000] + b"\r\n")
+            self.wfile.write(b"3e8\r\n" + body[:200])          # then the line drops
+            self.wfile.flush()
+            self.connection.shutdown(2)
+            return
+        for i in range(0, len(body), 1000):
+            if _CC2Broken.mode == "slow":
+                threading.Event().wait(0.3)
+            self.wfile.write(b"3e8\r\n" + body[i:i + 1000] + b"\r\n")
+            self.wfile.flush()
+        self.wfile.write(b"0\r\n\r\n")
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def broken_cc2():
+    from socketserver import ThreadingMixIn
+
+    class Srv(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+    srv = Srv(("127.0.0.1", 0), _CC2Broken)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("mode,kw,message", [
+    ("cut", {}, "incomplete|could not read"),                          # the line drops mid-file
+    ("no-length", {"max_bytes": 3000}, "too large"),                  # the limit while it streams
+    ("slow", {"deadline": 0.5}, "too long"),                          # a whole-file time limit
+])
+def test_a_read_that_goes_wrong_midway_leaves_nothing_behind(tmp_path, broken_cc2, mode, kw, message):
+    _CC2Broken.mode = mode
+    dest = tmp_path / "x.gcode"
+    with pytest.raises(uploads.UploadError, match=f"(?i){message}"):
+        uploads.get_file_from_cc2("127.0.0.1", broken_cc2, "a.gcode", "123456", dest, **kw)
+    assert not list(tmp_path.iterdir())
