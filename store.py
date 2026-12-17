@@ -204,7 +204,8 @@ class Store(ledger_store.LedgerOps):
         self.open()
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT data FROM prints WHERE state != 'running' ORDER BY seq").fetchall()
+                "SELECT data FROM prints WHERE state != 'running' "
+                "ORDER BY ended_at IS NULL, ended_at, seq").fetchall()
         return _decode_history(rows)
 
     def recent_history(self, limit: int) -> list:
@@ -214,7 +215,8 @@ class Store(ledger_store.LedgerOps):
         self.open()
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT data FROM prints WHERE state != 'running' ORDER BY seq DESC LIMIT ?",
+                "SELECT data FROM prints WHERE state != 'running' "
+                "ORDER BY ended_at IS NULL, ended_at DESC, seq DESC LIMIT ?",
                 (limit,)).fetchall()
         return _decode_history(rows)
 
@@ -344,13 +346,17 @@ class Store(ledger_store.LedgerOps):
                     "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
                 overflow = max(0, count - self.max_entries)
                 if overflow:
+                    # Oldest print time first, not seq: a re-imported row gets a
+                    # new seq, so seq would keep a stale old print and drop a
+                    # newer one. Rows without a time go last, matching load_history.
+                    oldest = ("SELECT seq FROM prints WHERE state != 'running' "
+                              "ORDER BY ended_at IS NULL, ended_at, seq LIMIT ?")
                     rows = conn.execute(
                         "SELECT data FROM prints WHERE state != 'running' "
-                        "ORDER BY seq LIMIT ?", (overflow,)).fetchall()
-                    conn.execute(
-                        "DELETE FROM prints WHERE seq IN "
-                        "(SELECT seq FROM prints WHERE state != 'running' "
-                        "ORDER BY seq LIMIT ?)", (overflow,))
+                        "AND seq IN (" + oldest + ") ORDER BY ended_at IS NULL, ended_at, seq",
+                        (overflow,)).fetchall()
+                    conn.execute("DELETE FROM prints WHERE seq IN (" + oldest + ")",
+                                 (overflow,))
                     dropped = [json.loads(data) for (data,) in rows]
         return dropped
 
@@ -423,17 +429,20 @@ class Store(ledger_store.LedgerOps):
             raise ValueError("a running print needs a print_id")
         self.open()
         with self.connection() as conn, conn:
-            # A missed end must not leave a second invisible running row.
-            conn.execute(
-                "DELETE FROM prints WHERE printer_id = ? AND state = 'running' AND id != ?",
-                (printer_id, print_id))
-            conn.execute(
+            # Upsert first: a late save for an already-finished id is a no-op
+            # and must not delete the live print's running row below.
+            written = conn.execute(
                 "INSERT INTO prints(id, printer_id, state, data) "
                 "VALUES (?, ?, 'running', ?) "
                 "ON CONFLICT(id) DO UPDATE SET "
                 "printer_id = excluded.printer_id, state = 'running', data = excluded.data "
                 "WHERE prints.state = 'running'",
-                (print_id, printer_id, json.dumps(data)))
+                (print_id, printer_id, json.dumps(data))).rowcount
+            if written:
+                # A missed end must not leave a second invisible running row.
+                conn.execute(
+                    "DELETE FROM prints WHERE printer_id = ? AND state = 'running' AND id != ?",
+                    (printer_id, print_id))
 
     def load_running(self, printer_id: str) -> dict | None:
         self.open()
@@ -454,12 +463,14 @@ class Store(ledger_store.LedgerOps):
         data = _decode_row((row[1],))
         return None if data is None else (row[0], data)
 
-    def clear_running(self, printer_id: str) -> None:
+    def clear_running(self, printer_id: str, print_id: str) -> None:
+        """Drop one print's running row. Scoped by print id, not just printer:
+        an older finish must not delete the running row a newer print has."""
         self.open()
         with self.connection() as conn, conn:
             conn.execute(
-                "DELETE FROM prints WHERE printer_id = ? AND state = 'running'",
-                (printer_id,))
+                "DELETE FROM prints WHERE printer_id = ? AND id = ? AND state = 'running'",
+                (printer_id, print_id))
 
     def import_active(self) -> int:
         """Import 2.x's running print once, so an upgrade mid-print keeps its
@@ -648,15 +659,33 @@ def network_filesystem(path: Path, mounts_file: Path | None = None) -> str | Non
 
 
 def backup_to(db_path: Path, dest_path: Path) -> None:
-    """Write a consistent copy of the store (SQLite's VACUUM INTO).
+    """Write a consistent copy of the store, without migrating it.
 
     Safe while the server runs: the lock keeps a write from slipping into the
-    copy, and the result is one clean file with no WAL beside it. The target
-    must not exist yet (SQLite's rule)."""
+    copy, and the result is one clean file with no WAL beside it. When the
+    store is open, SQLite's VACUUM INTO copies it. Before open_store (the
+    pre-upgrade backup), `_open` would migrate the live database as a side
+    effect, so a plain SQLite connection copies the old schema as it is with
+    the backup API instead. The target must not exist yet."""
+    if not db_path.exists():
+        raise FileNotFoundError(db_path)
+    if dest_path.exists():
+        raise FileExistsError(dest_path)
     with _locked_store():
-        conn = _open(db_path)
-        conn.commit()
-        conn.execute("VACUUM INTO ?", (str(dest_path),))
+        if _conn is not None and _conn_path == str(db_path):
+            conn = _open(db_path)
+            conn.commit()
+            conn.execute("VACUUM INTO ?", (str(dest_path),))
+            return
+        src = sqlite3.connect(str(db_path), timeout=30.0)
+        try:
+            dst = sqlite3.connect(str(dest_path))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
 
 
 def after_restore(db_path: Path, history_file: Path | None = None,
@@ -670,18 +699,39 @@ def after_restore(db_path: Path, history_file: Path | None = None,
     with _db_lock:
         _suspended = False
         conn = _open(db_path)
-        if history_file is not None:
-            _ensure_imported(conn, history_file, max_entries)
-        if ledger_file is not None:
-            _ensure_ledger_imported(conn, ledger_file)
-        with conn:
-            # The backup has no running print (backups exclude it), so the
-            # local 2.x active_prints.json is stale and must not be imported
-            # after this restore.
-            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                         (_ACTIVE_IMPORTED_KEY, "1"))
-            conn.execute("DELETE FROM prints WHERE state = 'running'")
+        _prepare_restored(conn, history_file, ledger_file, max_entries)
         _restore_done.set()
+
+
+def _prepare_restored(conn: sqlite3.Connection, history_file: Path | None,
+                      ledger_file: Path | None, max_entries: int) -> None:
+    """Import a 2.x backup's JSON and drop the backup's running print."""
+    if history_file is not None:
+        _ensure_imported(conn, history_file, max_entries)
+    if ledger_file is not None:
+        _ensure_ledger_imported(conn, ledger_file)
+    with conn:
+        # The backup has no running print (backups exclude it), so the local
+        # 2.x active_prints.json is stale and must not be imported after this
+        # restore.
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                     (_ACTIVE_IMPORTED_KEY, "1"))
+        conn.execute("DELETE FROM prints WHERE state = 'running'")
+
+
+def prepare_restore_file(db_path: Path, history_file: Path | None = None,
+                         ledger_file: Path | None = None, max_entries: int = 0) -> None:
+    """Open, migrate and prepare a scratch copy for a restore before it replaces
+    anything live: the running row is dropped and a 2.x backup's JSON is imported
+    here, so a failing migration or import never swaps over the live store."""
+    conn = _connect(db_path)
+    try:
+        _prepare_restored(conn, history_file, ledger_file, max_entries)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    for suffix in ("-wal", "-shm"):
+        Path(str(db_path) + suffix).unlink(missing_ok=True)
 
 
 def check_restore_file(path: Path) -> None:
@@ -707,21 +757,10 @@ def check_restore_file(path: Path) -> None:
         conn.close()
 
 
-def _open(db_path: Path) -> sqlite3.Connection:
-    """The connection for this path, created and stamped with the schema first."""
-    global _conn, _conn_path
-    if _suspended:
-        raise OSError("the data store is being restored")
-    path = str(db_path)
-    if _conn is not None and _conn_path == path:
-        return _conn
-    if _conn is not None:
-        _conn.close()
-    _conn = None
-    _conn_path = None
-
+def _connect(db_path: Path) -> sqlite3.Connection:
+    """Open and migrate one database file on its own connection."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30.0, check_same_thread=False)
+    conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
     try:
         # A real casefold for text search: SQLite's LIKE folds ASCII only, while
         # Spooler's users name files with Æ/Ø/Å and ß. Deterministic, so SQLite
@@ -771,7 +810,7 @@ def _open(db_path: Path) -> sqlite3.Connection:
         except Exception:
             conn.rollback()
             raise
-        _lock_down(path)
+        _lock_down(str(db_path))
         fs = network_filesystem(db_path.parent)
         if fs:
             _log.warning("[Store] DATA_DIR is on a network filesystem (%s); SQLite's WAL is unsafe "
@@ -779,7 +818,22 @@ def _open(db_path: Path) -> sqlite3.Connection:
     except Exception:
         conn.close()
         raise
+    return conn
 
+
+def _open(db_path: Path) -> sqlite3.Connection:
+    """The connection for this path, created and stamped with the schema first."""
+    global _conn, _conn_path
+    if _suspended:
+        raise OSError("the data store is being restored")
+    path = str(db_path)
+    if _conn is not None and _conn_path == path:
+        return _conn
+    if _conn is not None:
+        _conn.close()
+    _conn = None
+    _conn_path = None
+    conn = _connect(db_path)
     _conn, _conn_path = conn, path
     return conn
 
