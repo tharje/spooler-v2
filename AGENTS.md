@@ -14,9 +14,10 @@ scripts/docker-smoke-test.sh            # build the image, check /api/health
 
 cd web && npm ci                        # the new frontend, built with Node
 cd web && npm run check && npm test && npm run build
+cd guide && npm ci && npm run build      # the user guide (Docusaurus); fails on broken links
 ```
 
-Gates: the full suite, mypy, ruff, the `web/` check, tests and build, and the Docker smoke test.
+Gates: the full suite, mypy, ruff, the `web/` check, tests and build, the `guide/` build, and the Docker smoke test.
 
 ### Fast test loop
 
@@ -42,6 +43,7 @@ needs on top of it.
 - **Agree before breaking.** A breaking change (data format, API, UI flow, permissions, dependency) is discussed and decided in the issue or PR first. Until that agreement, keep the current contract working; never break it as a side effect.
 - **Self-review before the PR.** Re-read your own diff against the issue and the standards before opening it. For a change that touches storage, auth, the external API, concurrency or a schema — or where you had to make a design call — run the `code-review` skill (Standards + Spec). Docs, typos and mechanical test-only changes need a read-through, not the full pass.
 - **Review findings.** Fix a hard finding (a documented-standard breach or a definite defect) immediately, before pushing the fix. Keep a debatable finding out of the change and open a separate ticket for a later review and fix. This applies to every review, including the maintainer's.
+- **The guide moves with the feature.** A PR that adds or changes something a user sees or sets updates its page in `guide/docs/` (the user guide, published at https://spooler-v2.github.io/guide/) in the same PR. Screenshots come only from `scripts/mock_spooler.py` with its made-up data, never from a real install. Build it with `cd guide && npm ci && npm run build`; a broken link fails the build.
 - Commit message: one sentence about what changes for the user. The changelog is written when a release is cut, not per PR; the PR description says what changes for the user.
 - Releases are cut by the maintainer; agents open PRs and stop there. A beta or dev image is not a release: a maintainer can build one from any ref with the **Build a beta or dev image** workflow (Actions, `workflow_dispatch`); it never moves `:latest`, and a tagged release still does. Build a pull request's ref only after someone with write access has read it: the result carries the official channel tag. A beta built from `v3` keeps its history in SQLite, so going back to the 2.x `:latest` image needs the README's "Downgrading to 2.x" steps and a copy of the data folder first.
 - Never force-push `dev`, `main`, or a branch someone else has committed to or is reviewing; merge `dev` in instead.
@@ -100,7 +102,7 @@ needs on top of it.
 
 - The repo is public. Bug reports, issues and PRs carry no IP addresses, hostnames, serials, tokens, screenshots of personal data or infrastructure detail. Describe the observation generically; keep local specifics out.
 - A vulnerability found while working is reported privately as `SECURITY.md` describes — never in a public issue, PR or comment.
-- A change to the external API updates `docs/external-api.md` in the same PR; others use it as a contract.
+- A change to the external API updates `guide/docs/api.md` in the same PR; others use it as a contract.
 - `SPOOLER_DEBUG_RAW=1` dumps raw printer traffic, which can contain serials and access codes. Never enable it by default and never commit the dumps.
 
 ## Gotchas

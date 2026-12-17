@@ -1,0 +1,39 @@
+/* The website's look (spooler-v2.github.io/assets/site.css), which takes its
+   colours from the app's web/src/routes/layout.css: the orange is the one main
+   colour, and text links use the darker shade for 4.5:1 on white. */
+:root {
+	--ifm-font-family-base: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	--ifm-heading-font-weight: 700;
+	--ifm-color-primary: #c2410c;
+	--ifm-color-primary-dark: #af3b0b;
+	--ifm-color-primary-darker: #a5370a;
+	--ifm-color-primary-darkest: #882e09;
+	--ifm-color-primary-light: #d5470d;
+	--ifm-color-primary-lighter: #df4a0e;
+	--ifm-color-primary-lightest: #f05a1c;
+	--ifm-background-color: #fafafa;
+	--ifm-navbar-background-color: #ffffff;
+	--ifm-footer-background-color: #ffffff;
+	--ifm-code-font-size: 90%;
+	--ifm-global-radius: 0.625rem;
+	--docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.08);
+}
+
+[data-theme='dark'] {
+	--ifm-color-primary: #ff7a3d;
+	--ifm-color-primary-dark: #ff6720;
+	--ifm-color-primary-darker: #ff5d11;
+	--ifm-color-primary-darkest: #e64600;
+	--ifm-color-primary-light: #ff8d5a;
+	--ifm-color-primary-lighter: #ff9769;
+	--ifm-color-primary-lightest: #ffb594;
+	--ifm-background-color: #141416;
+	--ifm-navbar-background-color: #141416;
+	--ifm-footer-background-color: #141416;
+	--docusaurus-highlighted-code-line-bg: rgba(255, 255, 255, 0.1);
+}
+
+.navbar { border-bottom: 1px solid var(--ifm-toc-border-color); box-shadow: none; }
+.footer { border-top: 1px solid var(--ifm-toc-border-color); }
+.theme-announcement-bar { background: #fff7ed; color: #7c2d12; font-weight: 500; border-bottom: 1px solid #fed7aa; }
+[data-theme='dark'] .theme-announcement-bar { background: #2a1a10; color: #fed7aa; border-bottom-color: #4a2a14; }

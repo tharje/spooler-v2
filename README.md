@@ -301,7 +301,7 @@ Make one key, and one printer in Orca, per printer and per choice. With a queue 
 Off by default (Settings → **Features** → *Print requests*). People ask for a print with a link (Printables, MakerWorld, Thingiverse …), model files or pictures, the colour and material, how many, and when they need it by.
 
 - **From inside Spooler** – give family and friends a login with the **Family** role. They ask under **Requests** in the side menu and see where each request is.
-- **From outside, without a login** – the request page at `/ask` (for example `http://<spooler>:8080/ask`). Create an API key with the scope **Ask for prints** under Settings → **API access**; Spooler then shows a link with the key in it to share, or lets you download the page with the key filled in to put on another web server. Whoever asks gets a link to follow their request. A web shop can use the same API: `POST /api/external/v1/requests` with that key (see [docs/external-api.md](docs/external-api.md)).
+- **From outside, without a login** – the request page at `/ask` (for example `http://<spooler>:8080/ask`). Create an API key with the scope **Ask for prints** under Settings → **API access**; Spooler then shows a link with the key in it to share, or lets you download the page with the key filled in to put on another web server. Whoever asks gets a link to follow their request. A web shop can use the same API: `POST /api/external/v1/requests` with that key (see the [API page of the guide](guide/docs/api.md)).
 
 New requests land in the queue's **Inbox** and you get a notification. Approve or decline them there with a short reply, then add the g-code (or link a queue job that is already there): the request follows the queue job by itself through **In queue**, **Printing** and **Done**, with the planned start and end, and the person who asked can choose to be told when it moves along.
 
@@ -364,7 +364,7 @@ Off by default (Settings → **Features** → *New version notice*). When on, Sp
 
 ## External API
 
-Other programs can read the print history, pictures and statistics and change reference numbers through a small HTTP API with API keys. It is off until you switch it on under Settings → **API access**. See [docs/external-api.md](docs/external-api.md).
+Other programs can read the print history, pictures and statistics and change reference numbers through a small HTTP API with API keys. It is off until you switch it on under Settings → **API access**. See the [API page of the guide](guide/docs/api.md).
 
 ## Reporting problems
 

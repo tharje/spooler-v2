@@ -111,7 +111,7 @@
 		<Card.Content class="flex flex-row items-center justify-start gap-4">
 			<div class="min-w-0 flex-1">
 				<div class="text-sm font-medium">Allow API access</div>
-				<div class="text-muted-foreground text-xs">Lets another program read your print history, pictures and statistics, and change reference numbers. Address: <code class="text-foreground">{origin}/api/external/v1/</code> · see docs/external-api.md</div>
+				<div class="text-muted-foreground text-xs">Lets another program read your print history, pictures and statistics, and change reference numbers. Address: <code class="text-foreground">{origin}/api/external/v1/</code> · see <a class="underline" href="https://spooler-v2.github.io/guide/api/" target="_blank" rel="noopener">the API guide</a></div>
 			</div>
 			<Switch checked={apiOn} aria-label="Allow API access" onCheckedChange={setApi} />
 		</Card.Content>

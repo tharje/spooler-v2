@@ -140,7 +140,7 @@ def _discord_send(n, get=config.get) -> None:
 
 # ── Generic webhook ──────────────────────────────────────────────────────────
 
-# Fields may be added within a schema_version, never removed or renamed (docs/external-api.md).
+# Fields may be added within a schema_version, never removed or renamed (guide/docs/api.md).
 WEBHOOK_SCHEMA_VERSION = 1
 
 

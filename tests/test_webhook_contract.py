@@ -1,4 +1,4 @@
-"""The webhook payload is a public contract (docs/external-api.md, "Webhook payload").
+"""The webhook payload is a public contract (guide/docs/api.md, "Webhook payload").
 Fields may be added within a schema_version, never removed, renamed or retyped."""
 
 import asyncio

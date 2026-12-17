@@ -54,7 +54,7 @@
 	{:else if plugins === null}
 		<p class="text-muted-foreground text-sm">Loading…</p>
 	{:else if !plugins.length && !refused.length}
-		<Card.Root><Card.Content><p class="text-muted-foreground text-sm">No plugins are installed. A plugin is a folder in the plugins directory; see docs/plugins.md.</p></Card.Content></Card.Root>
+		<Card.Root><Card.Content><p class="text-muted-foreground text-sm">No plugins are installed. A plugin is a folder in the plugins directory; see <a class="underline" href="https://spooler-v2.github.io/guide/plugins/" target="_blank" rel="noopener">Writing a plugin</a> in the guide.</p></Card.Content></Card.Root>
 	{:else}
 		{#if plugins.length}
 			<Card.Root class="gap-0 divide-y py-0">

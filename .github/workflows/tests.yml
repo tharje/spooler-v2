@@ -59,6 +59,28 @@ jobs:
       - name: Build
         run: npm run build
 
+  # The user guide (guide/, Docusaurus). A broken link or anchor fails the build,
+  # so a PR that renames a page or heading fixes the links in the same PR.
+  guide:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: guide
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: guide/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - name: Types
+        run: npm run typecheck
+      - name: Build (fails on broken links)
+        run: npm run build
+
   # A browser against the mock Spooler (made-up printers, no real ones): every page opens without
   # a console error or a refused call, as an admin and as a family member. See web/README.md.
   web-e2e:

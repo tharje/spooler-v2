@@ -6,7 +6,7 @@
 import type { UIComponent, UIItem } from './plugin-ui';
 
 type Entry = {
-	/** The components the slot may hold (docs/plugins.md, "UI slots"). */
+	/** The components the slot may hold (guide/docs/plugins.md, "UI slots"). */
 	components: readonly UIComponent['component'][];
 	/** Where Spooler shows it. */
 	shown: string;
