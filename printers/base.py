@@ -1099,6 +1099,11 @@ class PrinterConnection:
             saved = load_active(self.id)
             if saved is None:
                 return False, None
+            if get_history_entry(saved.print_id) is not None:
+                # The print already finished (the append landed, the clear did
+                # not): never resume a new print onto its id.
+                clear_active(self.id, saved.print_id)
+                return False, None
             if not saved.filename or not filename or saved.filename == filename:
                 self._acct = saved
                 self._print_start_time = saved.started_at
@@ -1219,7 +1224,7 @@ class PrinterConnection:
                     # It was still a print: count it toward the maintenance intervals.
                     service.add_print_time(self.id, print_time)
                     self._announce_service_due()
-            await asyncio.to_thread(clear_active, self.id)
+            await asyncio.to_thread(clear_active, self.id, saved.print_id)
             log.info(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
         finally:
             await asyncio.to_thread(state.clear_print_finishing, saved.print_id)
@@ -1882,6 +1887,10 @@ class PrinterConnection:
             self._end_eta_shadow(filename, completed, print_time)
             acct = self._acct or PrintAccounting(current_spool=self._tray_spool())
             final_labels = await asyncio.to_thread(begin_finish, acct)
+            # The snapshot is taken and edits are refused from here on; detach
+            # before any other finish await so no save can recreate this print's
+            # running row after it has finished.
+            self._acct = None
             try:
                 await self._queue_print_ended(cur_status)
                 # The print may have ended while still paused (rare — most
@@ -1962,7 +1971,7 @@ class PrinterConnection:
                         entry["vendor"] = info["vendor"]
                     # The filament figures are settled now, so the history row and its
                     # ledger entries are written in one transaction below.
-                    per = acct.finish() if (filament_mm > 0 or self._acct is not None) else {}
+                    per = acct.finish()
                     used, deductions = await self._deductions(acct, per, density)
                     if used:
                         entry["spools"] = used
@@ -1974,13 +1983,12 @@ class PrinterConnection:
                           f" (density {density} g/cm³)")
                     extras_started = True
                     asyncio.create_task(self._finish_print_extras(entry["id"]))
-                    await asyncio.to_thread(clear_active, self.id)
-                self._acct = None
+                    await asyncio.to_thread(clear_active, self.id, acct.print_id)
                 self._current_print_owner = None
                 self._max_total_layer = 0
                 self._max_current_layer = 0
                 if not extras_started:
-                    await asyncio.to_thread(clear_active, self.id)
+                    await asyncio.to_thread(clear_active, self.id, acct.print_id)
             finally:
                 await asyncio.to_thread(state.clear_print_finishing, acct.print_id)
 

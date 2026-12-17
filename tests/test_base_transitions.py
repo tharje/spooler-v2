@@ -1163,6 +1163,84 @@ async def test_a_print_that_ended_before_another_started_still_gets_an_entry(pri
     assert printer._acct.print_id != saved.print_id
 
 
+# ── a finish racing another save or a new print (#268) ──────────────────────
+
+@pytest.mark.asyncio
+async def test_finishing_a_print_detaches_its_accounting_before_clearing(printer, monkeypatch):
+    from printaccount import load_active
+    # A print with no history row: the clear is the only thing that removes its
+    # running row, so a save while the clearing await returns would resurrect it.
+    _set_status(printer, 2, TotalExtrusion=0)
+    await printer._check_print_transition()
+    assert printer._acct is not None and printer._acct.print_id
+
+    cleared, release = threading.Event(), threading.Event()
+    real_clear = base_mod.clear_active
+
+    def slow_clear(printer_id, saved_id):
+        real_clear(printer_id, saved_id)
+        cleared.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(base_mod, "clear_active", slow_clear)
+    _set_status(printer, 9, TotalExtrusion=0)
+    task = asyncio.create_task(printer._check_print_transition())
+    assert await asyncio.to_thread(cleared.wait, 5)
+    # A tray/label/status save while the finish await is returning must not
+    # re-create the finished print's running row.
+    printer._save_accounting(force=True)
+    release.set()
+    await task
+
+    assert load_active("pid1") is None
+
+
+@pytest.mark.asyncio
+async def test_an_orphaned_finish_does_not_clear_a_newer_running_print(printer, monkeypatch):
+    from printaccount import load_active, save_active
+    saved = PrintAccounting(filename="old.gcode", started_at=time.time() - 600)
+    saved.observe(100.0)
+    save_active("pid1", saved)
+    printer._last_print_status = None
+
+    started, release = threading.Event(), threading.Event()
+    real_density = base_mod.get_spool_density
+
+    def slow_density(printer_id):
+        started.set()
+        assert release.wait(5)
+        return real_density(printer_id)
+
+    monkeypatch.setattr(base_mod, "get_spool_density", slow_density)
+    _set_status(printer, 9, TotalExtrusion=400, Filename="old.gcode", PrintTime=60)
+    task = asyncio.create_task(printer._check_print_transition())
+    assert await asyncio.to_thread(started.wait, 5)
+    newer = PrintAccounting(filename="new.gcode", started_at=time.time())
+    save_active("pid1", newer)
+    release.set()
+    await task
+
+    assert persistence.get_history_entry(saved.print_id) is not None
+    active = load_active("pid1")
+    assert active is not None and active.print_id == newer.print_id
+
+
+@pytest.mark.asyncio
+async def test_a_same_filename_resume_does_not_adopt_a_finished_print(printer, monkeypatch):
+    from printaccount import load_active
+    old = PrintAccounting(filename="a.gcode", started_at=time.time() - 600)
+    persistence.append_history({"id": old.print_id, "printer_id": "pid1", "filename": "a.gcode",
+                                "completed": True, "end_state": "complete"})
+    # The stale running row for the finished id (append done, clear lost).
+    monkeypatch.setattr(base_mod, "load_active", lambda printer_id: old)
+    printer._last_print_status = None
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+
+    assert printer._acct is not None and printer._acct.print_id != old.print_id
+    assert load_active("pid1").print_id == printer._acct.print_id
+
+
 # ── machinery edges: progress clamp, control stubs, teardown ─────────────────
 
 def test_progress_clamps_over_100_percent_values(printer):
