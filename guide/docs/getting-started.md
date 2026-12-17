@@ -82,22 +82,33 @@ Spooler saves the printers and reconnects to them by itself after a restart. See
 Give each printer a fixed IP address in your router (a DHCP reservation). If a printer's address changes, Spooler can't reach it until you correct it under **Settings → Printers**.
 :::
 
-## Turn features on and off
+## What you get out of the box
 
-Spooler starts with the core switched on, and several features off until you want them. **Settings → Features** lists every feature with a switch:
+Without switching anything on, Spooler gives you:
 
-| Off until you switch it on | On from the start |
-|---|---|
-| Print queue | Camera |
-| Upload from slicer (needs the print queue) | File upload |
-| Print requests | Spoolman integration |
-| Canvas auto-link | Statistics and print pictures |
-| Advanced control | Notifications and their channels |
-| Spaghetti detection | Service logbook |
-| Picture collection | Webhook buttons |
-| Telegram commands | MQTT integration |
-| New version notice | Backup and restore |
-| External API | Report problem |
+- the [printer cards](printers.md#the-printer-card) with live status, camera and controls;
+- the printers' files, with [upload](printers.md#files-on-the-printer) from your computer;
+- [Spoolman](spools.md) and filament tracking;
+- [statistics and history](history.md), with a picture of every finished print;
+- [notifications](notifications.md) on every channel;
+- the [service logbook](printers.md#service-logbook);
+- [webhook buttons](integrations.md) and the [MQTT integration](integrations.md);
+- [backup and restore](backup.md), and the **Report bug** button.
+
+Each of these can be switched off under **Settings → Features**.
+
+## What you can switch on
+
+These are off until you switch them on under **Settings → Features**:
+
+- the [print queue](printing.md#the-print-queue), and [upload from slicer](slicers.md) on top of it;
+- [print requests](printing.md#print-requests) from family, friends or a web shop;
+- [Canvas auto-link](spools.md) (CC2);
+- [advanced control](printers.md#advanced-control) of heaters, fans and motors;
+- [spaghetti detection](camera.md) and [picture collection](camera.md);
+- [Telegram commands](notifications.md);
+- the [new version notice](#updating);
+- the [external API](api.md).
 
 A feature that's off disappears from the menus, and Spooler refuses requests for it, so nobody can use it by accident.
 
