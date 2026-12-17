@@ -215,17 +215,20 @@ def add_parts(history_id: str, printer_id: str, location: str | None, parts: lis
 
 def correct_spool(history_id: str, wrong, right) -> None:
     """A print's link was corrected: `wrong` was never in the slot (#142).
-    A part Spoolman doesn't have yet moves to `right`: the old entry is
+    A part Spoolman surely doesn't have moves to `right`: the old entry is
     discarded (its id stays, so a restart can't add it again) and a new one
     takes its place. A part Spoolman has, or may have, stays, and asks the
-    person to correct it in Spoolman."""
+    person to correct it in Spoolman: sent, sending, and failed without a
+    retry time (Spoolman went silent, or Spooler stopped mid-send), because
+    moving those could deduct twice."""
     now = int(time.time())
     with _lock:
         entries = _load()
         for e in list(entries):
             if e.get("history_id") != history_id or e.get("spool_id") != wrong or e.get("part") is None:
                 continue
-            if e.get("status") in ("pending", "failed"):
+            unsent = e.get("status") == "pending" or (e.get("status") == "failed" and e.get("next_try_at") is not None)
+            if unsent:
                 e.update(status="discarded", next_try_at=None, moved_to=right,
                          last_error=f"Moved to spool #{right}: the link was corrected")
                 moved = {**e, "id": f"{e['id']}>{right}", "spool_id": right, "status": "pending", "moved_to": None,
@@ -233,7 +236,7 @@ def correct_spool(history_id: str, wrong, right) -> None:
                          "note": f"Deducted while the print was running; moved from spool #{wrong}"}
                 if not any(x.get("id") == moved["id"] for x in entries):
                     entries.append(moved)
-            elif e.get("status") in ("sent", "sending"):
+            elif e.get("status") in ("sent", "sending", "failed"):
                 e["check"] = (f"{e.get('grams', 0):.1f} g went to spool #{wrong} before its link was "
                               f"corrected to #{right}. Correct it in Spoolman if needed.")
         _save(entries)

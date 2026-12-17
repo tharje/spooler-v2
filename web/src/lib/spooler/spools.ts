@@ -138,6 +138,13 @@ function inTime(epoch: number, now: number): string {
 }
 
 /** What happens next with a deduction, like _ledgerStatusText(); now in server seconds. */
+/** Discarding a pending or failed entry throws away filament Spoolman was
+ *  never told about, so it asks first. A sent entry with a check, or a
+ *  discarded one, only leaves the list. */
+export function discardWarns(e: LedgerItem): boolean {
+	return e.status === 'pending' || e.status === 'failed';
+}
+
 export function ledgerStatusText(e: LedgerItem, now: number): string {
 	if (e.status === 'discarded') return `Not deducted — ${e.last_error || 'discarded'}`;
 	if (e.status === 'sending') return 'Sending…';

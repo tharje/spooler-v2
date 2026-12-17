@@ -85,7 +85,7 @@ FIELDS: dict = {
     ),
     "spoolman.deduct_every_g": Field(
         key="spoolman.deduct_every_g", label="Deduct during a print every N grams (0 = only on a spool change)",
-        type="int", default=50,
+        type="int", default=10,
     ),
     "slicer.url": Field(
         key="slicer.url", label="Slicer URL", type="url", default="", schemes=("http", "https"),

@@ -755,8 +755,11 @@ class PrinterConnection:
         if mode == "swap":
             self._acct.switch_spool(spool_id, from_idle=True)
         else:
+            # Parts keep the spool they were booked to; a part counts as
+            # previous's if the corrections so far lead it there (1 → 2 → 3).
+            had_parts = any(self._acct.right_spool(p.spool) == previous for p in self._acct.parts)
             self._acct.reassign_spool(previous, spool_id)
-            if any(p.spool == previous for p in self._acct.parts):
+            if had_parts:
                 # Parts already booked to the wrong spool are the ledger's:
                 # it moves what Spoolman doesn't have and flags what it has.
                 state.publish("spool_link_corrected", printer_id=self.id,

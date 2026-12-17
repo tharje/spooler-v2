@@ -5,6 +5,7 @@ import asyncio
 
 import pytest
 
+import config
 import features
 import ledger
 import persistence
@@ -761,6 +762,7 @@ async def settle():
 
 @pytest.mark.asyncio
 async def test_a_long_print_deducts_while_it_is_still_printing(make_printer):
+    config.set("spoolman.deduct_every_g", 50)          # parts of 50 g, not the default
     p = make_printer()
     status(p, 0, tray=0); await p._check_print_transition()
     status(p, 13, 0, tray=0); await p._check_print_transition()
@@ -861,6 +863,7 @@ async def test_a_part_whose_state_could_not_be_saved_is_not_sent_yet(make_printe
 
 @pytest.mark.asyncio
 async def test_a_restart_after_a_part_neither_repeats_nor_loses_it(make_printer, monkeypatch):
+    config.set("spoolman.deduct_every_g", 50)          # parts of 50 g, not the default
     p = make_printer()
     status(p, 0, tray=0); await p._check_print_transition()
     status(p, 13, 0, tray=0); await p._check_print_transition()
@@ -882,7 +885,6 @@ async def test_a_restart_after_a_part_neither_repeats_nor_loses_it(make_printer,
 
 @pytest.mark.asyncio
 async def test_with_the_interval_off_only_a_spool_change_deducts_early(make_printer):
-    import config
     config.set("spoolman.deduct_every_g", 0)
     p = make_printer()
     status(p, 0, tray=0); await p._check_print_transition()
@@ -942,3 +944,51 @@ def test_the_ledger_list_carries_the_sent_parts_of_a_print_still_listed_and_part
     http_handler.SPHandler._handle_ledger_action(r, "discard")     # "Done in Spoolman"
     assert r.out == (200, {"ok": True}) and ledger.get("h2:7:1")["status"] == "sent"
     assert not ledger.get("h2:7:1")["check"]
+
+
+# ── corrections never risk a second deduction (#340 review) ──────────────────
+
+def _part(spool, status, next_try_at=0, hid="h9", n=1):
+    ledger.add(hid, "p1", spool, 20, 6600, part=n, now=NOW)
+    eid = f"{hid}:{spool}:{n}"
+    ledger._update(eid, lambda e: e.update(status=status, next_try_at=next_try_at))
+    return eid
+
+
+def test_a_correction_moves_a_part_that_failed_and_will_be_retried(sm):
+    eid = _part(1, "failed", next_try_at=NOW + 30)
+    ledger.correct_spool("h9", 1, 2)
+    assert ledger.get(eid)["status"] == "discarded" and ledger.get(eid)["moved_to"] == 2
+    assert ledger.get(f"{eid}>2")["status"] == "pending"
+
+
+def test_a_correction_never_moves_a_part_whose_outcome_is_unknown(sm):
+    eid = _part(1, "failed", next_try_at=None)              # Spoolman went silent: it may have it
+    ledger.correct_spool("h9", 1, 2)
+    e = ledger.get(eid)
+    assert e["status"] == "failed" and "spool #1" in e["check"] and ledger.get(f"{eid}>2") is None
+
+
+def test_a_correction_never_moves_a_part_interrupted_mid_send(sm):
+    eid = _part(1, "sending")
+    ledger.recover_interrupted()                            # Spooler restarted mid-send
+    ledger.correct_spool("h9", 1, 2)
+    assert ledger.get(eid)["check"] and ledger.get(f"{eid}>2") is None
+    assert [e["id"] for e in ledger.all_entries()] == [eid]
+
+
+@pytest.mark.asyncio
+async def test_a_second_correction_in_one_print_moves_the_part_again(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()   # pending on 1
+
+    state.tray_map["pid1"]["0"] = 2
+    p._tray_link_changed(0, 2, previous=1, mode="correct"); await settle()
+    state.tray_map["pid1"]["0"] = 3                                     # 2 was wrong too
+    p._tray_link_changed(0, 3, previous=2, mode="correct"); await settle()
+    status(p, 9, 20000, tray=0); await p._check_print_transition(); await settle()
+
+    assert booked_mm_by_spool() == {3: 20000}
+    assert persistence.load_history()[0]["spools"] == [{"id": 3, "g": round(filament_g(20000), 1)}]

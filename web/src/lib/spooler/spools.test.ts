@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Spool } from './types';
-import { groupTotals, isLow, lowCount, spoolGroups, spoolMatches, spoolSlot, spoolTag, ledgerStatusText, ledgerGroups, ledgerShown } from './spools';
+import { groupTotals, isLow, lowCount, spoolGroups, spoolMatches, spoolSlot, spoolTag, ledgerStatusText, ledgerGroups, ledgerShown, discardWarns, type LedgerItem } from './spools';
 
 const sp = (id: number, vendor: string, material: string, name: string, color: string, left: number, location: string | null = null, total = 1000): Spool => ({
 	id, location, remaining_weight: left, initial_weight: total, filament: { vendor: { name: vendor }, material, name, color_hex: color }
@@ -107,5 +107,16 @@ describe('deductions made while a print ran (#142)', () => {
 		const groups = ledgerShown(items);
 		expect(groups.map((g) => [g.key, g.grams])).toEqual([['h1:1', 59.7]]);
 		expect(ledgerStatusText({ status: 'sent' }, 0)).toBe('In Spoolman');
+	});
+});
+
+describe('discardWarns', () => {
+	it('warns before throwing away filament Spoolman has not been told about', () => {
+		expect(discardWarns({ status: 'pending' } as LedgerItem)).toBe(true);
+		expect(discardWarns({ status: 'failed' } as LedgerItem)).toBe(true);
+	});
+	it('does not warn when the entry is only being cleared off the list', () => {
+		expect(discardWarns({ status: 'sent', check: '20 g went to spool #1…' } as LedgerItem)).toBe(false);
+		expect(discardWarns({ status: 'discarded' } as LedgerItem)).toBe(false);
 	});
 });

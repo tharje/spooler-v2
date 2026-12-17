@@ -10,7 +10,7 @@
 	import { toast } from 'svelte-sonner';
 	import { live } from './live.svelte';
 	import { ask } from './confirm.svelte';
-	import { ledgerShown, ledgerStatusText, spoolName, type LedgerItem } from './spools';
+	import { discardWarns, ledgerShown, ledgerStatusText, spoolName, type LedgerItem } from './spools';
 
 	const groups = $derived(ledgerShown(live.ledger));
 	const shown = $derived(groups.flatMap((g) => g.items));
@@ -25,13 +25,13 @@
 	const when = (e: LedgerItem) => (e.created_at ? new Date(e.created_at * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '');
 
 	async function act(e: LedgerItem, action: 'retry' | 'discard') {
-		if (action === 'discard' && e.status !== 'discarded') {
+		if (action === 'discard' && discardWarns(e)) {
 			const ok = await ask({ title: `Discard ${grams(e)} g?`, description: `From ${spoolText(e)}. Spoolman will NOT be told about this filament.`, action: 'Discard', destructive: true });
 			if (!ok) return;
 		}
 		const r = await fetch(`/api/spoolman-ledger/${encodeURIComponent(e.id ?? '')}${action === 'retry' ? '/retry' : ''}`, { method: action === 'retry' ? 'POST' : 'DELETE' }).catch(() => null);
 		if (!r?.ok) toast.error(((await r?.json().catch(() => ({})))?.error as string) || 'Could not do that');
-		else toast(action === 'retry' ? 'Trying again' : 'Done');
+		else toast(action === 'retry' ? 'Trying again' : e.check && e.status === 'sent' ? 'Check cleared' : 'Done');
 		live.loadLedger();
 	}
 </script>
