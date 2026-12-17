@@ -297,11 +297,31 @@ def test_query_filters_and_order():
         ({"text": "cube"}, ["a" * 32]),
         ({"reference": "7"}, ["b" * 32]),
         ({"ended_after": "2026-10-06T09:00:00"}, ["b" * 32, "c" * 32]),
+        ({"ended_after": "2026-10-06T10:00:00"}, ["b" * 32, "c" * 32]),
         ({"newest_first": True}, ["c" * 32, "b" * 32, "e" * 32, "a" * 32]),
         ({"newest_first": True, "limit": 1}, ["c" * 32]),
     ]
     for kwargs, expected in cases:
         assert [e["id"] for e in persistence.query_history(**kwargs)] == expected, kwargs
+
+
+def test_query_page_counts_and_slices_in_the_store():
+    _query_fixture()
+    rows, total = persistence.query_history_page(newest_first=True, limit=1, offset=1)
+    assert total == 4 and [e["id"] for e in rows] == ["b" * 32]
+    rows, total = persistence.query_history_page(printer_ids={"p2"}, limit=10)
+    assert total == 2 and [e["id"] for e in rows] == ["e" * 32, "b" * 32]
+    rows, total = persistence.query_history_page(printer_ids=set(), limit=10)
+    assert total == 1 and [e["id"] for e in rows] == ["e" * 32]
+
+
+def test_load_history_filters_by_visible_printers_in_the_store():
+    _query_fixture()
+    assert [e["id"] for e in persistence.load_history(printer_ids={"p2"})] == [
+        "b" * 32, "d" * 32, "e" * 32]
+    assert [e["id"] for e in persistence.load_history(printer_ids=set())] == [
+        "d" * 32, "e" * 32]
+    assert persistence.history_printer_ids() == {"p1", "p2"}
 
 
 def test_query_text_search_folds_non_ascii_case():
