@@ -205,7 +205,7 @@ def append_history(entry: dict, ledger_entries: list | None = None) -> None:
 
 def attach_deductions(print_id: str, spools: list, ledger_entries: list) -> bool:
     """Attach a print's spools and write its deductions in one transaction.
-    False (and nothing written) if the history entry is gone."""
+    False if the history entry is gone; the deductions are still written."""
     with _HISTORY_LOCK:
         return get_store().attach_deductions(print_id, spools, ledger_entries)
 

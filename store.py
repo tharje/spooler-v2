@@ -316,14 +316,32 @@ class Store(ledger_store.LedgerOps):
                     "WHERE id = ? AND state = 'finished'",
                     (entry.get("printer_id"), *_project(entry), json.dumps(entry), entry["id"]))
                 if updated.rowcount == 0:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO prints(id, printer_id, state, ended_at, result, "
-                        "filename, reference, material, data) "
-                        "VALUES (?, ?, 'finished', ?, ?, ?, ?, ?, ?)",
-                        (entry["id"], entry.get("printer_id"), *_project(entry),
-                         json.dumps(entry)))
+                    keep = True
+                    present = conn.execute(
+                        "SELECT 1 FROM prints WHERE id = ?", (entry["id"],)).fetchone()
+                    if present is None and self.max_entries > 0:
+                        count = conn.execute(
+                            "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
+                        oldest = conn.execute(
+                            "SELECT ended_at FROM prints WHERE state != 'running' "
+                            "ORDER BY ended_at IS NULL, ended_at, seq LIMIT 1").fetchone()
+                        if count >= self.max_entries and oldest is not None:
+                            ended = _epoch(entry.get("timestamp"))
+                            new_key = (ended is None, ended if ended is not None else 0.0)
+                            old_key = (oldest[0] is None,
+                                       oldest[0] if oldest[0] is not None else 0.0)
+                            # A retried old print must not come back and evict a
+                            # newer one when the history is already full.
+                            keep = not new_key < old_key
+                    if keep:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO prints(id, printer_id, state, ended_at, result, "
+                            "filename, reference, material, data) "
+                            "VALUES (?, ?, 'finished', ?, ?, ?, ?, ?, ?)",
+                            (entry["id"], entry.get("printer_id"), *_project(entry),
+                             json.dumps(entry)))
                 for ledger_entry in ledger_entries or []:
-                    ledger_store.insert(conn, ledger_entry)
+                    ledger_store.merge(conn, ledger_entry)
                 count = conn.execute(
                     "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
                 overflow = max(0, count - self.max_entries)
@@ -364,23 +382,25 @@ class Store(ledger_store.LedgerOps):
 
     def attach_deductions(self, print_id: str, spools: list, ledger_entries: list) -> bool:
         """Attach `spools` to a finished print and write its ledger entries in one
-        transaction. False (and nothing written) if the print is not there."""
+        transaction. False if the print is no longer in history; its deductions
+        are still recorded so the filament is not lost."""
         self.open()
         with self.connection() as conn:
             with conn:
                 row = conn.execute(
                     "SELECT data FROM prints WHERE id = ? AND state != 'running'",
                     (print_id,)).fetchone()
-                if row is None:
-                    return False
-                entry = json.loads(row[0])
-                entry["spools"] = spools
-                entry["revision"] = int(entry.get("revision") or 0) + 1
-                conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
-                             (json.dumps(entry), print_id))
+                if row is not None:
+                    entry = json.loads(row[0])
+                    if not entry.get("spools") and (spools or "spools" not in entry):
+                        entry["spools"] = spools
+                        entry["revision"] = int(entry.get("revision") or 0) + 1
+                        conn.execute(
+                            "UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
+                            (json.dumps(entry), print_id))
                 for ledger_entry in ledger_entries:
-                    ledger_store.insert(conn, ledger_entry)
-            return True
+                    ledger_store.merge(conn, ledger_entry)
+            return row is not None
 
     def backfill_ids(self) -> int:
         """Give an id to any row that predates them. The import already does this for
