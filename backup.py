@@ -81,6 +81,7 @@ OPTIONAL_FILES = [
 # is a folder; * matches any part of a name.
 BACKUP_EXCLUDED = {
     "raw/": "debug captures: purely diagnostic, can hold serials and access codes",
+    "forensics/": "evidence capture sessions: local-only, raw frames can hold printer identifiers",
     "cert.pem": "TLS certificate, made again automatically when missing",
     "key.pem": "TLS key, made again automatically when missing",
     "backups/": "the backups themselves",

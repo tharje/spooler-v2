@@ -11,6 +11,7 @@ import contextvars
 
 import control
 import features
+import forensics
 
 from printers.protocol import (
     CMD_CAMERA, CMD_DELETE_FILES, CMD_LIGHT,
@@ -132,6 +133,9 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
     printer._pending_job_id = None                   # a direct print is not a queue job
     printer._pending_started_by = None               # nor started from a queue card
     printer._pending_leveling = bool(print_opts.get("leveling")) if print_opts else None   # #315
+    forensics.record(f"printer.{printer.printer_type}", "intent", "start_print",
+                     {"filename": filename, "print_opts": print_opts or {}},
+                     printer_id=printer.id)
     ok = False
     try:
         ok = await printer.start_print_file(filename, print_opts=print_opts)
@@ -140,6 +144,9 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
             printer._pending_owner = None
             printer._pending_started_by = None
             printer._pending_leveling = None
+        forensics.record(f"printer.{printer.printer_type}", "decision", "start_print_result",
+                         {"ok": bool(ok), "error": None if ok else "Could not start print"},
+                         printer_id=printer.id)
     return None if ok else "Could not start print"
 
 

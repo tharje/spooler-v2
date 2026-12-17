@@ -647,6 +647,11 @@ class PrinterConnection:
             "pauses": [dict(p) for p in self._current_print_pauses],
         }
 
+    def forensic_print_id(self) -> str | None:
+        """The running print's id for a forensics record, if a print is active."""
+        acct = getattr(self, "_acct", None)
+        return getattr(acct, "print_id", None) if acct is not None else None
+
     def save_accounting_now(self) -> None:
         """Called when Spooler shuts down: write the running print's filament
         figures to disk now, so a restart carries on from here."""
