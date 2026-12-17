@@ -204,7 +204,7 @@ _SECRET_FIELDS = {"printers.json": ("access_code",)}
 
 MANIFEST_NAME = "manifest.json"
 
-_backup_lock = threading.Lock()
+_backup_lock = threading.RLock()
 
 
 def _sha256(data: bytes) -> str:
@@ -273,7 +273,18 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
     every backup, capped at 50 MiB per plugin: an over-cap folder is left out
     of the zip (with a manifest ``skipped`` note and a warning) so one plugin
     cannot stop automatic backups or a restore.
+
+    Every way a backup is made (manual download, automatic, pre-restore)
+    takes the same lock, so a download can't mix a pre-restore database with
+    post-restore files. The lock is reentrant for the callers that hold it
+    across their own backup and replace steps.
     """
+    with _backup_lock:
+        return _create_backup_zip(dest_path, include_secrets, include_files, include_plugin_secrets)
+
+
+def _create_backup_zip(dest_path: Path, include_secrets: bool, include_files: bool,
+                       include_plugin_secrets: bool) -> dict:
     manifest: dict[str, Any] = {
         "spooler_version": current_version(),
         "created_at":      time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -604,8 +615,9 @@ def check_startup_backup() -> None:
         last = None
     if last is not None and last != current:
         log.info(f"[Backup] Version changed ({last} -> {current}) — backing up before any migration runs.")
-        if make_automatic_backup("pre-upgrade"):
-            cleanup_old_backups(AUTO_BACKUP_KEEP)
+        if make_automatic_backup("pre-upgrade") is None:
+            return              # leave the marker: try again at the next start
+        cleanup_old_backups(AUTO_BACKUP_KEEP)
     try:
         _VERSION_MARKER.write_text(current)
     except OSError:
@@ -626,8 +638,9 @@ def maybe_daily_backup() -> None:
         last = 0.0
     if now - last < interval_s:
         return
-    if make_automatic_backup("daily"):
-        cleanup_old_backups(AUTO_BACKUP_KEEP)
+    if make_automatic_backup("daily") is None:
+        return                  # leave the old time: try again at the next check
+    cleanup_old_backups(AUTO_BACKUP_KEEP)
     try:
         _DAILY_MARKER.write_text(str(now))
     except OSError:
