@@ -195,7 +195,7 @@ export function settingsPatch(fields: SettingsField[], form: Record<string, unkn
 
 /** The values a settings action is run with: the form as it stands (saved or
  *  not), for the fields the action names. A blank password means the saved one;
- *  any other empty field has no value and passes null (docs/plugins.md §7). */
+ *  any other empty field has no value and passes null (guide/docs/plugins.md §7). */
 export function actionValues(fields: SettingsField[], form: Record<string, unknown>, action: { fields: string[] }): Record<string, Value> {
 	const out: Record<string, Value> = {};
 	for (const key of action.fields) {

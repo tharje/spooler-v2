@@ -10,13 +10,15 @@ ROOT = Path(__file__).parent.parent
 ADDRESS = re.compile(r"(tharje|spooler-v2)/spooler-v2|\.github\.io/spooler-v2")
 
 # Where the address may be spelled out. The shell scripts cannot import it; the static site
-# in docs/ and the files for people (README, changelog) are moved by hand.
+# in docs/, the user guide's config and the files for people (README, changelog) are moved
+# by hand.
 ALLOWED = {
     "project.py", "web/src/lib/spooler/project.ts",
     "scripts/install-web.sh", "scripts/docker-tags.sh", "scripts/build_demo.py",
     "docker-compose.yml", "docker-compose.beta.yml",
+    "guide/docusaurus.config.ts",
 }
-SKIP_DIRS = {"venv", "node_modules", ".git", ".svelte-kit", "build", "docs", "tests", "public", "__pycache__"}
+SKIP_DIRS = {"venv", "node_modules", ".git", ".svelte-kit", "build", "docs", "tests", "public", "__pycache__", ".docusaurus"}
 
 
 def _code_files():

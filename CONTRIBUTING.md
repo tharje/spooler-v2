@@ -61,9 +61,10 @@ the project keeps its dependency list short on purpose.
 3. Add or update tests for what you change (`tests/`), and make sure `ruff check .` and `pytest` pass.
 4. Write the commit message as a short sentence about what changes for the user, for example *Layer notification: once per print*.
 5. For the interface, follow the [design guide](docs/design.md): the colours, type and CSS rules, and check the page in both light and dark mode.
-6. Say in the pull request how you tested it, and on which printer and firmware if it touches the printer code.
-7. Do not put personal data in the repository: use `example.com` and `192.0.2.x` as example addresses, never real IP addresses, serial numbers, e-mail addresses or tokens.
-8. By contributing you agree that your work is released under the project's license, [AGPL-3.0](LICENSE).
+6. If you add or change something a user sees or sets, update its page in the [user guide](guide/docs/) in the same pull request. Screenshots come from `scripts/mock_spooler.py` with its made-up data, never from your own printers. `cd guide && npm ci && npm start` shows the guide while you write.
+7. Say in the pull request how you tested it, and on which printer and firmware if it touches the printer code.
+8. Do not put personal data in the repository: use `example.com` and `192.0.2.x` as example addresses, never real IP addresses, serial numbers, e-mail addresses or tokens.
+9. By contributing you agree that your work is released under the project's license, [AGPL-3.0](LICENSE).
 
 If you are unsure whether an idea fits, open an issue first and ask.
 

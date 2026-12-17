@@ -1,4 +1,4 @@
-"""The shape of every external API response is a promise (docs/external-api.md).
+"""The shape of every external API response is a promise (guide/docs/api.md).
 
 These tests pin field names and types. Adding fields is allowed within v1, so
 extra fields are ignored; a field that disappears or changes type fails here.
@@ -251,7 +251,7 @@ def test_oversized_or_malformed_patch_bodies_are_refused(api):
 
 
 def test_every_documented_endpoint_exists_in_the_docs_and_the_index():
-    doc = (Path(__file__).resolve().parent.parent / "docs" / "external-api.md").read_text()
+    doc = (Path(__file__).resolve().parent.parent / "guide" / "docs" / "api.md").read_text()
     for needle in ("GET /history", "GET /history/{id}", "GET /history/{id}/picture", "PATCH /history/{id}",
                    "GET /stats", "GET /printers", "ended_after", "order", "include", "Versioning and compatibility",
                    "never controls printers", "/api/external/v2", "413", "429"):
