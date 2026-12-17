@@ -8,7 +8,8 @@ trying until Spoolman has taken it, or a person decides what to do.
 
 Rules that make it safe:
 * The entry id is "<print id>:<spool id>", so the same print can never produce
-  two entries for the same spool, however often an end-of-print is seen.
+  two entries for the same spool, however often an end-of-print is seen. A
+  part booked while the print runs (#142) is "<print id>:<spool id>:<n>".
 * An entry is never sent twice: Spoolman's /use is not idempotent, so before
   sending an entry is marked "sending". If Spooler stops mid-send, or Spoolman
   goes silent after receiving the request, the outcome is unknown; those
@@ -184,15 +185,82 @@ def discard(eid: str, reason: str) -> bool:
 
 
 def dismiss(eid: str) -> bool:
-    """Hide an already-discarded entry from the list (the user has seen it)."""
+    """Hide an already-discarded entry from the list (the user has seen it),
+    or clear what a sent one asks to check in Spoolman."""
     done = {}
 
     def f(e):
         if e.get("status") == "discarded":
             e["status"] = "dismissed"
             done["ok"] = True
+        elif e.get("check"):
+            e["check"] = None
+            done["ok"] = True
     _update(eid, f)
     return bool(done)
+
+
+def add_parts(history_id: str, printer_id: str, location: str | None, parts: list) -> int:
+    """Record the parts a running print booked (#142), each [key, n, spool,
+    mm, grams]. Safe to repeat: a part already here (in any state) is
+    refused by its id. Returns how many were new."""
+    new = 0
+    for _key, n, spool, mm, grams in parts:
+        if add(history_id, printer_id, spool, grams, mm, part=n, location=location,
+               note="Deducted while the print was running"):
+            new += 1
+            log.info(f"[Ledger] {location}: part {n}, {mm:.0f} mm / {grams} g -> spool {spool}")
+    return new
+
+
+def correct_spool(history_id: str, wrong, right) -> None:
+    """A print's link was corrected: `wrong` was never in the slot (#142).
+    A part Spoolman doesn't have yet moves to `right`: the old entry is
+    discarded (its id stays, so a restart can't add it again) and a new one
+    takes its place. A part Spoolman has, or may have, stays, and asks the
+    person to correct it in Spoolman."""
+    now = int(time.time())
+    with _lock:
+        entries = _load()
+        for e in list(entries):
+            if e.get("history_id") != history_id or e.get("spool_id") != wrong or e.get("part") is None:
+                continue
+            if e.get("status") in ("pending", "failed"):
+                e.update(status="discarded", next_try_at=None, moved_to=right,
+                         last_error=f"Moved to spool #{right}: the link was corrected")
+                moved = {**e, "id": f"{e['id']}>{right}", "spool_id": right, "status": "pending", "moved_to": None,
+                         "attempts": 0, "last_error": None, "next_try_at": 0, "created_at": now,
+                         "note": f"Deducted while the print was running; moved from spool #{wrong}"}
+                if not any(x.get("id") == moved["id"] for x in entries):
+                    entries.append(moved)
+            elif e.get("status") in ("sent", "sending"):
+                e["check"] = (f"{e.get('grams', 0):.1f} g went to spool #{wrong} before its link was "
+                              f"corrected to #{right}. Correct it in Spoolman if needed.")
+        _save(entries)
+
+
+def wire() -> None:
+    """The ledger is a consumer of the printer's events: the printer books,
+    the ledger writes, off the event loop."""
+    import asyncio
+
+    import state
+
+    async def parts(payload: dict) -> None:
+        d = payload.get("data") or {}
+        if d.get("print_id") and await asyncio.to_thread(
+                add_parts, str(d["print_id"]), str(payload.get("printer_id") or ""),
+                d.get("location"), d.get("parts") or []):
+            kick()
+
+    async def corrected(payload: dict) -> None:
+        d = payload.get("data") or {}
+        if d.get("print_id"):
+            await asyncio.to_thread(correct_spool, str(d["print_id"]), d.get("wrong"), d.get("right"))
+            kick()
+
+    state.subscribe("filament_parts_booked", parts)
+    state.subscribe("spool_link_corrected", corrected)
 
 
 def recover_interrupted() -> int:

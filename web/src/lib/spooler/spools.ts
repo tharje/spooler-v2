@@ -95,6 +95,10 @@ export type LedgerItem = {
 	note?: string | null;
 	history_id?: string;
 	part?: number;
+	/** Sent, but a corrected link asks the person to check it in Spoolman (#142). */
+	check?: string | null;
+	/** Discarded because a corrected link moved it to this spool (#142). */
+	moved_to?: number | null;
 };
 
 export type LedgerGroup = { key: string; items: LedgerItem[]; grams: number };
@@ -113,6 +117,18 @@ export function ledgerGroups(items: LedgerItem[]): LedgerGroup[] {
 	return [...groups.values()];
 }
 
+/** What the ledger card lists: a print and spool while something there still
+ * needs Spoolman or a person, with the total of everything it deducts, the
+ * parts Spoolman already has included. A part moved by a corrected link is
+ * left out: its replacement is listed with the right spool. */
+export function ledgerShown(items: LedgerItem[]): LedgerGroup[] {
+	const kept = items.filter((e) => e.status !== 'dismissed' && e.moved_to == null);
+	return ledgerGroups(kept)
+		.filter((g) => g.items.some((e) => e.status !== 'sent' || e.check))
+		// A group of only discarded entries shows what was not deducted.
+		.map((g) => ({ ...g, grams: g.items.reduce((sum, e) => sum + (e.status === 'discarded' ? 0 : (e.grams ?? 0)), 0) || g.grams }));
+}
+
 function inTime(epoch: number, now: number): string {
 	const s = Math.round(epoch - now);
 	if (s <= 5) return 'shortly';
@@ -125,6 +141,7 @@ function inTime(epoch: number, now: number): string {
 export function ledgerStatusText(e: LedgerItem, now: number): string {
 	if (e.status === 'discarded') return `Not deducted — ${e.last_error || 'discarded'}`;
 	if (e.status === 'sending') return 'Sending…';
+	if (e.status === 'sent') return 'In Spoolman';
 	if (e.status === 'failed' && e.next_try_at == null) return 'Waiting for your decision';
 	if (e.status === 'failed') return `Failed ${e.attempts}× — will try again ${inTime(e.next_try_at!, now)}`;
 	return 'Waiting to be sent';

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Spool } from './types';
-import { groupTotals, isLow, lowCount, spoolGroups, spoolMatches, spoolSlot, spoolTag, ledgerStatusText, ledgerGroups } from './spools';
+import { groupTotals, isLow, lowCount, spoolGroups, spoolMatches, spoolSlot, spoolTag, ledgerStatusText, ledgerGroups, ledgerShown } from './spools';
 
 const sp = (id: number, vendor: string, material: string, name: string, color: string, left: number, location: string | null = null, total = 1000): Spool => ({
 	id, location, remaining_weight: left, initial_weight: total, filament: { vendor: { name: vendor }, material, name, color_hex: color }
@@ -83,5 +83,29 @@ describe('deductions made while a print ran (#142)', () => {
 		const groups = ledgerGroups(items);
 		expect(groups.map((g) => g.items.map((e) => e.id))).toEqual([['h1:7:1', 'h1:7:2'], ['h2:3'], ['h1:8']]);
 		expect(groups[0].grams).toBeCloseTo(100.3);
+	});
+
+	it('counts the parts Spoolman already has in the total, and lists a print only while something is left to do', () => {
+		const items = [
+			{ id: 'h1:7:1', history_id: 'h1', spool_id: 7, part: 1, grams: 50, status: 'sent' },
+			{ id: 'h1:7:2', history_id: 'h1', spool_id: 7, part: 2, grams: 50, status: 'failed' },
+			{ id: 'h1:7', history_id: 'h1', spool_id: 7, grams: 10, status: 'pending' },
+			{ id: 'h2:3:1', history_id: 'h2', spool_id: 3, part: 1, grams: 40, status: 'sent' },
+			{ id: 'h2:3', history_id: 'h2', spool_id: 3, grams: 5, status: 'sent' }
+		];
+		const groups = ledgerShown(items);
+		expect(groups.map((g) => g.key)).toEqual(['h1:7']);
+		expect(groups[0].grams).toBeCloseTo(110);
+	});
+
+	it('shows a part Spoolman has when a corrected link asks to check it, and leaves out what was moved', () => {
+		const items = [
+			{ id: 'h1:1:1', history_id: 'h1', spool_id: 1, part: 1, grams: 59.7, status: 'sent', check: '59.7 g went to spool #1 …' },
+			{ id: 'h1:1:2', history_id: 'h1', spool_id: 1, part: 2, grams: 50, status: 'discarded', last_error: 'Moved to spool #2: the link was corrected', moved_to: 2 },
+			{ id: 'h1:1:2>2', history_id: 'h1', spool_id: 2, part: 2, grams: 50, status: 'sent' }
+		];
+		const groups = ledgerShown(items);
+		expect(groups.map((g) => [g.key, g.grams])).toEqual([['h1:1', 59.7]]);
+		expect(ledgerStatusText({ status: 'sent' }, 0)).toBe('In Spoolman');
 	});
 });

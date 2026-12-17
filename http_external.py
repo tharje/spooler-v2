@@ -49,13 +49,19 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("spoolman")
     def _handle_ledger_list(self):
         """Deductions not (yet) taken by Spoolman, plus recent ones that were
-        discarded, so it is visible when filament use wasn't counted."""
+        discarded, so it is visible when filament use wasn't counted. With
+        them, what Spoolman has of a print still listed (its parts, #142, so
+        the total is whole) and a sent part a corrected link asks to check."""
         names = {p.id: p.name for p in state.printers.values()}
         files = {e.get("id"): e.get("filename") for e in load_history()}
         cutoff = time.time() - 30 * 86400
+        entries = ledger.all_entries()
+        open_prints = {e.get("history_id") for e in entries if e["status"] in ledger.UNSENT}
         items = []
-        for e in ledger.all_entries():
-            keep = e["status"] in ledger.UNSENT or (e["status"] == "discarded" and e.get("created_at", 0) >= cutoff)
+        for e in entries:
+            keep = (e["status"] in ledger.UNSENT
+                    or (e["status"] == "discarded" and e.get("created_at", 0) >= cutoff)
+                    or (e["status"] == "sent" and (e.get("check") or e.get("history_id") in open_prints)))
             if not keep:
                 continue
             items.append({**e, "printer_name": names.get(e.get("printer_id")) or e.get("location"),

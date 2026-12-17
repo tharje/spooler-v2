@@ -13,6 +13,11 @@ import printaccount
 import state
 from printaccount import PrintAccounting
 from printers.base import PrinterConnection
+from persistence import filament_mm_to_grams
+
+
+def filament_g(mm, density=1.24):
+    return filament_mm_to_grams(mm, density)
 
 NOW = 1_760_000_000
 
@@ -738,11 +743,20 @@ async def test_the_end_of_a_print_does_not_file_the_tail_as_no_spool(make_printe
 # At 1.24 g/cm³ on 1.75 mm filament, 50 g is about 16 760 mm.
 
 def booked_mm_by_spool():
-    """What the ledger holds per spool, partial and final entries together."""
+    """What the ledger will deduct per spool, partial and final entries
+    together (a discarded entry deducts nothing)."""
     out: dict = {}
     for e in ledger.all_entries():
-        out[e["spool_id"]] = out.get(e["spool_id"], 0) + e["mm"]
+        if e["status"] != "discarded":
+            out[e["spool_id"]] = out.get(e["spool_id"], 0) + e["mm"]
     return out
+
+
+async def settle():
+    """Let the bus deliver: the ledger is a consumer of the printer's events."""
+    loop = asyncio.get_running_loop()
+    while pending := [t for t in state._dispatched if t.get_loop() is loop and not t.done()]:
+        await asyncio.gather(*pending)
 
 
 @pytest.mark.asyncio
@@ -752,33 +766,97 @@ async def test_a_long_print_deducts_while_it_is_still_printing(make_printer):
     status(p, 13, 0, tray=0); await p._check_print_transition()
     status(p, 13, 20000, tray=0); await p._check_print_transition()
 
+    await settle()
     [part] = ledger.all_entries()                     # still printing, 60 g used
     assert part["spool_id"] == 1 and part["mm"] == 20000 and part["status"] == "pending"
     assert part["id"] == f"{p._acct.print_id}:1:1"
 
     status(p, 13, 30000, tray=0); await p._check_print_transition()
     status(p, 9, 30000, tray=0); await p._check_print_transition()
+    await settle()
     assert booked_mm_by_spool() == {1: 30000}         # the end books only the rest
     final = [e for e in ledger.all_entries() if e["id"] != part["id"]]
     assert [e["mm"] for e in final] == [10000] and final[0]["id"].count(":") == 1
 
 
 @pytest.mark.asyncio
-async def test_correcting_a_link_after_a_part_was_booked_moves_only_the_rest(make_printer):
+async def test_correcting_a_link_keeps_a_part_spoolman_has_and_says_so_in_the_ledger(make_printer, sm):
     p = make_printer()
     status(p, 0, tray=0); await p._check_print_transition()
     status(p, 13, 0, tray=0); await p._check_print_transition()
-    status(p, 13, 20000, tray=0); await p._check_print_transition()     # part 1 -> spool 1
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()   # part 1 -> spool 1
+    ledger.process_due(sm.use, never)                                   # Spoolman has it
 
     state.tray_map["pid1"]["0"] = 2                                     # 1 was the wrong spool
-    p._tray_link_changed(0, 2, previous=1, mode="correct")
-
+    p._tray_link_changed(0, 2, previous=1, mode="correct"); await settle()
     status(p, 13, 25000, tray=0); await p._check_print_transition()
-    status(p, 9, 25000, tray=0); await p._check_print_transition()
+    status(p, 9, 25000, tray=0); await p._check_print_transition(); await settle()
+
     # Spoolman can't take the part back: it stays on 1, and only the rest moves.
+    await settle()
     assert booked_mm_by_spool() == {1: 20000, 2: 5000}
-    [msg] = [m for m in make_printer.sent if m.get("type") == "info"]
-    assert "59.7 g" in msg["message"] and "Spoolman" in msg["message"]
+    [part] = [e for e in ledger.all_entries() if e["spool_id"] == 1]
+    assert part["status"] == "sent" and "59.7 g" in part["check"] and "Spoolman" in part["check"]
+    # The print itself used spool 2: that is what its history says.
+    assert persistence.load_history()[0]["spools"] == [{"id": 2, "g": round(filament_g(25000), 1)}]
+
+
+@pytest.mark.asyncio
+async def test_correcting_a_link_moves_a_part_spoolman_does_not_have_yet(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()   # pending: Spoolman is down
+
+    state.tray_map["pid1"]["0"] = 2
+    p._tray_link_changed(0, 2, previous=1, mode="correct"); await settle()
+    [old] = [e for e in ledger.all_entries() if e["spool_id"] == 1]
+    assert old["status"] == "discarded" and "spool #2" in old["last_error"] and old["moved_to"] == 2
+
+    q = make_printer()                                  # --- a restart re-adds nothing to spool 1 ---
+    status(q, 13, 25000, tray=0); await q._check_print_transition(); await settle()
+    status(q, 9, 25000, tray=0); await q._check_print_transition(); await settle()
+    assert booked_mm_by_spool() == {2: 25000}
+
+
+@pytest.mark.asyncio
+async def test_the_ledger_is_written_off_the_event_loop(make_printer, monkeypatch):
+    import threading
+    where = []
+    real_add = ledger.add
+    monkeypatch.setattr(ledger, "add", lambda *a, **k: where.append(threading.current_thread()) or real_add(*a, **k))
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
+    assert where and threading.main_thread() not in where
+
+
+@pytest.mark.asyncio
+async def test_parts_are_weighed_with_the_density_of_this_print_s_spool(make_printer, monkeypatch):
+    p = make_printer()
+    p.filament_density = 1.24                                     # what the previous print left
+    monkeypatch.setattr(base, "get_spool_density", lambda pid: 1.0)
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    await asyncio.sleep(0.05)                                     # the start looks up the spool
+    status(p, 13, 25000, tray=0); await p._check_print_transition(); await settle()
+    [part] = ledger.all_entries()
+    assert part["grams"] == round(filament_g(25000, 1.0), 2)
+
+
+@pytest.mark.asyncio
+async def test_a_part_whose_state_could_not_be_saved_is_not_sent_yet(make_printer, monkeypatch):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    real_save = base.save_active
+    monkeypatch.setattr(base, "save_active", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
+    assert ledger.all_entries() == [] and p._acct.parts == []     # tried again once it can be saved
+    monkeypatch.setattr(base, "save_active", real_save)
+    status(p, 13, 21000, tray=0); await p._check_print_transition(); await settle()
+    assert booked_mm_by_spool() == {1: 21000}
 
 
 @pytest.mark.asyncio
@@ -788,14 +866,16 @@ async def test_a_restart_after_a_part_neither_repeats_nor_loses_it(make_printer,
     status(p, 13, 0, tray=0); await p._check_print_transition()
     real_add = ledger.add
     monkeypatch.setattr(ledger, "add", lambda *a, **k: False)            # Spooler dies before the ledger write
-    status(p, 13, 20000, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
     monkeypatch.setattr(ledger, "add", real_add)
+    await settle()
     assert ledger.all_entries() == [] and len(p._acct.parts) == 1
 
     q = make_printer()                                                  # --- Spooler restarts ---
     status(q, 13, 21000, tray=0); await q._check_print_transition()
     status(q, 13, 26000, tray=0); await q._check_print_transition()
     status(q, 9, 26000, tray=0); await q._check_print_transition()
+    await settle()
     assert booked_mm_by_spool() == {1: 26000}
     assert sorted(e["id"].count(":") for e in ledger.all_entries()) == [1, 2]   # one part, one final
 
@@ -808,11 +888,14 @@ async def test_with_the_interval_off_only_a_spool_change_deducts_early(make_prin
     status(p, 0, tray=0); await p._check_print_transition()
     status(p, 13, 0, tray=0); await p._check_print_transition()
     status(p, 13, 20000, tray=0); await p._check_print_transition()
+    await settle()
     assert ledger.all_entries() == []
 
     status(p, 13, 20000, tray=1); p._on_tray_change(2)
+    await settle()
     assert booked_mm_by_spool() == {1: 20000}                 # the outgoing spool, at once
     status(p, 13, 60000, tray=1); await p._check_print_transition()
+    await settle()
     assert booked_mm_by_spool() == {1: 20000}
 
 
@@ -823,8 +906,10 @@ async def test_a_printer_without_slots_deducts_from_its_spoolman_spool_while_pri
     status(p, 0); await p._check_print_transition()
     status(p, 13, 0); await p._check_print_transition()
     status(p, 13, 20000); await p._check_print_transition()
+    await settle()
     assert booked_mm_by_spool() == {5: 20000}
     status(p, 9, 30000); await p._check_print_transition()
+    await settle()
     assert booked_mm_by_spool() == {5: 30000}
 
 
@@ -835,4 +920,25 @@ async def test_a_printer_without_slots_waits_for_the_end_when_its_spool_is_unkno
     status(p, 0); await p._check_print_transition()
     status(p, 13, 0); await p._check_print_transition()
     status(p, 13, 20000); await p._check_print_transition()
+    await settle()
     assert ledger.all_entries() == []
+
+
+def test_the_ledger_list_carries_the_sent_parts_of_a_print_still_listed_and_parts_to_check(sm):
+    import http_handler
+    add(spool=7, grams=50, hid="h1", part=1)
+    add(spool=7, grams=50, hid="h2", part=1)
+    add(spool=9, grams=5, hid="h3", part=1)
+    ledger.process_due(sm.use, never, now=NOW)                     # all three parts sent
+    add(spool=7, grams=10, hid="h1")                                # h1's rest is still pending
+    ledger.correct_spool("h2", 7, 8)                                # h2's part was the wrong spool
+    r = _Req("/api/spoolman-ledger")
+    http_handler.SPHandler._handle_ledger_list(r)
+    ids = sorted(e["id"] for e in r.out[1]["items"])
+    assert ids == ["h1:7", "h1:7:1", "h2:7:1"]                     # not h3, done and nothing to check
+    assert r.out[1]["summary"]["unsent"] == 1
+
+    r = _Req("/api/spoolman-ledger/h2:7:1")
+    http_handler.SPHandler._handle_ledger_action(r, "discard")     # "Done in Spoolman"
+    assert r.out == (200, {"ok": True}) and ledger.get("h2:7:1")["status"] == "sent"
+    assert not ledger.get("h2:7:1")["check"]

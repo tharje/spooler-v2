@@ -2,17 +2,20 @@
 	// Filament deductions Spoolman hasn't taken (yet), like renderLedger() in
 	// the previous interface: Spooler writes every deduction to a ledger before
 	// sending it, and this lets you retry or discard what is stuck. What
-	// Spoolman already has is done and isn't listed.
+	// Spoolman already has is done and isn't listed, unless a corrected link
+	// asks you to check it there (#142).
 	import * as Card from '#lib/components/ui/card/index.js';
+	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { toast } from 'svelte-sonner';
 	import { live } from './live.svelte';
 	import { ask } from './confirm.svelte';
-	import { ledgerGroups, ledgerStatusText, spoolName, type LedgerItem } from './spools';
+	import { ledgerShown, ledgerStatusText, spoolName, type LedgerItem } from './spools';
 
-	const shown = $derived(live.ledger.filter((e) => e.status !== 'sent'));
+	const groups = $derived(ledgerShown(live.ledger));
+	const shown = $derived(groups.flatMap((g) => g.items));
 	const unsent = $derived(shown.filter((e) => ['pending', 'sending', 'failed'].includes(e.status)));
-	const groups = $derived(ledgerGroups(shown));
+	const checks = $derived(shown.filter((e) => e.check).length);
 	const grams = (e: LedgerItem) => (e.grams ?? 0).toFixed(1);
 	const spoolText = (e: LedgerItem) => {
 		if (e.spool_id == null) return 'unknown spool';
@@ -40,6 +43,7 @@
 			<span class="text-muted-foreground text-xs">{[e.printer_name || 'Printer', e.filename, when(e)].filter(Boolean).join(' · ')}</span>
 			<span class="text-xs">{ledgerStatusText(e, live.serverNow())}</span>
 			{#if e.status === 'failed' && e.last_error}<span class="text-danger text-xs">{e.last_error}</span>{/if}
+			{#if e.check}<span class="text-warning text-xs">{e.check}</span>{/if}
 			{#if e.note}<span class="text-muted-foreground text-xs">{e.note}</span>{/if}
 		</div>
 		<div class="flex gap-1.5">
@@ -48,6 +52,8 @@
 				<Button size="sm" variant="outline" onclick={() => act(e, 'discard')}>Discard</Button>
 			{:else if e.status === 'discarded'}
 				<Button size="sm" variant="secondary" onclick={() => act(e, 'discard')}>Dismiss</Button>
+			{:else if e.check}
+				<Button size="sm" variant="secondary" onclick={() => act(e, 'discard')}>Done in Spoolman</Button>
 			{/if}
 		</div>
 	</div>
@@ -56,21 +62,27 @@
 {#if shown.length}
 	<Card.Root size="sm" class="border-warning/40 bg-warning/5 mb-4 gap-0 px-4 py-3">
 		<strong class="text-sm">
-			{unsent.length ? `${unsent.length} filament deduction${unsent.length === 1 ? '' : 's'} not yet in Spoolman` : 'Recent filament that was not deducted'}
+			{unsent.length
+				? `${unsent.length} filament deduction${unsent.length === 1 ? '' : 's'} not yet in Spoolman`
+				: checks
+					? `${checks} deduction${checks === 1 ? '' : 's'} to check in Spoolman`
+					: 'Recent filament that was not deducted'}
 		</strong>
 		{#each groups as g (g.key)}
 			{#if g.items.length === 1}
 				{@render row(g.items[0], `${grams(g.items[0])} g from ${spoolText(g.items[0])}`)}
 			{:else}
-				<details class="mt-2.5 border-t pt-2.5 text-sm">
-					<summary class="cursor-pointer">
+				<Collapsible.Root class="mt-2.5 border-t pt-2.5 text-sm">
+					<Collapsible.Trigger class="w-full cursor-pointer text-left">
 						{g.grams.toFixed(1)} g from {spoolText(g.items[0])}
 						<span class="text-muted-foreground text-xs">· in {g.items.length} parts, deducted while it printed</span>
-					</summary>
-					{#each g.items as e (e.id)}
-						{@render row(e, `${e.part ? `Part ${e.part}` : 'The rest at the end'}: ${grams(e)} g`)}
-					{/each}
-				</details>
+					</Collapsible.Trigger>
+					<Collapsible.Content>
+						{#each g.items as e (e.id)}
+							{@render row(e, `${e.part ? `Part ${e.part}` : 'The rest at the end'}: ${grams(e)} g`)}
+						{/each}
+					</Collapsible.Content>
+				</Collapsible.Root>
 			{/if}
 		{/each}
 	</Card.Root>

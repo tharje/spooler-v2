@@ -48,6 +48,14 @@ def wire() -> None:
     _wire_filament_check()
     _wire_warmup()
     _wire_planned()
+    _wire_ledger()
+
+
+def _wire_ledger() -> None:
+    """Deductions booked while a print runs (#142), and links corrected
+    during one, go to the ledger as events, not as calls from the printer."""
+    import ledger
+    ledger.wire()
 
 
 def _wire_planned() -> None:
