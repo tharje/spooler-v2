@@ -240,7 +240,7 @@ def test_accounting_round_trips_through_the_state_file():
     b = printaccount.load_active("p1")
     assert (b.print_id, b.current_spool, b.start_spool, b.filename) == (a.print_id, 3, 9, "x.gcode")
     assert b.total_mm() == a.total_mm() and b.per_spool == {None: 100.0}
-    printaccount.clear_active("p1")
+    printaccount.clear_active("p1", b.print_id)
     assert printaccount.load_active("p1") is None and printaccount.load_active("nobody") is None
 
 

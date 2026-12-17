@@ -220,8 +220,8 @@ def load_active_by_id(print_id: str) -> tuple[str, PrintAccounting] | None:
     return None if acct is None else (printer_id, acct)
 
 
-def clear_active(printer_id: str) -> None:
-    persistence.clear_running(printer_id)
+def clear_active(printer_id: str, print_id: str) -> None:
+    persistence.clear_running(printer_id, print_id)
 
 
 def _from_dict(data) -> PrintAccounting | None:
