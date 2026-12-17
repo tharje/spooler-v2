@@ -488,6 +488,72 @@ def test_a_corrupt_active_prints_file_is_retried_next_start():
     assert printaccount.migrate_active_prints() == 1
 
 
+def test_an_unreadable_active_prints_file_is_retried_not_fatal():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.ACTIVE_FILE.write_bytes(b"\xff\xfe not utf-8")
+    assert printaccount.migrate_active_prints() == 0
+
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="running.gcode").to_dict()}))
+    assert printaccount.migrate_active_prints() == 1
+
+
+def test_an_active_prints_file_appearing_after_a_fresh_start_is_imported():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    assert printaccount.migrate_active_prints() == 0       # fresh 3.x install, no file
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="from-2x.gcode").to_dict()}))
+
+    assert printaccount.migrate_active_prints() == 1
+    assert printaccount.load_active("p1").filename == "from-2x.gcode"
+
+
+def test_an_active_import_skipped_by_an_id_conflict_is_not_marked_done():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    old = PrintAccounting(filename="running.gcode").to_dict()
+    persistence.append_history({"id": old["print_id"], "filename": "done.gcode"})
+    persistence.ACTIVE_FILE.write_text(json.dumps({"p1": old}))
+    assert printaccount.migrate_active_prints() == 0
+
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="retry.gcode").to_dict()}))
+    assert printaccount.migrate_active_prints() == 1
+
+
+def test_an_edited_idless_history_entry_is_not_duplicated():
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"filename": "old.gcode", "timestamp": "2026-01-01T09:00:00"}]))
+    assert len(persistence.load_history()) == 1
+
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"filename": "old.gcode", "timestamp": "2026-01-01T09:00:00",
+         "reference": "42", "verdict": "ok"}]))
+
+    after = _restarted().load_history()
+    assert len(after) == 1 and after[0]["filename"] == "old.gcode"
+
+
+def test_after_restore_refuses_corrupt_legacy_files(tmp_path):
+    bad = tmp_path / "history.json"
+    bad.write_text("{not json")
+    with pytest.raises(ValueError, match=r"history\.json"):
+        store.after_restore(persistence.STORE_FILE, history_file=bad, max_entries=10)
+    bad_ledger = tmp_path / "spoolman_ledger.json"
+    bad_ledger.write_text("{not json")
+    with pytest.raises(ValueError, match=r"spoolman_ledger\.json"):
+        store.after_restore(persistence.STORE_FILE, ledger_file=bad_ledger)
+    # Even a store that already imported the ledger refuses a corrupt one on restore.
+    persistence.get_store().import_ledger()
+    with pytest.raises(ValueError, match=r"spoolman_ledger\.json"):
+        store.after_restore(persistence.STORE_FILE, ledger_file=bad_ledger)
+
+
 def test_a_running_print_is_a_row_and_not_history():
     data = _acct("r" * 32)
     _save_running("p1", data)
