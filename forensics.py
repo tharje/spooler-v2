@@ -509,12 +509,13 @@ def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
         timeline.append(copy_r)
     has_raw = bool(include_raw and raw_records)
 
+    manifest_meta = _redact_value(meta, name_secrets) if name_secrets else meta
     manifest: dict[str, Any] = {
         "bundle_version": BUNDLE_VERSION,
         "schema_version": SCHEMA_VERSION,
         "exported_at": _iso(),
         "spooler_version": current_version(),
-        "session": meta,
+        "session": manifest_meta,
         "record_count": len(records),
         "wire_count": len(raw_records),
         "include_raw": has_raw,
