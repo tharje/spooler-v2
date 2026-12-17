@@ -242,6 +242,166 @@ def test_restore_refuses_a_database_from_a_newer_schema():
     assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
 
 
+def _manifest_zip(path, members, version=None):
+    """A valid backup zip carrying exactly `members` (name -> bytes)."""
+    files = []
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, raw in members.items():
+            if isinstance(raw, str):
+                raw = raw.encode()
+            zf.writestr(name, raw)
+            files.append({"name": name, "sha256": backup._sha256(raw)})
+        zf.writestr("manifest.json", json.dumps({
+            "spooler_version": version or persistence.current_version(),
+            "files": files,
+        }))
+
+
+@pytest.mark.parametrize("name,bad", [
+    ("history.json", b"[{not json"),
+    ("spoolman_ledger.json", b"[{not json"),
+    ("printers.json", b"[{not json"),
+])
+def test_restore_refuses_an_unreadable_json_member(name, bad):
+    persistence.append_history({"id": "a" * 32, "filename": "live.gcode"})
+    _write("printers.json", [{"id": "live"}])
+    zip_path = persistence.DATA_DIR / "bad-json.zip"
+    members = {name: bad}
+    if name != "printers.json":
+        members["printers.json"] = b'[{"id": "restored"}]'
+    _manifest_zip(zip_path, members)
+
+    with pytest.raises(backup.RestoreError, match=name):
+        backup.restore_from_zip(zip_path)
+
+    assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
+    assert json.loads((persistence.DATA_DIR / "printers.json").read_text()) == [{"id": "live"}]
+
+
+def test_restore_keeps_opaque_json_files_that_are_not_spoolers():
+    _write("printers.json", [{"id": "live"}])
+    request = "requests/" + "a" * 32 + "/notes.json"
+    plugin_file = "plugin-data/example/files/blob.json"
+    for name, raw in ((request, b"\xff not json"), (plugin_file, b"not json")):
+        path = persistence.DATA_DIR / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True, include_files=True)
+    for name in (request, plugin_file):
+        (persistence.DATA_DIR / name).unlink()
+
+    backup.restore_from_zip(zip_path)
+
+    assert (persistence.DATA_DIR / request).read_bytes() == b"\xff not json"
+    assert (persistence.DATA_DIR / plugin_file).read_bytes() == b"not json"
+
+
+def test_restore_refuses_a_history_file_that_is_not_a_list():
+    persistence.append_history({"id": "a" * 32, "filename": "live.gcode"})
+    zip_path = persistence.DATA_DIR / "bad-history.zip"
+    _manifest_zip(zip_path, {"history.json": b"null"})
+
+    with pytest.raises(backup.RestoreError, match=r"history\.json"):
+        backup.restore_from_zip(zip_path)
+
+    assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
+
+
+def test_a_failed_migration_rolls_back_the_restore():
+    import sqlite3
+
+    _write("printers.json", [{"id": "live-printer"}])
+    persistence.append_history({"id": "a" * 32, "filename": "live.gcode"})
+    rejected = persistence.DATA_DIR / "rejected.db"
+    with sqlite3.connect(rejected) as conn:
+        conn.executescript(
+            "CREATE TABLE prints (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,"
+            " printer_id TEXT, state TEXT NOT NULL DEFAULT 'finished', data TEXT NOT NULL);"
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "PRAGMA user_version=4;")
+    zip_path = persistence.DATA_DIR / "rejected.zip"
+    _manifest_zip(zip_path, {
+        "spooler.db": rejected.read_bytes(),
+        "printers.json": b'[{"id": "restored-printer"}]',
+    })
+
+    with pytest.raises(backup.RestoreError, match="not usable"):
+        backup.restore_from_zip(zip_path)
+
+    assert json.loads((persistence.DATA_DIR / "printers.json").read_text()) == [{"id": "live-printer"}]
+    assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
+
+
+def test_an_error_after_the_swap_rolls_back_every_file_and_the_store(monkeypatch):
+    _write("printers.json", [{"id": "in-backup"}])
+    persistence.append_history({"id": "b" * 32, "filename": "old.gcode"})
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+    _write("printers.json", [{"id": "live-printer"}])
+    persistence.append_history({"id": "a" * 32, "filename": "live.gcode"})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("cannot open the restored store")
+
+    monkeypatch.setattr(backup.store, "after_restore", fail)
+    with pytest.raises(backup.RestoreError, match="could not be opened"):
+        backup.restore_from_zip(zip_path)
+
+    assert json.loads((persistence.DATA_DIR / "printers.json").read_text()) == [{"id": "live-printer"}]
+    assert [e["filename"] for e in persistence.load_history()] == ["old.gcode", "live.gcode"]
+
+
+def test_a_print_finishing_during_extraction_waits_for_the_restore(monkeypatch):
+    import threading
+
+    persistence.append_history({"id": "a" * 32, "filename": "before.gcode"})
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+
+    entered, release = threading.Event(), threading.Event()
+    real_stage = backup._stage_members
+
+    def slow_stage(*args, **kwargs):
+        entered.set()
+        release.wait(5)
+        return real_stage(*args, **kwargs)
+
+    monkeypatch.setattr(backup, "_stage_members", slow_stage)
+    result = {}
+
+    def restore():
+        try:
+            backup.restore_from_zip(zip_path)
+            result["ok"] = True
+        except Exception as e:
+            result["error"] = e
+
+    restorer = threading.Thread(target=restore)
+    restorer.start()
+    assert entered.wait(5)
+    writer_done = threading.Event()
+    written = {}
+
+    def finish_print():
+        try:
+            persistence.append_history({"id": "d" * 32, "filename": "during.gcode"})
+        except Exception as e:
+            written["error"] = e
+        finally:
+            writer_done.set()
+
+    writer = threading.Thread(target=finish_print)
+    writer.start()
+    assert not writer_done.wait(0.2)
+    release.set()
+    restorer.join(5)
+    writer.join(5)
+    assert result.get("ok") is True, result
+    assert "error" not in written
+    assert [e["filename"] for e in persistence.load_history()] == ["before.gcode", "during.gcode"]
+
+
 # ── Automatic backups: retention, version-change, daily ─────────────────────
 
 def test_cleanup_old_backups_keeps_newest_by_mtime():
