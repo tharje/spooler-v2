@@ -255,7 +255,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         """The camera and snapshot reads' login check: a browser session as
         before, or an API key with `view` as the Basic password (#149). Sends
         the refusal and returns False otherwise."""
-        reader = auth.camera_reader(self)
+        reader = auth.camera_reader(self, keys_on=is_enabled("external_api"))
         if reader.kind == "refused":
             if reader.status == 429:
                 self._json({"error": "Too many failed attempts, try again later"}, 429)
