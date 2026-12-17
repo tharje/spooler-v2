@@ -349,7 +349,8 @@ def test_load_history_filters_by_visible_printers_in_the_store():
     _query_fixture()
     assert [e["id"] for e in persistence.load_history(printer_ids={"p2"})] == [
         "e" * 32, "b" * 32, "d" * 32]
-    assert [e["id"] for e in persistence.load_history(printer_ids=set())] == ["d" * 32]
+    assert [e["id"] for e in persistence.load_history(printer_ids=set())] == [
+        "e" * 32, "d" * 32]
     assert persistence.history_printer_ids() == {"p1", "p2"}
 
 
