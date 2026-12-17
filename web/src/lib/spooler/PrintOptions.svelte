@@ -3,7 +3,7 @@
 	// leveling (CC1/CC2), and on a CC2 with a Canvas which slot feeds each tool.
 	// Like openPrintOpts() in the previous interface: for a file on the printer
 	// (live.printFile), or for a queue job ready on its printer (live.printJob).
-	import { colourDistance, slotWarnings } from './slots';
+	import { slotFit, slotWarnings, type SlotChoice, type SlotTool, type SlotTray } from './slots';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
@@ -89,7 +89,7 @@
 	};
 
 	// ── Canvas mapping: tool in the G-code -> Canvas slot ──
-	type Tray = { canvas_id: number; tray_id: number; type: string; color: string; label: string };
+	type Tray = SlotTray & { label: string };
 	const trays = $derived.by<Tray[]>(() => {
 		if (type !== 'cc2') return [];
 		const out: Tray[] = [];
@@ -102,15 +102,13 @@
 		}
 		return out;
 	});
-	const dist = colourDistance;
-	type Tool = { t: number; color: string; name: string };
-	let tools = $state<Tool[]>([]);
+	let tools = $state<SlotTool[]>([]);
 	let noColours = $state(false);
 	let choice = $state<string[]>([]); // "canvas:tray" or "auto", per tool
 	$effect(() => {
 		// Rebuilt when the dialog opens, and when file_info brings colours the list didn't have.
 		const map = (f?.color_map?.length ? f.color_map : info?.color_map) ?? [];
-		let list: Tool[] = map.filter((e) => e && Number.isInteger(e.t)).sort((a, b) => a.t - b.t).map((e) => ({ t: e.t, color: e.color ?? '', name: e.name ?? '' }));
+		let list: SlotTool[] = map.filter((e) => e && Number.isInteger(e.t)).sort((a, b) => a.t - b.t).map((e) => ({ t: e.t, color: e.color ?? '', name: e.name ?? '' }));
 		noColours = !list.length;
 		// No colours for this file: still offer one choice, left on Auto, so nothing changes unless you pick a slot.
 		if (noColours) list = [{ t: 0, color: '', name: '' }];
@@ -118,7 +116,7 @@
 		choice = list.map((tool) => {
 			if (noColours || !trays.length) return 'auto';
 			const ranked = trays
-				.map((tr) => ({ tr, d: dist(tool.color, tr.color) + (tool.name && tr.type && tool.name !== tr.type ? 1000 : 0) }))
+				.map((tr) => ({ tr, d: slotFit(tool, tr) }))
 				.sort((a, b) => a.d - b.d);
 			const pick = (ranked.find((r) => !used.has(r.tr.tray_id)) ?? ranked[0]).tr;
 			used.add(pick.tray_id);
@@ -127,7 +125,7 @@
 		tools = list;
 	});
 	// null unless every tool has a slot: the printer prints from slot 1 on a partial map.
-	const slotMap = $derived.by(() => {
+	const slotMap = $derived.by<SlotChoice[] | null>(() => {
 		if (!tools.length || choice.some((c) => !c || c === 'auto')) return null;
 		return tools.map((tool, i) => {
 			const [canvas_id, tray_id] = choice[i].split(':').map(Number);

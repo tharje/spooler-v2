@@ -1,40 +1,53 @@
 // Checks for the print dialog's Canvas mapping (tool in the G-code -> slot).
-// Pure, so the dialog and its tests share them.
+// Pure, so the dialog and its tests share them. Colour closeness is CIE76,
+// the same measure the backend's Canvas auto-link uses (canvas_autolink.py).
 
 export type SlotTray = { canvas_id: number; tray_id: number; type: string; color: string };
 export type SlotTool = { t: number; color: string; name: string };
 export type SlotChoice = { t: number; canvas_id: number; tray_id: number };
 
-export function rgb(hex: string): [number, number, number] | null {
-	const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
-	if (!m) return null;
-	const n = parseInt(m[1], 16);
-	return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+/** '#5b4bb0', '5B4BB0FF' (alpha dropped), 'f00' -> '#RRGGBB'; anything else -> null. */
+export function normColour(value: string | null | undefined): string | null {
+	const h = (value ?? '').trim().replace(/^#/, '').toUpperCase();
+	if (/^[0-9A-F]{3}$/.test(h)) return `#${[...h].map((c) => c + c).join('')}`;
+	if (/^[0-9A-F]{6}([0-9A-F]{2})?$/.test(h)) return `#${h.slice(0, 6)}`;
+	return null;
 }
 
-export function colourDistance(a: string, b: string): number {
-	const x = rgb(a), y = rgb(b);
-	return x && y ? Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) : 1e6;
-}
+type Lab = [number, number, number];
 
-/** The plain name a person would give a colour: black, white, grey or a hue. */
-export function colourName(hex: string): string | null {
-	const c = rgb(hex);
+function lab(colour: string): Lab | null {
+	const c = normColour(colour);
 	if (!c) return null;
-	const [r, g, b] = c.map((v) => v / 255);
-	const max = Math.max(r, g, b), min = Math.min(r, g, b);
-	const l = (max + min) / 2;
-	const s = max === min ? 0 : (max - min) / (1 - Math.abs(2 * l - 1));
-	if (l < 0.12) return 'black';
-	if (l > 0.92) return 'white';
-	if (s < 0.15) return 'grey';
-	let h = 0;
-	if (max === r) h = ((g - b) / (max - min) + 6) % 6;
-	else if (max === g) h = (b - r) / (max - min) + 2;
-	else h = (r - g) / (max - min) + 4;
+	const lin = [1, 3, 5]
+		.map((i) => parseInt(c.slice(i, i + 2), 16) / 255)
+		.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+	const [r, g, b] = lin;
+	const xyz = [(r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047, r * 0.2126 + g * 0.7152 + b * 0.0722, (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883];
+	const [fx, fy, fz] = xyz.map((t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116));
+	return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+/** CIE76 difference (0 = the same); Infinity when either colour can't be read. */
+export function colourDistance(a: string, b: string): number {
+	const x = lab(a), y = lab(b);
+	return x && y ? Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) : Infinity;
+}
+
+/** The plain name a person would give a colour: black, white or grey when it
+ * has little colour (CIE76 chroma), else a hue named by the familiar HSL wheel. */
+export function colourName(colour: string): string | null {
+	const c = normColour(colour), l = lab(colour);
+	if (!c || !l) return null;
+	const [L, a, b] = l;
+	if (Math.hypot(a, b) < 12) return L < 20 ? 'black' : L > 90 ? 'white' : 'grey';
+	const [r, g, bl] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255);
+	const max = Math.max(r, g, bl), min = Math.min(r, g, bl), d = max - min;
+	const light = (max + min) / 2;
+	let h = max === r ? ((g - bl) / d + 6) % 6 : max === g ? (bl - r) / d + 2 : (r - g) / d + 4;
 	h *= 60;
 	if (h < 15 || h >= 345) return 'red';
-	if (h < 45) return l < 0.35 ? 'brown' : 'orange';
+	if (h < 45) return light < 0.35 ? 'brown' : 'orange';
 	if (h < 70) return 'yellow';
 	if (h < 170) return 'green';
 	if (h < 200) return 'cyan';
@@ -43,25 +56,48 @@ export function colourName(hex: string): string | null {
 	return 'pink';
 }
 
-// Below this RGB distance two colours pass even if their names differ
-// (black next to a dark grey, an orange-red next to a red).
-const CLOSE_ENOUGH = 150;
+// More than this apart (CIE76) is a clearly different colour: grey #BCBCBC
+// against white is about 24, black against #161616 about 8, two reds 10-15.
+export const CLEARLY_DIFFERENT = 20;
+
+// A missing or unreadable colour ranks after any real one, but stays a number
+// so slots can still be sorted.
+const UNKNOWN_COLOUR = 500;
+const OTHER_MATERIAL = 1000;
+
+/** How badly a slot fits a tool, for the dialog's automatic choice (lower is
+ * better): a different material first, then the colour, by the measure the
+ * warnings use. */
+export function slotFit(tool: SlotTool, tray: SlotTray): number {
+	const d = colourDistance(tool.color, tray.color);
+	return (Number.isFinite(d) ? d : UNKNOWN_COLOUR) + (tool.name && tray.type && tool.name !== tray.type ? OTHER_MATERIAL : 0);
+}
+
+function names(want: string, has: string): [string, string] | null {
+	const a = colourName(want), b = colourName(has);
+	if (!a || !b) return null;
+	if (a !== b) return [a, b];
+	const la = lab(want)![0], lb = lab(has)![0];
+	return la < lb ? [`dark ${a}`, `light ${b}`] : [`light ${a}`, `dark ${b}`];
+}
 
 /** What looks wrong in a full mapping: a slot used twice, a different
  * material, or a clearly different colour. */
 export function slotWarnings(tools: SlotTool[], map: SlotChoice[], trays: SlotTray[]): string[] {
 	const msgs: string[] = [];
-	const seen = new Set<number>();
-	map.forEach((c, i) => {
+	const seen = new Set<string>();
+	for (const c of map) {
+		const key = `${c.canvas_id}:${c.tray_id}`;
+		if (seen.has(key)) msgs.push(`Slot ${c.tray_id + 1} is used for more than one colour.`);
+		seen.add(key);
 		const tr = trays.find((x) => x.canvas_id === c.canvas_id && x.tray_id === c.tray_id);
-		if (seen.has(c.tray_id)) msgs.push(`Slot ${c.tray_id + 1} is used for more than one colour.`);
-		seen.add(c.tray_id);
-		const tool = tools[i];
-		if (!tr || !tool) return;
+		const tool = tools.find((x) => x.t === c.t);
+		if (!tr || !tool) continue;
 		if (tool.name && tr.type && tool.name !== tr.type) msgs.push(`T${c.t + 1} wants ${tool.name}, slot ${c.tray_id + 1} holds ${tr.type}.`);
-		const want = colourName(tool.color), has = colourName(tr.color);
-		if (want && has && want !== has && colourDistance(tool.color, tr.color) > CLOSE_ENOUGH)
-			msgs.push(`T${c.t + 1} is ${want}, slot ${c.tray_id + 1} holds ${has}.`);
-	});
+		if (colourDistance(tool.color, tr.color) > CLEARLY_DIFFERENT) {
+			const n = names(tool.color, tr.color);
+			if (n) msgs.push(`T${c.t + 1} is ${n[0]}, slot ${c.tray_id + 1} holds ${n[1]}.`);
+		}
+	}
 	return msgs;
 }
