@@ -130,8 +130,8 @@
 	async function remove() {
 		if (await ask({ title: 'Remove this job?', description: `${j.filename} is removed from the list.`, action: 'Remove', destructive: true })) removeJob(j.id);
 	}
-	// Tap a verdict again to clear it.
-	const verdict = (v: 'ok' | 'failed') => patchJob(j.id, { result: j.result === v ? null : v });
+	// Setting a verdict is idempotent; Clear verdict moves the print back to Check it.
+	const verdict = (v: 'ok' | 'failed') => patchJob(j.id, { result: v });
 </script>
 
 <Card.Root
@@ -249,6 +249,7 @@
 				{#if finished && writable}
 					<Button size="sm" variant="outline" class={j.result === 'ok' ? 'border-success/40 bg-success/15 text-success' : ''} aria-pressed={j.result === 'ok'} title="The print came out fine" onclick={() => verdict('ok')}><Check />OK</Button>
 					<Button size="sm" variant="outline" class={j.result === 'failed' ? 'border-danger/40 bg-danger/15 text-danger' : ''} aria-pressed={j.result === 'failed'} title="The print didn't come out right" onclick={() => verdict('failed')}><X />Failed</Button>
+					{#if j.result}<Button size="sm" variant="ghost" title="Move this print back to Check it" onclick={() => patchJob(j.id, { result: null })}>Clear verdict</Button>{/if}
 				{/if}
 				{#if finished && perms.includes('print.queue')}<Button size="sm" variant="secondary" onclick={() => printAgain(j.id)}>Print again</Button>{/if}
 				{#if finished}<Button size="sm" variant="ghost" onclick={remove}>Remove</Button>{/if}
