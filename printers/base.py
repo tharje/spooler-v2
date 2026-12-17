@@ -368,7 +368,7 @@ class PrinterConnection:
         self.auto_light: bool = False
         self._offline_task: asyncio.Task | None = None   # delayed "printer offline" notice
         self._offline_notified = False
-        # Set by power.py when it switches the plug off on purpose: the
+        # Set by the power channel when it switches the plug off on purpose: the
         # delayed offline notice is suppressed until this moment.
         self._expected_offline_until: float = 0.0
         self._last_print_status = None

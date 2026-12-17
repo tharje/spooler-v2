@@ -107,7 +107,7 @@ needs on top of it.
 
 ## Gotchas
 
-- The Dockerfile's `COPY *.py` is a glob on purpose; an explicit list silently drops new top-level modules.
+- The Dockerfile's `COPY *.py` is a glob on purpose; an explicit list silently drops new top-level modules. Packages are copied explicitly (`COPY printers/`, `COPY power/`); add a line when a module moves into a new package.
 - `websockets` is pinned in `requirements.txt` and in the Dockerfile; keep both in sync.
 - Kill what you spawn. Find stragglers by PID and kill by PID.
 - A production observation that contradicts a green suite is signal, not noise: reconcile every log line and history entry before concluding.
