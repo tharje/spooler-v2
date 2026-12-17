@@ -4,7 +4,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
-	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock, CircleDot } from '@lucide/svelte';
+	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock, Bug } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
@@ -113,7 +113,7 @@
 		</div>
 		<div class="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
 			{#if capturing}
-				<Badge variant="secondary" class="gap-1 bg-danger/15 text-danger" role="status" title="A forensics capture is recording this printer. Stop it in Settings → Forensics."><CircleDot class="size-3" />Capturing</Badge>
+				<Badge variant="secondary" class="gap-1 bg-danger/15 text-danger" role="status" title="A forensics capture is recording this printer. Stop it in Settings → Forensics."><Bug class="size-3" />Capturing</Badge>
 			{/if}
 			{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
 				<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="inline-flex h-5 items-center gap-1 rounded-4xl bg-warning/15 px-2 text-xs font-medium whitespace-nowrap text-warning hover:bg-warning/25" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
@@ -195,16 +195,16 @@
 					<div class="space-y-1.5">
 						{@render statsRow(duration(p.time_elapsed), `${p.layer} / ${p.total_layer}`, Clock, active ? duration(timeLeft(p)) : '—')}
 						{#if used || eta}
-							<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+							<div class="text-muted-foreground flex flex-wrap items-start justify-between gap-x-2 gap-y-1 text-xs">
 								{#if used}
-									<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{used}</span>
+									<span class="flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{used}</span>
 								{:else}
 									<span></span>
 								{/if}
 								{#if eta}
-									<span class="flex flex-col items-end">
-										<span class="flex items-center gap-1.5 whitespace-nowrap"><Flag class="size-3.5" />{eta}</span>
-										{#if pace}<span class="whitespace-nowrap" title="Measured against the slicer's own time plan for this file">{pace}</span>{/if}
+									<span class="ml-auto flex items-center justify-end gap-1.5 whitespace-nowrap">
+										<span class="flex items-center gap-1.5"><Flag class="size-3.5" />{eta}</span>
+										{#if pace}<span title="Measured against the slicer's own time plan for this file">· {pace}</span>{/if}
 									</span>
 								{:else}
 									<span></span>
