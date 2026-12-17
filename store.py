@@ -403,17 +403,20 @@ class Store(ledger_store.LedgerOps):
             raise ValueError("a running print needs a print_id")
         self.open()
         with self.connection() as conn, conn:
-            # A missed end must not leave a second invisible running row.
-            conn.execute(
-                "DELETE FROM prints WHERE printer_id = ? AND state = 'running' AND id != ?",
-                (printer_id, print_id))
-            conn.execute(
+            # Upsert first: a late save for an already-finished id is a no-op
+            # and must not delete the live print's running row below.
+            written = conn.execute(
                 "INSERT INTO prints(id, printer_id, state, data) "
                 "VALUES (?, ?, 'running', ?) "
                 "ON CONFLICT(id) DO UPDATE SET "
                 "printer_id = excluded.printer_id, state = 'running', data = excluded.data "
                 "WHERE prints.state = 'running'",
-                (print_id, printer_id, json.dumps(data)))
+                (print_id, printer_id, json.dumps(data))).rowcount
+            if written:
+                # A missed end must not leave a second invisible running row.
+                conn.execute(
+                    "DELETE FROM prints WHERE printer_id = ? AND state = 'running' AND id != ?",
+                    (printer_id, print_id))
 
     def load_running(self, printer_id: str) -> dict | None:
         self.open()
