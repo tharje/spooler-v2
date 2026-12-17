@@ -73,7 +73,8 @@ import logs
 import uploads
 from backup import check_startup_backup, daily_backup_loop
 from http_handler import run_http, run_https, set_ws_adopter
-from persistence import DATA_DIR, cleanup_orphan_snapshots, load_printers, load_tray_map, migrate_history_ids
+from persistence import (DATA_DIR, cleanup_orphan_snapshots, current_version, load_printers,
+                         load_tray_map, migrate_history_ids, version_channel)
 from printers import PRINTER_TYPES, make_printer
 from push import init_vapid
 from ws_handler import browser_handler
@@ -153,6 +154,8 @@ async def _service_daily() -> None:
 async def main() -> None:
     diagnostics.install_log_capture()
     logs.setup()
+    version, channel = current_version(), version_channel()
+    logs.log_startup(version, channel)
     if ws_serve is None:
         print("\n[ERROR] Please install the 'websockets' package first.")
         print("  python3 -m venv venv && . venv/bin/activate && pip install websockets")
@@ -318,7 +321,9 @@ async def main() -> None:
                 ws_serve(browser_handler, "0.0.0.0", WSS_PORT, ssl=ssl_ctx, ping_interval=20, ping_timeout=10)
             )
         print("\n" + "─" * 50)
-        print("  Spooler is running!")
+        print(f"  Spooler {version} is running!")
+        if channel:
+            print(f"  Unreleased {channel} build — not a release; for testing only.")
         print(f"  HTTP:  http://localhost:{HTTP_PORT}")
         if HTTPS_ENABLED:
             print(f"  HTTPS: https://localhost:{HTTPS_PORT}  ← use this for PWA")
