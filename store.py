@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import ledger_store
+import visibility
 
 SCHEMA_VERSION = 5
 
@@ -252,13 +253,10 @@ class Store(ledger_store.LedgerOps):
             where.append("printer_id = ?")
             args.append(printer_id)
         elif printer_ids is not None:
-            ids = sorted(printer_ids)
-            if ids:
-                where.append("(printer_id IS NULL OR printer_id IN ("
-                             + ", ".join("?" for _ in ids) + "))")
+            clause, ids = visibility.PrinterScope(frozenset(printer_ids)).sql_clause()
+            if clause:
+                where.append(clause)
                 args.extend(ids)
-            else:
-                where.append("printer_id IS NULL")
         lo = _query_epoch(from_ts)
         if lo is not None:
             where.append("ended_at >= ?")

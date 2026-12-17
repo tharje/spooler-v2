@@ -21,6 +21,7 @@ import time
 
 import persistence
 from persistence import _atomic_write
+import visibility
 
 #: The names a key can be created with, and the permission keys each one grants.
 #: `write` keeps `print.request` because the 2.x API promised a write key could
@@ -73,11 +74,9 @@ def _hash(key: str) -> str:
 
 def _printer_scope(value):
     """Normalise the printer set frozen onto a key: "*" or a list of ids."""
-    if value == "*":
-        return "*"
-    if isinstance(value, (list, tuple)):
-        return [str(p) for p in value]
-    raise ValueError('printers must be "*" or a list of printer ids.')
+    if value is None:
+        raise ValueError('printers must be "*" or a list of printer ids.')
+    return visibility.clean_printers(value)
 
 
 def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
@@ -135,10 +134,7 @@ def covers(record: dict, printer_id: str) -> bool:
     """Whether a key may see this printer: its printer set holds it, or the key
     is unrestricted ("*", or made before keys recorded a set). A malformed set
     covers nothing."""
-    scope = record.get("printers")
-    if scope is None or scope == "*":
-        return True
-    return isinstance(scope, (list, tuple)) and printer_id in {str(p) for p in scope}
+    return visibility.PrinterScope.from_stored(record.get("printers")).allows_printer(printer_id)
 
 
 def _scope_name(scopes: tuple[str, ...]) -> str:

@@ -22,6 +22,7 @@ import stats
 import users
 import time
 import urllib.error
+import visibility
 import urllib.parse
 import urllib.request
 from auth import has_permission
@@ -149,33 +150,28 @@ class ExternalRoutesMixin(HandlerBase):
         include = (query.get("include") or [""])[0].split(",")
         return stats.public_entry(entry, spool_index=index, include_raw="raw" in include)
 
-    def _external_printer_ids(self, owner: dict) -> set | None:
-        """The printer ids a key may see, or None when it is unrestricted: a
-        key made before keys recorded a printer set, or by a user who sees
-        every printer (including ones added later)."""
-        scope = owner.get("printers")
-        if scope is None or scope == users.ALL_PRINTERS:
-            return None
-        if not isinstance(scope, (list, tuple)):
+    def _external_scope(self, owner: dict) -> visibility.PrinterScope:
+        """The printers a key may see: unrestricted for a key made before keys
+        recorded a printer set, or for a user who sees every printer."""
+        stored = owner.get("printers")
+        if stored is not None and stored != visibility.ALL_PRINTERS and not isinstance(stored, (list, tuple)):
             log.warning("API key %s has a malformed printer set; it sees no printer",
                         owner.get("id", "?"))
-            return set()
-        return {str(p) for p in scope}
+        return visibility.PrinterScope.from_stored(stored)
 
     def _external_query(self, owner: dict, **filters) -> list:
         """query_history limited to the printers a key may see. A printer that
         the key cannot see returns nothing, even when named explicitly."""
-        visible = self._external_printer_ids(owner)
-        if visible is not None:
+        scope = self._external_scope(owner)
+        if not scope.unrestricted:
             printer = filters.get("printer_id")
-            if printer and printer not in visible:
+            if printer and not scope.allows_printer(printer):
                 return []
-            filters["printer_ids"] = visible
+            filters["printer_ids"] = scope.id_set()
         return query_history(**filters)
 
     def _external_can_see_entry(self, owner: dict, entry: dict) -> bool:
-        ids = self._external_printer_ids(owner)
-        return ids is None or not entry.get("printer_id") or entry["printer_id"] in ids
+        return self._external_scope(owner).allows(entry.get("printer_id"))
 
     def _octoprint_auth(self) -> dict | None:
         """The upload key a slicer sent (X-Api-Key, or Authorization: Bearer),
@@ -365,9 +361,9 @@ class ExternalRoutesMixin(HandlerBase):
                         "items": [self._external_entry(e, q) for e in page]})
         elif path == f"{base}/printers":
             items = []
-            visible = self._external_printer_ids(owner)
+            scope = self._external_scope(owner)
             for p in state.printers.values():
-                if visible is not None and p.id not in visible:
+                if not scope.allows_printer(p.id):
                     continue
                 d = p.to_dict()
                 items.append({
