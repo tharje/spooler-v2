@@ -164,7 +164,7 @@ class CC2Connection(PrinterConnection):
     # 02.01.01.13 (a scan, a slot set on the screen, unload and load, a spool
     # pulled out).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper",
-                              "upload", "light", "layer", "canvas_records"})
+                              "upload", "light", "layer", "canvas_records", "file_info", "read_back"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True},
               # Firmware refuses box_fan (error 1009) while printing
