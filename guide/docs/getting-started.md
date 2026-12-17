@@ -92,7 +92,7 @@ Without switching anything on, Spooler gives you:
 - [statistics and history](history.md), with a picture of every finished print;
 - [notifications](notifications.md) on every channel;
 - the [service logbook](printers.md#service-logbook);
-- [webhook buttons](integrations.md) and the [MQTT integration](integrations.md);
+- [webhook buttons](integrations.md#webhook-buttons) and the [MQTT integration](integrations.md#mqtt-and-home-assistant);
 - [backup and restore](backup.md), and the **Report bug** button.
 
 Each of these can be switched off under **Settings → Features**.
@@ -103,10 +103,10 @@ These are off until you switch them on under **Settings → Features**:
 
 - the [print queue](printing.md#the-print-queue), and [upload from slicer](slicers.md) on top of it;
 - [print requests](printing.md#print-requests) from family, friends or a web shop;
-- [Canvas auto-link](spools.md) (CC2);
+- [Canvas auto-link](spools.md#canvas-auto-link) (CC2);
 - [advanced control](printers.md#advanced-control) of heaters, fans and motors;
-- [spaghetti detection](camera.md) and [picture collection](camera.md);
-- [Telegram commands](notifications.md);
+- [spaghetti detection](camera.md#spaghetti-detection) and [picture collection](camera.md#picture-collection);
+- [Telegram commands](notifications.md#telegram-commands);
 - the [new version notice](#updating);
 - the [external API](api.md).
 
