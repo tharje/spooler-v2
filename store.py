@@ -434,12 +434,14 @@ class Store(ledger_store.LedgerOps):
         data = _decode_row((row[1],))
         return None if data is None else (row[0], data)
 
-    def clear_running(self, printer_id: str) -> None:
+    def clear_running(self, printer_id: str, print_id: str) -> None:
+        """Drop one print's running row. Scoped by print id, not just printer:
+        an older finish must not delete the running row a newer print has."""
         self.open()
         with self.connection() as conn, conn:
             conn.execute(
-                "DELETE FROM prints WHERE printer_id = ? AND state = 'running'",
-                (printer_id,))
+                "DELETE FROM prints WHERE printer_id = ? AND id = ? AND state = 'running'",
+                (printer_id, print_id))
 
     def import_active(self) -> int:
         """Import 2.x's running print once, so an upgrade mid-print keeps its

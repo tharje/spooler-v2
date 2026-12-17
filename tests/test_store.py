@@ -485,9 +485,15 @@ def test_a_finished_print_replaces_the_running_row():
 def test_clearing_running_leaves_history_alone():
     persistence.append_history({"id": "h" * 32, "filename": "done.gcode"})
     _save_running("p1", _acct("r" * 32))
-    persistence.get_store().clear_running("p1")
+    persistence.get_store().clear_running("p1", "r" * 32)
     assert persistence.get_store().load_running("p1") is None
     assert len(persistence.load_history()) == 1
+
+
+def test_clearing_running_by_print_id_leaves_a_newer_print_alone():
+    _save_running("p1", _acct("n" * 32))
+    persistence.get_store().clear_running("p1", "o" * 32)     # an older print's finish
+    assert persistence.get_store().load_running("p1")["print_id"] == "n" * 32
 
 
 def test_running_rows_do_not_count_toward_retention(monkeypatch):
