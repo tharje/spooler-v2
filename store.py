@@ -44,6 +44,9 @@ SCHEMA_VERSION = 5
 _IMPORTED_KEY = "history_imported"
 _IMPORTED_DIGEST_KEY = "history_imported_digest"
 _ACTIVE_IMPORTED_KEY = "active_prints_imported"
+_ACTIVE_IMPORTED_DIGEST_KEY = "active_prints_imported_digest"
+_ACTIVE_IMPORTED_IDS_KEY = "active_prints_imported_ids"
+_ACTIVE_SKIP_STAT_KEY = "active_prints_skip_stat"
 _LEDGER_IMPORTED_KEY = "ledger_imported"
 _LABELS_REPAIRED_KEY = "labels_repaired"
 
@@ -138,7 +141,8 @@ def _query_epoch(value, end_of_day: bool = False) -> float | None:
 
 
 def _ended_after_epoch(value) -> float:
-    """``ended_after`` is strict; an unreadable value is a bad request."""
+    """``ended_after`` is inclusive (callers de-duplicate by id); an unreadable
+    value is a bad request."""
     if isinstance(value, datetime):
         return value.timestamp()
     if isinstance(value, date):
@@ -202,14 +206,33 @@ class Store(ledger_store.LedgerOps):
         with self.connection() as conn:
             return _ensure_ledger_imported(conn, self.ledger_file)
 
-    def load_history(self) -> list:
-        """The finished prints, oldest first."""
+    def load_history(self, printer_ids: set[str] | None = None) -> list:
+        """The finished prints, oldest first, optionally only the given printer
+        visibility set (entries without a printer stay in)."""
+        self.open()
+        sql = "SELECT data FROM prints WHERE state != 'running'"
+        args: tuple = ()
+        if printer_ids is not None:
+            ids = sorted(printer_ids)
+            if ids:
+                sql += (" AND (printer_id IS NULL OR printer_id = '' OR printer_id IN ("
+                        + ", ".join("?" for _ in ids) + "))")
+                args = tuple(ids)
+            else:
+                sql += " AND (printer_id IS NULL OR printer_id = '')"
+        sql += " ORDER BY ended_at IS NULL, ended_at, seq"
+        with self.connection() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return _decode_history(rows)
+
+    def history_printer_ids(self) -> set:
+        """The printer ids that appear in finished history (for visibility)."""
         self.open()
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT data FROM prints WHERE state != 'running' "
-                "ORDER BY ended_at IS NULL, ended_at, seq").fetchall()
-        return _decode_history(rows)
+                "SELECT DISTINCT printer_id FROM prints "
+                "WHERE state != 'running' AND printer_id IS NOT NULL AND printer_id != ''").fetchall()
+        return {row[0] for row in rows}
 
     def recent_history(self, limit: int) -> list:
         """The newest `limit` finished prints, newest first, without decoding the rest."""
@@ -232,23 +255,11 @@ class Store(ledger_store.LedgerOps):
         decoded = _decode_history([row] if row is not None else [])
         return decoded[0] if decoded else None
 
-    def query(self, *, printer_id: str | None = None, printer_ids: set[str] | None = None,
-              from_ts=None, to_ts=None, result: str | None = None,
-              material: str | None = None, text: str | None = None,
-              reference: str | None = None, ended_after=None,
-              newest_first: bool = False, limit: int | None = None) -> list:
-        """Finished prints matching a filter, oldest first unless `newest_first`.
-
-        `result` is complete/cancelled/error, using the same fallback as
-        ``stats.end_state_of``. `text` matches filename or reference
-        (case-insensitive); `reference` is exact. A date-only `to_ts` covers
-        the whole day. `printer_ids` is a visibility set: an entry with no
-        printer id stays in, the way ``_visible_history`` keeps it.
-
-        Entries without a readable timestamp are left out, as in
-        ``stats.filter_entries``. Only the matching rows are decoded.
-        """
-        self.open()
+    def _query_where(self, *, printer_id: str | None = None,
+                     printer_ids: set[str] | None = None, from_ts=None, to_ts=None,
+                     result: str | None = None, material: str | None = None,
+                     text: str | None = None, reference: str | None = None,
+                     ended_after=None) -> tuple[str, list]:
         where = ["state != 'running'", "ended_at IS NOT NULL"]
         args: list = []
         if printer_id:
@@ -257,11 +268,11 @@ class Store(ledger_store.LedgerOps):
         elif printer_ids is not None:
             ids = sorted(printer_ids)
             if ids:
-                where.append("(printer_id IS NULL OR printer_id IN ("
+                where.append("(printer_id IS NULL OR printer_id = '' OR printer_id IN ("
                              + ", ".join("?" for _ in ids) + "))")
                 args.extend(ids)
             else:
-                where.append("printer_id IS NULL")
+                where.append("(printer_id IS NULL OR printer_id = '')")
         lo = _query_epoch(from_ts)
         if lo is not None:
             where.append("ended_at >= ?")
@@ -271,7 +282,9 @@ class Store(ledger_store.LedgerOps):
             where.append("ended_at <= ?")
             args.append(hi)
         if ended_after not in (None, ""):
-            where.append("ended_at > ?")
+            # Inclusive: a client syncing by the last ended_at must not miss a
+            # print written in the same second; it de-duplicates by id.
+            where.append("ended_at >= ?")
             args.append(_ended_after_epoch(ended_after))
         if result:
             where.append("result = ?")
@@ -289,14 +302,63 @@ class Store(ledger_store.LedgerOps):
             where.append("(casefold(filename) LIKE ? ESCAPE '\\' "
                          "OR casefold(reference) LIKE ? ESCAPE '\\')")
             args.extend((pattern, pattern))
+        return " AND ".join(where), args
+
+    def query(self, *, printer_id: str | None = None, printer_ids: set[str] | None = None,
+              from_ts=None, to_ts=None, result: str | None = None,
+              material: str | None = None, text: str | None = None,
+              reference: str | None = None, ended_after=None,
+              newest_first: bool = False, limit: int | None = None) -> list:
+        """Finished prints matching a filter, oldest first unless `newest_first`.
+
+        `result` is complete/cancelled/error, using the same fallback as
+        ``stats.end_state_of``. `text` matches filename or reference
+        (case-insensitive); `reference` is exact. A date-only `to_ts` covers
+        the whole day. `printer_ids` is a visibility set: an entry with no
+        printer id stays in, the way ``_visible_history`` keeps it. `ended_after`
+        is inclusive.
+
+        Entries without a readable timestamp are left out, as in
+        ``stats.filter_entries``. Only the matching rows are decoded.
+        """
+        self.open()
+        where, args = self._query_where(
+            printer_id=printer_id, printer_ids=printer_ids, from_ts=from_ts, to_ts=to_ts,
+            result=result, material=material, text=text, reference=reference,
+            ended_after=ended_after)
         order = "ended_at DESC, seq DESC" if newest_first else "ended_at ASC, seq ASC"
-        sql = "SELECT data FROM prints WHERE " + " AND ".join(where) + " ORDER BY " + order
+        sql = "SELECT data FROM prints WHERE " + where + " ORDER BY " + order
         if limit is not None:
             sql += " LIMIT ?"
             args.append(max(0, int(limit)))
         with self.connection() as conn:
             rows = conn.execute(sql, tuple(args)).fetchall()
         return _decode_history(rows)
+
+    def query_page(self, *, printer_id: str | None = None,
+                   printer_ids: set[str] | None = None, from_ts=None, to_ts=None,
+                   result: str | None = None, material: str | None = None,
+                   text: str | None = None, reference: str | None = None,
+                   ended_after=None, newest_first: bool = False,
+                   limit: int = 50, offset: int = 0) -> tuple[list, int]:
+        """One page of ``query`` and the total number of matches, both done in
+        SQL so only the page's rows are decoded. Prints ending in the same
+        second are ordered by their permanent id (the documented cursor
+        tie-break)."""
+        self.open()
+        where, args = self._query_where(
+            printer_id=printer_id, printer_ids=printer_ids, from_ts=from_ts, to_ts=to_ts,
+            result=result, material=material, text=text, reference=reference,
+            ended_after=ended_after)
+        order = "ended_at DESC, id DESC" if newest_first else "ended_at ASC, id ASC"
+        with self.connection() as conn:
+            total = conn.execute(
+                "SELECT COUNT(*) FROM prints WHERE " + where, tuple(args)).fetchone()[0]
+            rows = conn.execute(
+                "SELECT data FROM prints WHERE " + where + " ORDER BY " + order
+                + " LIMIT ? OFFSET ?",
+                (*args, max(0, int(limit)), max(0, int(offset)))).fetchall()
+        return _decode_history(rows), int(total)
 
     def append_history(self, entry: dict, ledger_entries: list | None = None) -> list:
         """Append one print; return the entries that fell off the retention cap.
@@ -319,14 +381,32 @@ class Store(ledger_store.LedgerOps):
                     "WHERE id = ? AND state = 'finished'",
                     (entry.get("printer_id"), *_project(entry), json.dumps(entry), entry["id"]))
                 if updated.rowcount == 0:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO prints(id, printer_id, state, ended_at, result, "
-                        "filename, reference, material, data) "
-                        "VALUES (?, ?, 'finished', ?, ?, ?, ?, ?, ?)",
-                        (entry["id"], entry.get("printer_id"), *_project(entry),
-                         json.dumps(entry)))
+                    keep = True
+                    present = conn.execute(
+                        "SELECT 1 FROM prints WHERE id = ?", (entry["id"],)).fetchone()
+                    if present is None and self.max_entries > 0:
+                        count = conn.execute(
+                            "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
+                        oldest = conn.execute(
+                            "SELECT ended_at FROM prints WHERE state != 'running' "
+                            "ORDER BY ended_at IS NULL, ended_at, seq LIMIT 1").fetchone()
+                        if count >= self.max_entries and oldest is not None:
+                            ended = _epoch(entry.get("timestamp"))
+                            new_key = (ended is None, ended if ended is not None else 0.0)
+                            old_key = (oldest[0] is None,
+                                       oldest[0] if oldest[0] is not None else 0.0)
+                            # A retried old print must not come back and evict a
+                            # newer one when the history is already full.
+                            keep = not new_key < old_key
+                    if keep:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO prints(id, printer_id, state, ended_at, result, "
+                            "filename, reference, material, data) "
+                            "VALUES (?, ?, 'finished', ?, ?, ?, ?, ?, ?)",
+                            (entry["id"], entry.get("printer_id"), *_project(entry),
+                             json.dumps(entry)))
                 for ledger_entry in ledger_entries or []:
-                    ledger_store.insert(conn, ledger_entry)
+                    ledger_store.merge(conn, ledger_entry)
                 count = conn.execute(
                     "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
                 overflow = max(0, count - self.max_entries)
@@ -367,23 +447,25 @@ class Store(ledger_store.LedgerOps):
 
     def attach_deductions(self, print_id: str, spools: list, ledger_entries: list) -> bool:
         """Attach `spools` to a finished print and write its ledger entries in one
-        transaction. False (and nothing written) if the print is not there."""
+        transaction. False if the print is no longer in history; its deductions
+        are still recorded so the filament is not lost."""
         self.open(wait_out_restore=True)
         with self.connection(wait_out_restore=True) as conn:
             with conn:
                 row = conn.execute(
                     "SELECT data FROM prints WHERE id = ? AND state != 'running'",
                     (print_id,)).fetchone()
-                if row is None:
-                    return False
-                entry = json.loads(row[0])
-                entry["spools"] = spools
-                entry["revision"] = int(entry.get("revision") or 0) + 1
-                conn.execute("UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
-                             (json.dumps(entry), print_id))
+                if row is not None:
+                    entry = json.loads(row[0])
+                    if not entry.get("spools") and (spools or "spools" not in entry):
+                        entry["spools"] = spools
+                        entry["revision"] = int(entry.get("revision") or 0) + 1
+                        conn.execute(
+                            "UPDATE prints SET data = ? WHERE id = ? AND state != 'running'",
+                            (json.dumps(entry), print_id))
                 for ledger_entry in ledger_entries:
-                    ledger_store.insert(conn, ledger_entry)
-            return True
+                    ledger_store.merge(conn, ledger_entry)
+            return row is not None
 
     def backfill_ids(self) -> int:
         """Give an id to any row that predates them. The import already does this for
@@ -457,16 +539,45 @@ class Store(ledger_store.LedgerOps):
 
     def import_active(self) -> int:
         """Import 2.x's running print once, so an upgrade mid-print keeps its
-        accounting and the filament is still deducted when the print ends."""
+        accounting and the filament is still deducted when the print ends.
+
+        Digest-gated like history.json, so a file written by a 2.x downgrade
+        after a fresh 3.x start is still picked up. Rows imported by an earlier
+        attempt are remembered; rows skipped by an id conflict keep the import
+        unmarked so the next start retries them."""
         self.open()
         with self.connection() as conn:
-            if conn.execute("SELECT 1 FROM meta WHERE key = ?",
-                            (_ACTIVE_IMPORTED_KEY,)).fetchone():
+            imported_before = conn.execute(
+                "SELECT 1 FROM meta WHERE key = ?", (_ACTIVE_IMPORTED_KEY,)).fetchone() is not None
+            raw, readable = _read_active_bytes(self.active_file)
+            if not readable:
                 return 0
-            entries = _read_active_file(self.active_file)
+            skip_stat = _meta(conn, _ACTIVE_SKIP_STAT_KEY)
+            if skip_stat is not None:
+                try:
+                    st = self.active_file.stat()
+                    if skip_stat == f"{st.st_mtime_ns}:{st.st_size}":
+                        return 0
+                except OSError:
+                    pass
+            if raw is None:
+                if not imported_before:
+                    with conn:
+                        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                                     (_ACTIVE_IMPORTED_KEY, "1"))
+                return 0
+            digest = hashlib.sha256(raw).hexdigest()
+            if imported_before and _meta(conn, _ACTIVE_IMPORTED_DIGEST_KEY) == digest:
+                return 0
+            entries = _parse_active_file(raw, self.active_file)
             if entries is None:
                 return 0
+            try:
+                prior = set(json.loads(_meta(conn, _ACTIVE_IMPORTED_IDS_KEY) or "[]"))
+            except (TypeError, json.JSONDecodeError):
+                prior = set()
             imported = 0
+            skipped = 0
             with conn:
                 for printer_id, data in entries.items():
                     if not isinstance(data, dict) or not data.get("print_id"):
@@ -477,13 +588,31 @@ class Store(ledger_store.LedgerOps):
                     if already:
                         # A 3.x running row is newer than the 2.x file.
                         continue
+                    if data["print_id"] in prior:
+                        continue
                     cur = conn.execute(
                         "INSERT OR IGNORE INTO prints(id, printer_id, state, data) "
                         "VALUES (?, ?, 'running', ?)",
                         (data["print_id"], printer_id, json.dumps(data)))
-                    imported += cur.rowcount
-                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                             (_ACTIVE_IMPORTED_KEY, "1"))
+                    if cur.rowcount == 0:
+                        skipped += 1
+                        _log.warning("[Store] Could not import running print %s for %s: "
+                                     "its id already exists; will retry next start",
+                                     data["print_id"], printer_id)
+                    else:
+                        prior.add(data["print_id"])
+                        imported += cur.rowcount
+                if skipped:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                        (_ACTIVE_IMPORTED_IDS_KEY, json.dumps(sorted(prior))))
+                else:
+                    for key, value in ((_ACTIVE_IMPORTED_KEY, "1"),
+                                       (_ACTIVE_IMPORTED_DIGEST_KEY, digest)):
+                        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                                     (key, value))
+                    conn.execute("DELETE FROM meta WHERE key IN (?, ?)",
+                                 (_ACTIVE_IMPORTED_IDS_KEY, _ACTIVE_SKIP_STAT_KEY))
             if imported:
                 _log.info("[Store] Imported the running print of %d printer(s) from %s",
                           imported, self.active_file.name)
@@ -672,27 +801,33 @@ def backup_to(db_path: Path, dest_path: Path) -> None:
 
 
 def after_restore(db_path: Path, history_file: Path | None = None,
-                  ledger_file: Path | None = None, max_entries: int = 0) -> None:
+                  ledger_file: Path | None = None, max_entries: int = 0,
+                  active_file: Path | None = None) -> None:
     """Open the restored store and prepare it for this machine.
 
     The running print in a backup belongs to the machine that made it, so it is
     dropped here. A 2.x backup has no database: it is rebuilt from the restored
-    JSON files in the same step, so no later write can win the import race."""
+    JSON files in the same step, so no later write can win the import race.
+    Corrupt legacy JSON fails the restore instead of silently leaving an empty
+    store; the local 2.x active_prints.json is marked already seen by digest."""
     global _suspended
     with _db_lock:
         _suspended = False
         conn = _open(db_path)
-        _prepare_restored(conn, history_file, ledger_file, max_entries)
+        _prepare_restored(conn, history_file, ledger_file, max_entries, strict=True)
+        if active_file is not None:
+            _mark_local_active_seen(conn, active_file)
         _restore_done.set()
 
 
 def _prepare_restored(conn: sqlite3.Connection, history_file: Path | None,
-                      ledger_file: Path | None, max_entries: int) -> None:
+                      ledger_file: Path | None, max_entries: int,
+                      strict: bool = False) -> None:
     """Import a 2.x backup's JSON and drop the backup's running print."""
     if history_file is not None:
-        _ensure_imported(conn, history_file, max_entries)
+        _ensure_imported(conn, history_file, max_entries, strict=strict)
     if ledger_file is not None:
-        _ensure_ledger_imported(conn, ledger_file)
+        _ensure_ledger_imported(conn, ledger_file, strict=strict)
     with conn:
         # The backup has no running print (backups exclude it), so the local
         # 2.x active_prints.json is stale and must not be imported after this
@@ -702,6 +837,36 @@ def _prepare_restored(conn: sqlite3.Connection, history_file: Path | None,
         conn.execute("DELETE FROM prints WHERE state = 'running'")
 
 
+def _mark_local_active_seen(conn: sqlite3.Connection, active_file: Path) -> None:
+    """Remember the local 2.x active file as already seen by digest (or by stat
+    while unreadable), so a restore never imports a stale running print."""
+    active_digest = None
+    active_skip_stat = None
+    raw, readable = _read_active_bytes(active_file)
+    if not readable:
+        try:
+            st = active_file.stat()
+            active_skip_stat = f"{st.st_mtime_ns}:{st.st_size}"
+        except OSError:
+            active_skip_stat = "unreadable"
+    elif raw is not None:
+        active_digest = hashlib.sha256(raw).hexdigest()
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                     (_ACTIVE_IMPORTED_KEY, "1"))
+        if active_digest is None:
+            conn.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_IMPORTED_DIGEST_KEY,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                         (_ACTIVE_IMPORTED_DIGEST_KEY, active_digest))
+        if active_skip_stat is None:
+            conn.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_SKIP_STAT_KEY,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                         (_ACTIVE_SKIP_STAT_KEY, active_skip_stat))
+        conn.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_IMPORTED_IDS_KEY,))
+
+
 def prepare_restore_file(db_path: Path, history_file: Path | None = None,
                          ledger_file: Path | None = None, max_entries: int = 0) -> None:
     """Open, migrate and prepare a scratch copy for a restore before it replaces
@@ -709,7 +874,7 @@ def prepare_restore_file(db_path: Path, history_file: Path | None = None,
     here, so a failing migration or import never swaps over the live store."""
     conn = _connect(db_path)
     try:
-        _prepare_restored(conn, history_file, ledger_file, max_entries)
+        _prepare_restored(conn, history_file, ledger_file, max_entries, strict=True)
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         conn.close()
@@ -1000,7 +1165,32 @@ def _meta(conn: sqlite3.Connection, key: str) -> str | None:
     return row[0] if row else None
 
 
-def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: int) -> int:
+_LEGACY_MUTABLE_FIELDS = frozenset(
+    {"id", "revision", "reference", "project", "note", "verdict", "snapshot"})
+
+
+def _legacy_key(entry: dict) -> str:
+    """The printed facts of a 2.x entry without an id; a label or verdict edit
+    does not change it, while two different prints stay distinct."""
+    stable = {k: v for k, v in entry.items() if k not in _LEGACY_MUTABLE_FIELDS}
+    return json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _stored_legacy_keys(conn: sqlite3.Connection) -> set[str]:
+    keys = set()
+    for (data,) in conn.execute("SELECT data FROM prints WHERE state != 'running'"):
+        try:
+            existing = json.loads(data)
+        except json.JSONDecodeError:
+            _log.warning("[Store] Skipping an unreadable print row while checking a legacy duplicate")
+            continue
+        if isinstance(existing, dict):
+            keys.add(_legacy_key(existing))
+    return keys
+
+
+def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: int,
+                     strict: bool = False) -> int:
     """Import history.json, and re-import entries a 2.x downgrade appended.
 
     The first import runs once; the file is never written. A 2.x downgrade
@@ -1028,22 +1218,35 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
                 conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                              (_IMPORTED_KEY, "1"))
         return 0
+    if strict:
+        validate_legacy_json(history_file.name, raw)
     digest = hashlib.sha256(raw).hexdigest()
     if imported_before and _meta(conn, _IMPORTED_DIGEST_KEY) == digest:
         return 0
     entries = _parse_legacy(raw, history_file, "history")
     if entries is None:
+        if strict:
+            validate_legacy_json(history_file.name, raw)
         return 0
     if len(entries) > max_entries:
         _log.info("[Store] Importing the last %d of %d history entries",
                   max_entries, len(entries))
         entries = entries[-max_entries:]
     imported = 0
+    legacy_keys: set[str] | None = None
     with conn:
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
+            had_id = bool(entry.get("id"))
             entry = _with_id(entry, stable=True)
+            if not had_id:
+                if legacy_keys is None:
+                    legacy_keys = _stored_legacy_keys(conn)
+                key = _legacy_key(entry)
+                if key in legacy_keys:
+                    continue
+                legacy_keys.add(key)
             cur = conn.execute(
                 "INSERT OR IGNORE INTO prints(id, printer_id, state, ended_at, result, "
                 "filename, reference, material, data) "
@@ -1076,16 +1279,24 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
     return imported
 
 
-def _read_active_file(path: Path) -> dict | None:
+def _read_active_bytes(path: Path) -> tuple[bytes | None, bool]:
+    """(bytes, readable): missing is (None, True); an unreadable file logs and
+    returns (None, False) so it is retried instead of aborting startup."""
+    try:
+        return path.read_bytes(), True
+    except FileNotFoundError:
+        return None, True
+    except OSError as e:
+        _log.warning("[Store] Could not read %s (%s); leaving it alone", path.name, e)
+        return None, False
+
+
+def _parse_active_file(raw: bytes, path: Path) -> dict | None:
     """2.x's active_prints.json: {printer_id: accounting}, or None when it
     can't be read (retry next start)."""
     try:
-        raw = path.read_text()
-    except FileNotFoundError:
-        return {}
-    try:
-        entries = json.loads(raw)
-    except json.JSONDecodeError as e:
+        entries = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
         _log.warning("[Store] Could not read %s (%s); leaving it alone", path.name, e)
         return None
     if not isinstance(entries, dict):
@@ -1094,16 +1305,34 @@ def _read_active_file(path: Path) -> dict | None:
     return entries
 
 
-def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path) -> int:
+def validate_legacy_json(name: str, raw: bytes) -> None:
+    """The one validator for a 2.x JSON list in a backup (history/ledger)."""
+    try:
+        entries = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ValueError(f"{name} is not valid JSON: {e}") from e
+    if not isinstance(entries, list):
+        raise ValueError(f"{name} is not a list of entries.")
+
+
+def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path,
+                            strict: bool = False) -> int:
     """Import spoolman_ledger.json once and leave it alone.
 
     Unlike history.json, ledger rows are never re-imported: a downgrade writes
     to this file too and would need reconciling by hand, which the README says.
     """
+    if strict:
+        try:
+            validate_legacy_json(ledger_file.name, ledger_file.read_bytes())
+        except FileNotFoundError:
+            pass
     if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_LEDGER_IMPORTED_KEY,)).fetchone():
         return 0
     entries = _read_legacy(ledger_file, "ledger")
     if entries is None:
+        if strict:
+            validate_legacy_json(ledger_file.name, ledger_file.read_bytes())
         return 0
     imported = 0
     with conn:

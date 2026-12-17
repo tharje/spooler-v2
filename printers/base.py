@@ -1236,11 +1236,15 @@ class PrinterConnection:
             return False
         if any(e.get("status") == "pending" for e in deductions):
             ledger.kick()
+        if stored is None:
+            log.warning(f"[Printer {self.name}] History entry for this print was not kept "
+                        "(the history is full with newer prints); its deductions were still recorded")
+            return True
         try:
             await state.publish_now("print_record_changed", printer_id=self.id,
                                     data={"print_id": entry["id"],
                                           "job_id": entry.get("queue_job_id")})
-            await state.broadcast_to_browsers({"type": "history_entry", "entry": stored or entry})
+            await state.broadcast_to_browsers({"type": "history_entry", "entry": stored})
         except Exception as e:
             log.error(f"[Printer {self.name}] Could not announce the finished print: "
                       f"{type(e).__name__}: {e}")
@@ -1340,7 +1344,11 @@ class PrinterConnection:
                     if not await self._write_finished_entry(entry, deductions):
                         return
                 elif used or deductions:
-                    await loop.run_in_executor(None, attach_deductions, entry["id"], used, deductions)
+                    attached = await loop.run_in_executor(
+                        None, attach_deductions, entry["id"], used, deductions)
+                    if not attached:
+                        log.warning(f"[Printer {self.name}] History entry for this print is gone; "
+                                    "its filament deduction was still recorded")
                     await state.publish_now("print_record_changed", printer_id=self.id,
                                             data={"print_id": entry["id"],
                                                   "job_id": entry.get("queue_job_id")})
