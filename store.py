@@ -628,15 +628,33 @@ def network_filesystem(path: Path, mounts_file: Path | None = None) -> str | Non
 
 
 def backup_to(db_path: Path, dest_path: Path) -> None:
-    """Write a consistent copy of the store (SQLite's VACUUM INTO).
+    """Write a consistent copy of the store, without migrating it.
 
     Safe while the server runs: the lock keeps a write from slipping into the
-    copy, and the result is one clean file with no WAL beside it. The target
-    must not exist yet (SQLite's rule)."""
+    copy, and the result is one clean file with no WAL beside it. When the
+    store is open, SQLite's VACUUM INTO copies it. Before open_store (the
+    pre-upgrade backup), `_open` would migrate the live database as a side
+    effect, so a plain SQLite connection copies the old schema as it is with
+    the backup API instead. The target must not exist yet."""
+    if not db_path.exists():
+        raise FileNotFoundError(db_path)
+    if dest_path.exists():
+        raise FileExistsError(dest_path)
     with _locked_store():
-        conn = _open(db_path)
-        conn.commit()
-        conn.execute("VACUUM INTO ?", (str(dest_path),))
+        if _conn is not None and _conn_path == str(db_path):
+            conn = _open(db_path)
+            conn.commit()
+            conn.execute("VACUUM INTO ?", (str(dest_path),))
+            return
+        src = sqlite3.connect(str(db_path), timeout=30.0)
+        try:
+            dst = sqlite3.connect(str(dest_path))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
 
 
 def after_restore(db_path: Path, history_file: Path | None = None,

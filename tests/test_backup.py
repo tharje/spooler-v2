@@ -329,6 +329,88 @@ def test_backup_feature_defaults_on():
     assert features.is_enabled("backup") is True
 
 
+def test_create_backup_zip_takes_the_backup_lock(monkeypatch):
+    class LockSpy:
+        entered = 0
+
+        def __enter__(self):
+            self.entered += 1
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    spy = LockSpy()
+    monkeypatch.setattr(backup, "_backup_lock", spy)
+    backup.create_backup_zip(persistence.DATA_DIR / "b.zip", include_secrets=True)
+    assert spy.entered >= 1
+
+
+def test_a_failed_pre_upgrade_backup_keeps_the_version_marker(monkeypatch):
+    backup._VERSION_MARKER.write_text("0.0.1")
+    real = backup.make_automatic_backup
+    monkeypatch.setattr(backup, "make_automatic_backup", lambda prefix: None)
+    backup.check_startup_backup()
+    assert backup._VERSION_MARKER.read_text().strip() == "0.0.1"
+
+    # The next start tries again and only then advances the marker.
+    monkeypatch.setattr(backup, "make_automatic_backup", real)
+    backup.check_startup_backup()
+    assert backup._VERSION_MARKER.read_text().strip() == persistence.current_version()
+    assert len(list(backup.BACKUP_DIR.glob("pre-upgrade-*.zip"))) == 1
+
+
+def test_a_failed_daily_backup_keeps_the_daily_marker(monkeypatch):
+    backup._DAILY_MARKER.write_text("1")
+    monkeypatch.setattr(backup, "make_automatic_backup", lambda prefix: None)
+    backup.maybe_daily_backup()
+    assert backup._DAILY_MARKER.read_text().strip() == "1"
+    assert list(backup.BACKUP_DIR.glob("daily-*.zip")) == []
+
+
+def test_server_takes_the_pre_upgrade_backup_before_opening_the_store():
+    from pathlib import Path
+    main = (Path(__file__).resolve().parent.parent / "server.py").read_text().split("async def main", 1)[1]
+    assert main.index("check_startup_backup") < main.index("open_store")
+
+
+def test_the_pre_upgrade_snapshot_does_not_migrate_the_store(tmp_path):
+    import sqlite3
+    import store
+    store.close()
+    db = persistence.STORE_FILE
+    with sqlite3.connect(db) as conn:
+        conn.executescript("""
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                printer_id TEXT, state TEXT NOT NULL DEFAULT 'finished',
+                ended_at REAL, result TEXT, filename TEXT, reference TEXT,
+                material TEXT, data TEXT NOT NULL);
+            CREATE TABLE ledger (id TEXT PRIMARY KEY, history_id TEXT);
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        """)
+        conn.execute("PRAGMA user_version=4")
+        conn.execute("INSERT INTO prints(id, printer_id, state, data) VALUES (?, ?, ?, ?)",
+                     ("a" * 32, "p1", "finished",
+                      json.dumps({"id": "a" * 32, "filename": "old.gcode", "printer_id": "p1"})))
+    backup._VERSION_MARKER.write_text("0.0.1")
+
+    backup.check_startup_backup()
+
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert "job_id" not in {row[1] for row in conn.execute("PRAGMA table_info(ledger)")}
+    [zip_path] = list(backup.BACKUP_DIR.glob("pre-upgrade-*.zip"))
+    with zipfile.ZipFile(zip_path) as zf:
+        raw = zf.read("spooler.db")
+    copy = tmp_path / "snapshot.db"
+    copy.write_bytes(raw)
+    with sqlite3.connect(copy) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert "job_id" not in {row[1] for row in conn.execute("PRAGMA table_info(ledger)")}
+        assert json.loads(conn.execute("SELECT data FROM prints").fetchone()[0])["filename"] == "old.gcode"
+
+
 def test_check_startup_backup_skipped_when_feature_off():
     features.set_enabled("backup", False)
     backup._VERSION_MARKER.write_text("0.0.1")  # version changed -- would normally back up
