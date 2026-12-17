@@ -12,6 +12,7 @@ import buttons
 import channels
 import config
 import features
+import forensics
 import gcode
 import uploads
 import job_queue
@@ -79,6 +80,8 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "spool_estimates", {})
     monkeypatch.setattr(prints, "_subscribers", [])
     records.reset()
+    forensics.reset()
+    monkeypatch.setattr(forensics, "FORENSICS_DIR", tmp_path / "forensics")
     monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
     monkeypatch.setattr(spoolman, "_spool_snapshot", {})
     monkeypatch.setattr(spoolman, "_spool_snapshot_at", 0.0)

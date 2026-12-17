@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import forensics
 import state
 from persistence import dump_raw_message
 from printers.base import PrinterConnection, classify_offline_reason
@@ -289,8 +290,13 @@ class CC2Connection(PrinterConnection):
             payload["params"] = {"brightness": 255 if light_on else 0, "power": 1 if light_on else 0}
         elif method in (1020, 1026, 1027, 1028, 1030, 1031, 1032, 1034, 1044, 1045, 1046, 1047) and data:
             payload["params"] = data
+        text = json.dumps(payload)
         try:
-            await self._mqtt_client.publish(topic, json.dumps(payload))
+            await self._mqtt_client.publish(topic, text)
+            dump_raw_message(self.id, f"cc2_mqtt_out:{topic}", text)
+            forensics.record_wire(self.id, "cc2_mqtt", "tx", text, decoded=payload,
+                                  method=method, correlation_id=str(payload["id"]),
+                                  print_id=self.forensic_print_id())
             self._unanswered += 1
             return True
         except Exception as e:
@@ -406,7 +412,15 @@ class CC2Connection(PrinterConnection):
         try:
             payload = json.loads(message.payload.decode())
         except Exception:
+            if topic.endswith(("/api_status", "/api_response")):
+                forensics.record_wire(self.id, "cc2_mqtt", "rx", message.payload, decoded=None,
+                                      print_id=self.forensic_print_id())
             return
+        if topic.endswith(("/api_status", "/api_response")):
+            forensics.record_wire(self.id, "cc2_mqtt", "rx", message.payload, decoded=payload,
+                                  method=payload.get("method"),
+                                  correlation_id=payload.get("id"),
+                                  print_id=self.forensic_print_id())
 
         if "api_response" in topic:
             self._unanswered = 0
@@ -933,14 +947,54 @@ class CC2Connection(PrinterConnection):
             "printer_check":  leveling,
             "print_layout":  "B" if opts.get("smooth_plate") else "A",
         }
-        slot_map = self._clean_slot_map(opts.get("slot_map"))
+        requested_slot_map = opts.get("slot_map")
+        slot_map = self._clean_slot_map(requested_slot_map)
         if slot_map:
             config["slot_map"] = slot_map
-        return await self.send_cmd(1020, {
+        self._forensic_print_decision(filename, opts, requested_slot_map, slot_map, config)
+        ok = await self.send_cmd(1020, {
             "filename":      filename,
             "storage_media": "local",
             "config":        config,
         })
+        forensics.record("printer.cc2", "decision", "print_start_result",
+                         {"filename": filename, "sent": bool(ok)},
+                         printer_id=self.id, print_id=self.forensic_print_id())
+        return ok
+
+    def _forensic_print_decision(self, filename: str, opts: dict, requested, cleaned,
+                                 config: dict) -> None:
+        """Record what the dialog asked for and what Spooler actually decided/sent (#160)."""
+        try:
+            import gcode
+            meta = gcode.cached_meta(filename) or {}
+            file_meta = {k: meta.get(k) for k in (
+                "filament_colour", "filament_type", "filament_used_g_tools",
+                "filament_used_g", "layers", "time_s") if meta.get(k) is not None}
+        except Exception:
+            file_meta = {}
+        canvas = self._cc2_state.get("canvas_info") or {}
+        slots = []
+        for c in canvas.get("canvas_list") or []:
+            if not isinstance(c, dict):
+                continue
+            for t in c.get("tray_list") or []:
+                if isinstance(t, dict):
+                    slots.append({"canvas_id": c.get("canvas_id", 0), **{
+                        k: t.get(k) for k in ("tray_id", "status", "filament_type",
+                                              "filament_color", "filament_name", "brand",
+                                              "min_nozzle_temp", "max_nozzle_temp")
+                        if k in t}})
+        forensics.record("printer.cc2", "decision", "print_start_config", {
+            "filename": filename,
+            "print_opts": opts,
+            "requested_slot_map": requested,
+            "cleaned_slot_map": cleaned,
+            "sent_config": config,
+            "file_meta": file_meta,
+            "canvas_slots": slots,
+            "canvas_active_tray": canvas.get("active_tray_id"),
+        }, printer_id=self.id, print_id=self.forensic_print_id())
 
     def _reset_per_print_extrusion(self) -> None:
         """A new print starts at the base level (the accounting is created).
@@ -1219,8 +1273,13 @@ class CC2Connection(PrinterConnection):
             active_tray = ci.get("active_tray_id", -1)
             if active_tray != self._prev_active_tray_id:
                 from_idle = self._prev_active_tray_id < 0
+                prev_active = self._prev_active_tray_id
                 self._prev_active_tray_id = active_tray
                 spool_id = (state.tray_map.get(self.id) or {}).get(str(active_tray)) if active_tray >= 0 else None
+                forensics.record("printer.cc2", "state", "active_tray_changed",
+                                 {"previous": prev_active, "active_tray": active_tray,
+                                  "spool_id": spool_id, "from_idle": from_idle},
+                                 printer_id=self.id, print_id=self.forensic_print_id())
                 loop = asyncio.get_running_loop()
                 loop.run_in_executor(None, self._update_filament_density)
                 self._on_tray_change(spool_id, from_idle=from_idle)

@@ -37,6 +37,7 @@ from spoolman import get_spoolman_db, get_spoolman_url, spoolman_ui_url
 import http_common
 from http_external import ExternalRoutesMixin
 from http_proxy import ProxyMixin
+from http_forensics import ForensicsMixin
 from http_admin import AdminMixin
 from http_requests import RequestsMixin
 from http_moonraker import MoonrakerMixin
@@ -163,7 +164,7 @@ def _web_target(raw_path: str) -> Path | None:
     return None
 
 
-class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, MoonrakerMixin, SimpleHTTPRequestHandler):
+class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, RequestsMixin, MoonrakerMixin, SimpleHTTPRequestHandler):
     """Serve the frontend (web/build) and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
@@ -737,6 +738,12 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self._json(describe_all_features())
         elif self.path.split("?")[0] == "/api/diagnostics":
             self._handle_diagnostics()
+        elif self.path.split("?")[0] == "/api/forensics":
+            self._handle_forensics_status()
+        elif self.path.split("?")[0] == "/api/forensics/recent":
+            self._handle_forensics_recent()
+        elif self.path.split("?")[0] == "/api/forensics/export":
+            self._handle_forensics_export()
         elif self.path == "/api/integrations":
             if self._require("settings.manage"):
                 self._json({
@@ -915,6 +922,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             push._save_subs()
             self._json({"ok": True})
             return
+        if self.path.startswith("/api/forensics/sessions/"):
+            self._handle_forensics_delete()
+            return
         if self.path.startswith("/api/spoolman-ledger/"):
             if self._require("filament.manage"):
                 self._handle_ledger_action("discard")
@@ -998,6 +1008,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self._handle_push_subscribe()
         elif self.path == "/api/push-unsubscribe":
             self._handle_push_unsubscribe()
+        elif self.path.split("?")[0] == "/api/forensics/start":
+            self._handle_forensics_start()
+        elif self.path.split("?")[0] == "/api/forensics/stop":
+            self._handle_forensics_stop()
         elif self.path == "/api/notification-settings":
             # The shared settings (thresholds, photos, shared channels' events).
             if self._require("settings.manage"):
