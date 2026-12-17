@@ -204,7 +204,8 @@ class Store(ledger_store.LedgerOps):
         self.open()
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT data FROM prints WHERE state != 'running' ORDER BY seq").fetchall()
+                "SELECT data FROM prints WHERE state != 'running' "
+                "ORDER BY ended_at IS NULL, ended_at, seq").fetchall()
         return _decode_history(rows)
 
     def recent_history(self, limit: int) -> list:
@@ -214,7 +215,8 @@ class Store(ledger_store.LedgerOps):
         self.open()
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT data FROM prints WHERE state != 'running' ORDER BY seq DESC LIMIT ?",
+                "SELECT data FROM prints WHERE state != 'running' "
+                "ORDER BY ended_at IS NULL, ended_at DESC, seq DESC LIMIT ?",
                 (limit,)).fetchall()
         return _decode_history(rows)
 
@@ -326,13 +328,17 @@ class Store(ledger_store.LedgerOps):
                     "SELECT COUNT(*) FROM prints WHERE state != 'running'").fetchone()[0]
                 overflow = max(0, count - self.max_entries)
                 if overflow:
+                    # Oldest print time first, not seq: a re-imported row gets a
+                    # new seq, so seq would keep a stale old print and drop a
+                    # newer one. Rows without a time go last, matching load_history.
+                    oldest = ("SELECT seq FROM prints WHERE state != 'running' "
+                              "ORDER BY ended_at IS NULL, ended_at, seq LIMIT ?")
                     rows = conn.execute(
                         "SELECT data FROM prints WHERE state != 'running' "
-                        "ORDER BY seq LIMIT ?", (overflow,)).fetchall()
-                    conn.execute(
-                        "DELETE FROM prints WHERE seq IN "
-                        "(SELECT seq FROM prints WHERE state != 'running' "
-                        "ORDER BY seq LIMIT ?)", (overflow,))
+                        "AND seq IN (" + oldest + ") ORDER BY ended_at IS NULL, ended_at, seq",
+                        (overflow,)).fetchall()
+                    conn.execute("DELETE FROM prints WHERE seq IN (" + oldest + ")",
+                                 (overflow,))
                     dropped = [json.loads(data) for (data,) in rows]
         return dropped
 

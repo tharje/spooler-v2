@@ -127,6 +127,36 @@ def test_a_reimport_keeps_the_newest_prints_by_time_not_insertion_order(monkeypa
     assert [e["id"] for e in _restarted().load_history()] == ["b" * 32, "c" * 32]
 
 
+def test_a_rerun_import_then_append_evicts_and_orders_by_print_time(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 3)
+    persistence.append_history({"id": "b" * 32, "timestamp": "2026-10-06T09:00:00"})
+    persistence.append_history({"id": "c" * 32, "timestamp": "2026-10-07T09:00:00"})
+
+    # A stale older print comes back from 2.x's history.json.
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"id": "a" * 32, "timestamp": "2026-10-01T09:00:00"},
+    ]))
+    restarted = _restarted()
+
+    # A new print then goes over the cap: the oldest by print time (A) must
+    # be evicted, not B just because A's row has the newest seq.
+    restarted.append_history({"id": "d" * 32, "timestamp": "2026-10-08T09:00:00"})
+
+    assert [e["id"] for e in restarted.load_history()] == ["b" * 32, "c" * 32, "d" * 32]
+    assert [e["id"] for e in restarted.recent_history(3)] == ["d" * 32, "c" * 32, "b" * 32]
+
+
+def test_print_time_order_puts_entries_without_a_time_last():
+    persistence.append_history({"id": "a" * 32, "filename": "a.gcode"})
+    persistence.append_history({"id": "b" * 32, "filename": "b.gcode",
+                                "timestamp": "2026-10-06T09:00:00"})
+    persistence.append_history({"id": "c" * 32, "filename": "c.gcode"})
+
+    assert [e["id"] for e in persistence.load_history()] == ["b" * 32, "a" * 32, "c" * 32]
+    assert [e["id"] for e in persistence.get_store().recent_history(3)] == [
+        "b" * 32, "c" * 32, "a" * 32]
+
+
 def test_rewriting_an_unchanged_file_does_not_import_again():
     persistence.HISTORY_FILE.write_text(json.dumps([{"id": "a" * 32}]))
     store_ = persistence.get_store()
@@ -741,6 +771,11 @@ def test_a_version_4_store_gains_the_ledger_job_id(tmp_path):
                 id TEXT NOT NULL UNIQUE,
                 printer_id TEXT,
                 state TEXT NOT NULL DEFAULT 'finished',
+                ended_at REAL,
+                result TEXT,
+                filename TEXT,
+                reference TEXT,
+                material TEXT,
                 data TEXT NOT NULL
             );
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
