@@ -15,9 +15,9 @@ The printers Spooler supports, what each printer's card shows, and what you can 
 | Klipper (Moonraker) | Moonraker's HTTP API (port 7125) | Experimental |
 | Prusa (PrusaLink) | PrusaLink's HTTP API | Experimental |
 
-**Experimental** means status, the file list and the basic controls work, but they haven't been tested on many real printers, and some features are missing. [Getting started](getting-started.md#add-your-printers) shows how to add each type. [Plugins](plugins.md) can add more printer types.
+**Experimental** means status, the file list and the basic controls work, but they haven't been tested on many real printers, and some features are missing. [Getting started](getting-started.md#add-your-printers) shows how to add each type.
 
-Not every printer can do everything. Each printer type tells Spooler what it supports, and a button only shows when the printer can do what it does. For example, the speed control only shows for the Centauri Carbon printers, and the advanced control only for the CC2.
+Not every printer can do everything. Each printer type tells Spooler what it supports, and a button only shows when the printer can do what it does. For example, the speed control and the advanced control only show for the Centauri Carbon printers, and the calibration tools only for the CC2.
 
 ## The printer card
 
@@ -75,7 +75,7 @@ On a **CC2**, a file sent straight from the slicer to the printer is read back b
 
 ## Advanced control *(off)* {#advanced-control}
 
-Direct control of the printer's heaters, fans and motors. It's for the CC2 for now.
+Direct control of the printer's heaters, fans and motors, on the CC1 and the CC2. Calibration is on the CC2 only.
 
 To use it, switch on **Advanced control** under **Settings → Features**, and give the roles that need it the **Advanced control** permission (Admin has it). Printers that support it then get an **Advanced control** button (a sliders icon) on their card.
 
@@ -84,9 +84,9 @@ To use it, switch on **Advanced control** under **Settings → Features**, and g
 The first time, Spooler warns that you are controlling the printer directly. Tick **Don't show this again** to skip the warning on that device. The panel shows the nozzle and bed temperature at the top and has these tabs:
 
 - **Heat**: PLA, PETG and ABS presets, a target for the nozzle and the bed, and **Turn off all heating**.
-- **Fans**: part cooling, auxiliary and chamber fan, each with a slider, a number field and Off. The chamber fan can't be changed while printing.
+- **Fans**: part cooling, auxiliary and chamber fan, each with a slider, a number field and Off. On the CC2, the chamber fan can't be changed while printing.
 - **Move**: jog X, Y and Z in steps of 0.1, 1 or 10 mm, and home the axes. Locked while the printer is printing or paused.
-- **Calibrate**: auto levelling, PID calibration of the nozzle (choose 150–280 °C, ideally the temperature you print at most) and the resonance test (input shaper; keep the bed clear). Only when the printer isn't printing.
+- **Calibrate** (CC2): auto levelling, PID calibration of the nozzle (choose 150–280 °C, ideally the temperature you print at most) and the resonance test (input shaper; keep the bed clear). Only when the printer isn't printing.
 - **Log**: who sent which command, when, and whether it worked.
 
 :::caution[Calibration results]
