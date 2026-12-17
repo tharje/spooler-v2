@@ -361,6 +361,25 @@ def test_printer_names_stay_readable_locally_and_are_redacted_in_the_share_bundl
     assert rec["payload"]["text"] == "CC2 heater warm"
 
 
+def test_share_bundle_redacts_printer_names_in_manifest_session_note(monkeypatch):
+    from printers.cc1 import CC1Connection
+
+    forensics.reset()
+    monkeypatch.setattr(state, "printers", {"p1": CC1Connection("p1", "192.0.2.10", "CC2")})
+    session = forensics.start_session(note="Check CC2 slot map", printer_id="p1")
+    forensics.stop_session(session["id"])
+
+    share = _bundle(forensics.export_bundle(session["id"], include_raw=False))
+    manifest = json.loads(share["manifest.json"])
+    assert "CC2" not in manifest["session"]["note"]
+    assert "<redacted>" in manifest["session"]["note"]
+    assert "CC2" not in share["notes.md"].decode()
+
+    full = _bundle(forensics.export_bundle(session["id"], include_raw=True))
+    manifest = json.loads(full["manifest.json"])
+    assert manifest["session"]["note"] == "Check CC2 slot map"
+
+
 def test_http_start_defaults_to_no_raw_frames(monkeypatch):
     forensics.reset()
     status, body = _call(monkeypatch, "POST", "/api/forensics/start",
