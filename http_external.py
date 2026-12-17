@@ -79,6 +79,40 @@ class ExternalRoutesMixin(HandlerBase):
         self._ledger_changed()
         self._json({"ok": True})
 
+    def _handle_rotate_api_token(self):
+        self._read_body()
+        path = self.path.split("?")[0]
+        token_id = urllib.parse.unquote(
+            path[len("/api/api-tokens/"):-len("/rotate")])
+        if not token_id or "/" in token_id:
+            self._json({"error": "No such key"}, 404)
+            return
+        record = api_tokens.get_token(token_id)
+        if record is None:
+            self._json({"error": "No such key"}, 404)
+            return
+        if not all(has_permission(self, p) for p in api_tokens.scopes_of(record)):
+            self._json({"error": "You can't make a key that does more than you may do"}, 403)
+            return
+        allowed = self._token_printer_scope()
+        old_printers = record.get("printers")
+        if allowed != users.ALL_PRINTERS and (
+                old_printers in (None, users.ALL_PRINTERS)
+                or not isinstance(old_printers, (list, tuple))
+                or any(str(p) not in allowed for p in old_printers)):
+            self._json({"error": "You can't make a key that does more than you may do"}, 403)
+            return
+        try:
+            result = api_tokens.rotate(token_id)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        if result is None:
+            self._json({"error": "No such key"}, 404)
+            return
+        key, new, old = result
+        self._json({"key": key, "token": new, "previous": old})
+
     def _handle_create_api_token(self):
         try:
             body = json.loads(self._read_body() or b"{}")

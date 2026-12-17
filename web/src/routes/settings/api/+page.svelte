@@ -9,13 +9,12 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { toast } from 'svelte-sonner';
-	import { Copy, KeyRound, Plus } from '@lucide/svelte';
+	import { Copy, KeyRound, Plus, RotateCw } from '@lucide/svelte';
 	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { ask } from '#lib/spooler/confirm.svelte.js';
 	import { cameraUrls, isMoonrakerKey, printerChoices } from '#lib/spooler/slicerKeys.js';
-
-	type Token = { id: string; name: string; scope: string; printers?: string[] | '*' | null; hint: string; created: string; last_used?: string | null };
+	import { rotatedTokens, type ApiKey as Token } from '#lib/spooler/apiKeys.js';
 	const SCOPES = [
 		['read', 'Read only'],
 		['write', 'Read + change reference numbers'],
@@ -75,6 +74,16 @@
 		};
 		const [feature, why] = needs[scope] ?? ['external_api', 'API access is still switched off above'];
 		if (!live.enabled(feature)) toast.error(`The key is created, but ${why}`);
+	}
+
+	async function rotate(t: Token) {
+		if (!(await ask({ title: `Rotate "${t.name}"?`, description: 'A new key is shown once now. The old key keeps working for 24 hours so you can update the program, then stops.', action: 'Rotate' }))) return;
+		const r = await fetch(`/api/api-tokens/${encodeURIComponent(t.id)}/rotate`, { method: 'POST' }).catch(() => null);
+		const d = await r?.json().catch(() => ({}));
+		if (!r?.ok) return toast.error(d?.error || 'Could not rotate the key');
+		tokens = rotatedTokens(tokens, t.id, d.previous, d.token);
+		created = { key: d.key, token: d.token, scope: d.token.scope };
+		toast('Key rotated — copy the new key now');
 	}
 
 	async function revoke(t: Token) {
@@ -151,9 +160,12 @@
 					<KeyRound class="text-muted-foreground size-4 shrink-0" />
 					<div class="min-w-0 flex-1">
 						<div class="text-sm font-medium">{t.name}</div>
-						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? t.scope} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}</div>
+						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? t.scope} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}{#if t.expires_at}<span class="text-warning">{' · '}expires {when(t.expires_at)}</span>{/if}</div>
 					</div>
-					<Button size="sm" variant="secondary" onclick={() => revoke(t)}>Revoke</Button>
+					<div class="flex shrink-0 gap-2">
+						<Button size="sm" variant="secondary" onclick={() => rotate(t)}><RotateCw />Rotate</Button>
+						<Button size="sm" variant="secondary" onclick={() => revoke(t)}>Revoke</Button>
+					</div>
 				</div>
 			{:else}
 				<p class="text-muted-foreground px-4 py-6 text-sm">No keys yet.</p>

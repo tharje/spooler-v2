@@ -1070,6 +1070,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         elif self.path == "/api/api-tokens":
             if self._require("apitokens.manage"):
                 self._handle_create_api_token()
+        elif self.path.split("?")[0].startswith("/api/api-tokens/") \
+                and self.path.split("?")[0].endswith("/rotate"):
+            if self._require("apitokens.manage"):
+                self._handle_rotate_api_token()
         elif self.path.startswith("/api/spoolman-ledger/") and self.path.endswith("/retry"):
             if self._require("filament.manage"):
                 self._handle_ledger_action("retry")
