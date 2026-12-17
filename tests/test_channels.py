@@ -98,7 +98,7 @@ class QueuePrinter:
     def _tray_spool(self):
         return None
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None, leveling=None):
         self._pending_started_by = started_by
         self.pending = (owner, job_id, labels)
 

@@ -11,6 +11,8 @@ export type QueuePrinter = {
 	state?: string;
 	connected?: boolean;
 	time_remaining?: number;
+	/** How long it takes to get ready before its own clock starts (#315). */
+	warmup?: { any: number | null; finish_in_s: number | null } | null;
 };
 type Printers = Record<string, QueuePrinter>;
 
@@ -74,7 +76,7 @@ export type Schedule = {
 const BUSY = ['preparing', 'printing', 'pausing', 'paused', 'stopping'];
 
 /** When each job still in the queue should be done, if the printers work
- *  through it in order with no time between prints. A busy printer is free
+ *  through it in order with no time between prints but each one's warm-up. A busy printer is free
  *  when its print is; a job several printers could take goes to the one free
  *  first; offline printers take nothing. Times in ms. A job with no print
  *  time has no end, and every job after it on that printer is unsure. */
@@ -83,7 +85,8 @@ export function queueSchedule(jobs: QueueJob[], printers: Printers, now: number)
 	const out: Schedule = { jobs: {}, printers: {} };
 	for (const p of Object.values(printers)) {
 		if (p.connected === false || p.state === 'offline') continue;
-		const left = BUSY.includes(p.state ?? '') ? p.time_remaining || 0 : 0;
+		// Still getting ready: the rest of that and the whole print (#315).
+		const left = BUSY.includes(p.state ?? '') ? (p.warmup?.finish_in_s ?? p.time_remaining ?? 0) : 0;
 		free[p.id] = now + left * 1000;
 		out.printers[p.id] = { count: 0, secs: 0, end: free[p.id], unsure: false };
 	}
@@ -100,7 +103,10 @@ export function queueSchedule(jobs: QueueJob[], printers: Printers, now: number)
 		const usable = ids.filter((id) => free[id] != null);
 		if (!usable.length) continue;
 		const pid = usable.reduce((a, b) => (free[b] < free[a] ? b : a));
-		const secs = (j.print_info?.print_time || 0) * (j.quantity || 1);
+		// Each copy also waits for the printer to get ready; which levelling a later
+		// start will ask for is not known yet, so all its prints count (#315).
+		const print = j.print_info?.print_time || 0;
+		const secs = print ? (print + (printers[pid]?.warmup?.any ?? 0)) * (j.quantity || 1) : 0;
 		const sum = out.printers[pid];
 		sum.count += 1;
 		if (!secs) sum.unsure = true;

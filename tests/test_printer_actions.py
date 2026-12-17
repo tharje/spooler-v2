@@ -35,8 +35,9 @@ class FakePrinter:
         self.started.append((filename, print_opts))
         return True
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None, leveling=None):
         self._pending_started_by = started_by
+        self._pending_leveling = leveling
         self.pending = (owner, job_id, labels)
 
     def clear_pending_print(self):
@@ -141,3 +142,14 @@ async def test_ws_handler_routes_and_reports_errors(monkeypatch):
 
     await ws_handler.handle_browser_message(WS(), json.dumps({"action": "pause", "printer_id": "p1"}))
     assert sent == [{"type": "error", "message": pa.ERR_NOT_CONNECTED}]
+
+
+async def test_start_print_hands_the_levelling_choice_to_the_print():
+    # #315: the print_started event carries it, so the warm-up knows the kind of start.
+    p = FakePrinter()
+    await pa.start_print(p, "a.gcode", {"leveling": True}, permissions=PERMS)
+    assert p._pending_leveling is True
+    await pa.start_print(p, "a.gcode", {"leveling": False}, permissions=PERMS)
+    assert p._pending_leveling is False
+    await pa.start_print(p, "a.gcode", permissions=PERMS)
+    assert p._pending_leveling is None

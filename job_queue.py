@@ -19,6 +19,7 @@ Layout: DATA_DIR/queue/<job id>.gcode (the file, "upload" jobs only) and
 queue.json (the job list, in the same shape list_jobs() returns).
 """
 
+from dataclasses import dataclass
 import asyncio
 import contextlib
 import json
@@ -338,34 +339,155 @@ def shortfall_at_start(meta: dict, need_g, printer_name: str, spools: list) -> s
     against the loaded spools of its material with a close colour (the Canvas
     auto-link's rule), tools of the same colour together. A tool no loaded spool
     matches is not guessed at. Pure."""
+    return _shortfall(meta, need_g, printer_name, spools, 1.0, "this print")
+
+
+def _shortfall(meta: dict, need_g, printer_name: str, spools: list, share: float, what: str) -> str | None:
+    """shortfall_at_start for `share` of need_g and of each colour's grams (1.0 the whole print)."""
     info = print_info(meta)
     tools = [t for t in info["color_map"] if t.get("g")]
     if len(tools) > 1:
-        return _short_colours(tools, printer_name, spools)
+        return _short_colours([dict(t, g=float(t["g"]) * share) for t in tools], printer_name, spools, what)
     wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
                              "print_info": info})
     if len(wanted) > 1:
         return None
     if wanted and not any(_same_material(sp.get("material"), wanted[0]) for sp in spools):
         return None
-    return _too_little(need_g, wanted, printer_name, spools, "this print")
+    return _too_little(need_g * share if need_g else need_g, wanted, printer_name, spools, what)
 
 
-def _short_colours(tools: list, printer_name: str, spools: list) -> str | None:
+def _short_colours(tools: list, printer_name: str, spools: list, what: str) -> str | None:
     """shortfall_at_start for a multicolour print: one clause per short colour."""
-    from canvas_autolink import near_match
     need: dict = {}         # the matching spools' indexes -> grams the tools need from them
+    for matching, tool in _colour_groups(tools, spools):
+        need[matching] = need.get(matching, 0) + float(tool["g"])
+    short = []
+    for matching, grams in need.items():
+        msg = _too_little(grams, [], printer_name, [spools[i] for i in matching], what)
+        if msg:
+            short.append(msg.removeprefix("Too little filament: ").removesuffix("."))
+    return f"Too little filament: {'; '.join(short)}." if short else None
+
+
+def _colour_groups(tools: list, spools: list) -> list:
+    """(indexes of the loaded spools a tool can draw from, tool) for each tool
+    some loaded spool matches: its material with a close colour."""
+    from canvas_autolink import near_match
+    groups = []
     for tool in tools:
         matching = tuple(i for i, sp in enumerate(spools)
                          if near_match({"material": tool.get("name"), "color": tool.get("color")}, sp))
         if matching:
-            need[matching] = need.get(matching, 0) + float(tool["g"])
-    short = []
-    for matching, grams in need.items():
-        msg = _too_little(grams, [], printer_name, [spools[i] for i in matching], "this print")
-        if msg:
-            short.append(msg.removeprefix("Too little filament: ").removesuffix("."))
-    return f"Too little filament: {'; '.join(short)}." if short else None
+            groups.append((matching, tool))
+    return groups
+
+
+@dataclass
+class SpoolSeen:
+    """A loaded spool as a running print first met it (#148)."""
+    weight: float | None    # Spoolman's remaining_g then: it doesn't move again until the print ends
+    used_at: float          # what the print had used by then; it is charged only for use after
+    from_start: bool        # loaded when Spooler first looked at the print
+
+
+def note_spools(seen: dict, spools: list, used_g: float) -> dict:
+    """The ledger of spools for a running print after a look at the loaded
+    spools (#148): {spool id: SpoolSeen}. On the first look (seen empty) the
+    spools are taken as loaded from the start. A spool met later (swapped in)
+    is charged from now. A spool whose Spoolman weight changed was edited or
+    relinked: weighed again, and charged from now. A spool gone is dropped. Pure."""
+    first = not seen
+    out = {}
+    for sp in spools:
+        sid, weight = sp.get("id"), sp.get("remaining_g")
+        was = seen.get(sid)
+        if was is not None and was.weight == weight:
+            out[sid] = was
+        else:
+            out[sid] = SpoolSeen(weight, 0.0 if first else float(used_g or 0), first)
+    return out
+
+
+def _charges(meta: dict, spools: list) -> list:
+    """(index of a loaded spool, its share of what the print uses) for each
+    spool that alone can feed its material, or its colour in a multicolour
+    print. With two that could, which one fed the print can't be told."""
+    info = print_info(meta)
+    tools = [t for t in info["color_map"] if t.get("g")]
+    if len(tools) > 1:
+        total = sum(float(t["g"]) for t in tools)
+        share: dict = {}
+        for matching, tool in _colour_groups(tools, spools):
+            if len(matching) == 1:
+                share[matching[0]] = share.get(matching[0], 0.0) + float(tool["g"]) / total
+        return list(share.items())
+    wanted = _job_materials({"material": None, "gcode_filament_type": first_value(meta, "filament_type"),
+                             "print_info": info})
+    if len(wanted) > 1:
+        return []
+    fitting = [i for i, sp in enumerate(spools) if not wanted or _same_material(sp.get("material"), wanted[0])]
+    return [(fitting[0], 1.0)] if len(fitting) == 1 else []
+
+
+def spools_left_now(meta: dict, used_g, spools: list, seen: dict) -> list:
+    """The loaded spools with remaining_g as it is now, during a print (#148):
+    Spoolman's weight less the spool's share of what the print used since the
+    spool was met (note_spools). used_g is the printer's own extrusion counter
+    in grams, so this needs no slicer figure. Never below 0. Pure."""
+    left = [dict(sp) for sp in spools]
+    for i, share in _charges(meta, spools):
+        sp, met = left[i], seen.get(spools[i].get("id"))
+        if met is None or sp.get("remaining_g") is None:
+            continue
+        sp["remaining_g"] = max(0.0, sp["remaining_g"] - share * max(0.0, float(used_g or 0) - met.used_at))
+    return left
+
+
+PROJECT_FROM = 10       # % done before the pace so far is trusted to say what the rest will use
+
+
+def rest_of_print_g(need_g, used_g, progress) -> float | None:
+    """What the rest of a running print will use, in grams: the larger of the
+    slicer's plan for the part not yet printed and what the rest takes at the
+    pace so far (once PROJECT_FROM % is done). None when neither is known. Pure."""
+    p = min(max(float(progress or 0), 0.0), 100.0) / 100
+    planned = float(need_g) * (1 - p) if need_g and need_g > 0 else None
+    projected = (float(used_g) * (1 - p) / p
+                 if used_g and p * 100 >= PROJECT_FROM else None)
+    known = [g for g in (planned, projected) if g is not None]
+    return max(known) if known else None
+
+
+def shortfall_mid_print(meta: dict, need_g, used_g, progress, printer_name: str, spools_now: list) -> str | None:
+    """shortfall_at_start for the rest of a running print (#148), weighed
+    against what the spools have left now (spools_left_now). The rest is
+    rest_of_print_g, so a print that uses more than it planned is caught as it
+    happens. A multicolour print is weighed per colour, each its planned share
+    of the rest. None when it can't be told. Pure."""
+    rest = rest_of_print_g(need_g, used_g, progress)
+    if not rest or rest <= 0:
+        return None
+    tools_g = sum(float(t["g"]) for t in print_info(meta)["color_map"] if t.get("g"))
+    whole = float(need_g) if need_g and need_g > 0 else (tools_g or rest)
+    return _shortfall(meta, whole, printer_name, spools_now, rest / whole, "the rest of this print")
+
+
+def spools_gone_low(seen: dict, spools_now: list, threshold: float) -> list:
+    """The spools (as in spools_now) at or under the spool_low threshold now
+    (#148), but not one that was already under it when the print started: its
+    warning came at the end of the print that took it there. A spool met later
+    in the print (swapped in, or its weight edited) is named even when it came
+    in under the threshold. Pure."""
+    low = []
+    for sp in spools_now:
+        met, now = seen.get(sp.get("id")), sp.get("remaining_g")
+        if met is None or now is None or now > threshold:
+            continue
+        if met.from_start and met.weight is not None and met.weight <= threshold:
+            continue
+        low.append(sp)
+    return low
 
 
 def check_print_start(printer, filename: str, need_g) -> str | None:
@@ -996,7 +1118,8 @@ def clean_print_opts(raw) -> dict | None:
 
 async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
                                 job_id: str | None = None, started_by: str | None = None, *,
-                                permissions: set[str] | frozenset[str]) -> dict:
+                                permissions: set[str] | frozenset[str],
+                                source: str = "queue") -> dict:
     """The user has cleared the plate and pressed the button on the card:
     actually upload this printer's assigned job and start it (or job_id, a waiting job
     picked further down, see _take_instead), with the options picked in
@@ -1004,7 +1127,8 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
     the job is "printing" until the printer says the print is over (print_ended).
     If more copies are left, the one started gets its own "printing" entry and the
     job goes back to "queued" for the next time this or another matching printer is free. On failure the job stays "assigned" so the button can be
-    pressed again."""
+    pressed again. `source` is what the plugins' print-start check is told:
+    "queue" for the card's button, "scheduled" for a planned start (#313)."""
     printer = state.printers.get(printer_id)
     if printer is None:
         raise QueueError("Printer not found.")
@@ -1021,13 +1145,16 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         run_id = uuid.uuid4().hex if job["quantity"] > 1 else job["id"]
         labels = planned_labels(job)
     reason = await plugin_checks.check_print_start(
-        printer_id=printer_id, source="queue", job_id=job["id"], permissions=permissions)
+        printer_id=printer_id, source=source, job_id=job["id"], permissions=permissions)
     if reason is not None:
         raise QueueError(reason)
     # Carry the job, its owner, who pressed start (when not who queued it) and
     # its planned labels into the print as one handoff: the record has them
     # from its start, so the entry it becomes needs nothing copied onto it (#240).
-    printer.set_pending_print(job.get("owner"), run_id, labels, started_by=started_by or None)
+    # The levelling the start dialog chose times the warm-up (#315); None when the file starts itself.
+    printer.set_pending_print(
+        job.get("owner"), run_id, labels, started_by=started_by or None,
+        leveling=bool(print_opts.get("leveling")) if isinstance(print_opts, dict) else None)
     ok = False
     try:
         if job.get("source") == "printer_file":

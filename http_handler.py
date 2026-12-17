@@ -247,9 +247,42 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         self._json({"error": "forbidden", "need": perm}, 403)
         return False
 
+    # The API key reading a camera or snapshot (#149), set by _camera_gate on
+    # this request only; None everywhere else.
+    _camera_key: dict | None = None
+
+    def _camera_gate(self) -> bool:
+        """The camera and snapshot reads' login check: a browser session as
+        before, or an API key with `view` as the Basic password (#149). Sends
+        the refusal and returns False otherwise."""
+        reader = auth.camera_reader(self)
+        if reader.kind == "refused":
+            if reader.status == 429:
+                self._json({"error": "Too many failed attempts, try again later"}, 429)
+                return False
+            body = json.dumps({"error": "Unauthorized"}).encode()
+            self._record_server_error(401)
+            self.send_response(401)
+            if reader.challenge:
+                self.send_header("WWW-Authenticate", 'Basic realm="Spooler"')
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+        if reader.kind == "key":
+            if not api_tokens.has_scope(reader.key or {}, "view"):
+                self._json({"error": "This key can't read cameras: make one with the scope 'read'"}, 403)
+                return False
+            self._camera_key = reader.key
+        return True
+
     def _can_see_printer(self, printer_id: str) -> bool:
         """Whether the signed-in user is allowed to see/act on this printer.
-        Login off or no bound identity (single-admin/tests) → yes."""
+        Login off or no bound identity (single-admin/tests) → yes. A camera
+        read by API key (#149): the key's own printer set."""
+        if self._camera_key is not None:
+            return api_tokens.covers(self._camera_key, printer_id)
         if not AUTH_ENABLED:
             return True
         user = current_user(self)
@@ -494,12 +527,12 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         if self.path.startswith("/api/snapshot/"):
             # The id is a print's history id, not a printer id: the handler
             # resolves it and checks whether its printer is visible.
-            if self._check_auth():
+            if self._camera_gate():
                 self._handle_snapshot()
             return
         if self.path.startswith("/api/camera/"):
             pid = urllib.parse.unquote(self.path[len("/api/camera/"):].split("?")[0])
-            if self._check_auth() and self._require_printer(pid):
+            if self._camera_gate() and self._require_printer(pid):
                 self._proxy_camera()
             return
         # Auth-exempt routes
@@ -935,6 +968,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             if self._require("maintenance"):
                 self._handle_service_delete()
             return
+        if self.path.startswith("/api/planned/"):
+            if self._require("print.start"):
+                self._handle_planned("DELETE")
+            return
         if self.path.startswith("/api/queue/"):
             self._handle_queue_delete()
             return
@@ -1086,6 +1123,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         elif self.path.startswith("/api/queue/") and self.path.endswith("/confirm"):
             if self._require("print.start"):
                 self._handle_queue_confirm()
+        elif self.path.startswith("/api/planned/"):
+            if self._require("print.start"):
+                self._handle_planned("POST")
         elif self.path == "/api/requests":
             self._handle_requests_create()
         elif self.path.startswith("/api/requests/") and self.path.split("?")[0].endswith("/files"):

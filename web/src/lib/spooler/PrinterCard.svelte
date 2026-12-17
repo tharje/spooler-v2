@@ -4,7 +4,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
-	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb } from '@lucide/svelte';
+	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
@@ -12,6 +12,10 @@
 	import { service } from './service.svelte';
 	import { resolve } from '$app/paths';
 	import { ISSUES_URL } from './project';
+	import { plannedText } from './planned';
+	import { ask } from './confirm.svelte';
+	import { queueCall } from './queue-api';
+	import { toast } from 'svelte-sonner';
 	import { ago, badgeText, cameraSrc, doneAt, duration, paceText, timeLeft, faultText, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, offlineText, pauses, reasonText, shortName, singleSpool, slots, stateOf } from './view';
 	import { cameraFeed } from './camera-feed.svelte';
 
@@ -27,6 +31,8 @@
 	const camShown = $derived(cameraFeed.srcFor(cam));
 	const canvas = $derived(slots(p));
 	const single = $derived(canvas.length ? null : singleSpool(p, spools));
+	// A spool's grams during a print are Spooler's estimate (#148): marked ≈, said in words below.
+	const estimating = $derived(canvas.some((s) => s.estimated) || !!single?.estimated);
 	const used = $derived(filament(p));
 	const spoolman = $derived(live.enabled('spoolman'));
 	const openPicker = (trayId: number | null) => {
@@ -35,6 +41,18 @@
 	const done = $derived(doneAt(p));
 	// While idle, the newest finished print for this printer (history is newest first).
 	const last = $derived(lastPrint(history.list, p.id));
+	// A print planned to start later here (#313), and whether this user may call it off.
+	const planned = $derived(plannedText(p));
+	const canStart = $derived(live.perms.includes('print.start') || !live.user);
+	async function cancelPlan() {
+		if (!(await ask({ title: 'Cancel the planned start?', description: `${p.planned?.filename.split('/').pop() ?? ''} · ${planned}`, action: 'Cancel start' }))) return;
+		try {
+			await queueCall('DELETE', `/api/planned/${encodeURIComponent(p.id)}`);
+			toast('Planned start cancelled');
+		} catch (e) {
+			toast.error((e as Error).message);
+		}
+	}
 	// The same finish time without the "Done " prefix: a flag icon says it.
 	const eta = $derived(done ? done.replace(/^Done /, '') : null);
 	// How the print keeps to the slicer's plan, when the finish comes from the file (#158).
@@ -248,6 +266,15 @@
 					{/if}
 				</Card.Content>
 			{/if}
+			{#if planned}
+				<Card.Content class="border-t py-2.5">
+					<div class="flex items-center gap-2 text-sm">
+						<CalendarClock class="text-info size-4 shrink-0" aria-hidden="true" />
+						<span class="min-w-0 flex-1"><span class="font-medium">{planned}</span><span class="text-muted-foreground block truncate text-xs">{p.planned?.filename.split('/').pop()}</span></span>
+						{#if canStart}<Button size="xs" variant="secondary" aria-label="Cancel the planned start" onclick={cancelPlan}>Cancel</Button>{/if}
+					</div>
+				</Card.Content>
+			{/if}
 		</div>
 
 		<div class="detail-col">
@@ -266,7 +293,7 @@
 									onclick={() => openPicker(s.n - 1)}
 								>
 									<Reel pct={s.empty ? 0 : s.grams != null ? s.pct : null} color={s.color} label={String(s.n)} size={reelSize} />
-									<div class="w-full text-2xs font-semibold break-words">{s.material || '—'}{s.grams != null ? ` ${s.grams}g` : ''}</div>
+									<div class="w-full text-2xs font-semibold break-words">{s.material || '—'}{#if s.grams != null}{' '}{#if s.estimated}<span aria-hidden="true">≈</span><span class="sr-only">about </span>{/if}{s.grams}g{/if}</div>
 									<div class="w-full text-3xs break-words {s.ask || (s.unlinked && spoolman) ? 'text-warning font-semibold leading-tight' : 'text-muted-foreground'}">{s.name}</div>
 								</button>
 							{/each}
@@ -276,7 +303,7 @@
 							<Reel pct={single.pct} color={single.color} label="1" size={reelSize} />
 							<div class="min-w-0 text-xs leading-tight">
 								<div class="font-semibold break-words">
-									{single.material} · {single.grams} g / {single.total} g
+									{single.material} · {#if single.estimated}<span aria-hidden="true">≈ </span><span class="sr-only">about </span>{/if}{single.grams} g / {single.total} g
 									{#if single.none}<Badge variant="secondary" class="ml-1 h-4 bg-danger/20 px-1.5 text-3xs text-danger">Empty</Badge>
 									{:else if single.low}<Badge variant="secondary" class="ml-1 h-4 bg-warning/20 px-1.5 text-3xs text-warning">Low</Badge>{/if}
 								</div>
@@ -287,6 +314,9 @@
 						<button class="text-muted-foreground hover:bg-accent hover:text-foreground flex w-full items-center justify-center rounded-sm border border-dashed p-3 text-sm" onclick={() => openPicker(null)}>
 							No spool assigned · Assign
 						</button>
+					{/if}
+					{#if estimating}
+						<p class="text-muted-foreground mt-1.5 text-3xs">≈ Estimated while it prints. The real weight follows when the print ends.</p>
 					{/if}
 				</Card.Content>
 			{/if}

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from persistence import DATA_DIR
 import plugins.checks as plugin_checks
+import state
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +171,10 @@ def send(printer, local_path: Path, name: str, start: bool, owner: str | None, l
     fut = asyncio.run_coroutine_threadsafe(printer.upload_file(local_path, name, start), loop)
     try:
         ok = bool(fut.result(timeout=forward_timeout(local_path.stat().st_size) + 30))
+        if ok and not start:
+            # The printer has a new file on it: a print planned there (#313) can no
+            # longer count on the plate it was planned for.
+            state.publish("file_sent", printer_id=printer.id, data={"filename": name})
         return ok
     except TimeoutError:
         fut.cancel()

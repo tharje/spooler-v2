@@ -115,6 +115,19 @@ def test_leveling_on_its_own_still_shows_while_running(printer):
     assert printer.status["PrintInfo"]["Status"] == 20
 
 
+@pytest.mark.parametrize("sub_status", [2901, 2902])
+def test_the_canonical_state_says_the_cc2_levels_during_auto_levelling(printer, sub_status):
+    # #315/#325: warm-up timing reads "levelling" from the canonical state; the CC2's
+    # own auto-levelling sub_status is what makes it true.
+    printer.connected = True
+    printer._cc2_state["machine_status"] = {"status": 5, "sub_status": sub_status}
+    printer._apply_cc2_status()
+    assert printer.to_dict()["levelling"] is True
+    printer._cc2_state["machine_status"] = {"sub_status": 1045}      # preheating
+    printer._apply_cc2_status()
+    assert printer.to_dict()["levelling"] is False
+
+
 @pytest.mark.asyncio
 async def test_error_code_captured_from_api_response_poll_path(printer):
     # Simulates the 5s status poller's method 1003 response, which goes

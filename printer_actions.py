@@ -59,7 +59,8 @@ def _schedule_light_refresh(printer) -> None:
     _light_refresh_tasks[printer.id] = asyncio.create_task(_run_light_refresh(printer))
 
 
-def _bad_filename(filename: str) -> bool:
+def bad_filename(filename: str) -> bool:
+    """A file name that climbs out of its folder (..), refused everywhere a name comes in."""
     return ".." in filename.replace("\\", "/").split("/")
 
 
@@ -127,7 +128,7 @@ async def start_print(printer, filename, print_opts=None, *,
     filename = (filename or "").strip()
     if not filename:
         return ERR_NO_FILENAME
-    if _bad_filename(filename):
+    if bad_filename(filename):
         return ERR_BAD_FILENAME
     if not isinstance(print_opts, dict):
         print_opts = None
@@ -136,7 +137,11 @@ async def start_print(printer, filename, print_opts=None, *,
         permissions=permissions)
     if reason is not None:
         raise plugin_checks.PrintStartBlocked(reason)
-    printer.set_pending_print(owner=ACTOR.get() or None)   # who started it, for the history ("Me" page); a direct print is not a queue job
+    # who started it, for the history ("Me" page); a direct print is not a queue
+    # job; the levelling it asked for times its warm-up (#315)
+    printer.set_pending_print(
+        owner=ACTOR.get() or None,
+        leveling=bool(print_opts.get("leveling")) if print_opts else None)
     ok = False
     try:
         ok = await printer.start_print_file(filename, print_opts=print_opts)
@@ -160,7 +165,7 @@ async def delete_files(printer, files) -> str | None:
 
 async def delete_file(printer, filename) -> str | None:
     filename = (filename or "").strip()
-    if not filename or _bad_filename(filename):
+    if not filename or bad_filename(filename):
         return ERR_BAD_FILENAME
     if printer.printer_type == "cc2":
         await printer.delete_files([filename])
