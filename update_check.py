@@ -15,7 +15,7 @@ import time
 import urllib.request
 
 from features import is_enabled
-from persistence import DATA_DIR, _atomic_write, current_version
+from persistence import DATA_DIR, _atomic_write, current_version, version_channel
 from project import LATEST_RELEASE_API, RELEASES_URL, moved_notice
 
 log = logging.getLogger(__name__)
@@ -84,8 +84,9 @@ def fetch_latest(timeout: float = 10.0) -> dict | None:
 
 
 def footer_notices() -> dict:
-    """What the footer asks for: the running version, a newer release, and whether this install has to move image."""
-    return {"version": current_version(), "update": status(), "moved": moved_notice()}
+    """What the footer asks for: the running version, its build channel, a newer release, and whether this install has to move image."""
+    return {"version": current_version(), "channel": version_channel(),
+            "update": status(), "moved": moved_notice()}
 
 
 def check_now() -> None:
