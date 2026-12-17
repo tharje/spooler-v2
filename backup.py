@@ -36,7 +36,7 @@ import config
 from features import is_enabled
 import persistence
 import store
-from persistence import DATA_DIR, _atomic_write, current_version
+from persistence import DATA_DIR, current_version
 
 log = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ _SECRET_FIELDS = {"printers.json": ("access_code",)}
 
 MANIFEST_NAME = "manifest.json"
 
-_backup_lock = threading.Lock()
+_backup_lock = threading.RLock()
 
 
 def _sha256(data: bytes) -> str:
@@ -249,16 +249,6 @@ def _store_snapshot(dest_dir: Path) -> Path | None:
     return path
 
 
-def _remove_store_sidecars() -> None:
-    for suffix in ("-wal", "-shm"):
-        (DATA_DIR / (STORE_NAME + suffix)).unlink(missing_ok=True)
-
-
-def _remove_store_files() -> None:
-    _remove_store_sidecars()
-    (DATA_DIR / STORE_NAME).unlink(missing_ok=True)
-
-
 def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_files: bool = False,
                       include_plugin_secrets: bool = True) -> dict:
     """Write a backup zip to dest_path. Returns the manifest dict written.
@@ -273,7 +263,18 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
     every backup, capped at 50 MiB per plugin: an over-cap folder is left out
     of the zip (with a manifest ``skipped`` note and a warning) so one plugin
     cannot stop automatic backups or a restore.
+
+    Every way a backup is made (manual download, automatic, pre-restore)
+    takes the same lock, so a download can't mix a pre-restore database with
+    post-restore files. The lock is reentrant for the callers that hold it
+    across their own backup and replace steps.
     """
+    with _backup_lock:
+        return _create_backup_zip(dest_path, include_secrets, include_files, include_plugin_secrets)
+
+
+def _create_backup_zip(dest_path: Path, include_secrets: bool, include_files: bool,
+                       include_plugin_secrets: bool) -> dict:
     manifest: dict[str, Any] = {
         "spooler_version": current_version(),
         "created_at":      time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -426,10 +427,102 @@ def validate_backup_zip(zip_path: Path) -> dict:
     return manifest
 
 
+def _sensitive_name(name: str) -> bool:
+    """Files whose restored copy must stay owner-only: this instance's own
+    credentials/identity (auth hash, printer access codes, VAPID private key,
+    plugin settings/secrets/instance key)."""
+    return (name in BACKUP_FILES or name == PLUGIN_INSTANCE_KEY
+            or (bool(_plugin_data_name(name)) and name.split("/")[2:3] != ["files"]))
+
+
+def _stage_members(zf: zipfile.ZipFile, manifest: dict, stage: Path) -> dict[str, Path]:
+    """Copy every zip member to its own file inside the private staging folder."""
+    staged: dict[str, Path] = {}
+    for entry in manifest["files"]:
+        name = entry["name"]
+        dest = stage / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        mode = 0o600 if _sensitive_name(name) else 0o644
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "wb") as out, zf.open(name) as src:
+            for chunk in iter(lambda: src.read(1 << 20), b""):
+                out.write(chunk)
+        os.chmod(dest, mode)
+        staged[name] = dest
+    return staged
+
+
+def _spooler_json(name: str) -> bool:
+    """A JSON file Spooler itself reads/writes, not an opaque uploaded or
+    plugin file that merely happens to end in .json."""
+    if name in BACKUP_FILES:
+        return name.endswith(".json")
+    return bool(_plugin_data_name(name)) and name.split("/")[2:3] in (
+        ["settings.json"], ["secrets.json"], ["storage.json"])
+
+
+def _validate_staged_json(staged: dict[str, Path]) -> None:
+    """Refuse a backup carrying unreadable Spooler JSON before anything live changes."""
+    for name, path in staged.items():
+        if not _spooler_json(name):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise RestoreError(f"{name} could not be read: {e}") from e
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise RestoreError(f"{name} is not valid JSON: {e}") from e
+        if name in ("history.json", "spoolman_ledger.json") and not isinstance(data, list):
+            raise RestoreError(f"{name} is not a list of entries.")
+
+
+def _move_aside(dest: Path, rollback_dir: Path, name: str) -> Path | None:
+    if not (dest.exists() or dest.is_symlink()):
+        return None
+    old = rollback_dir / name
+    old.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(dest, old)
+    return old
+
+
+def _undo_restore(swaps: list[tuple[Path, Path | None]],
+                  removals: list[tuple[Path, Path]]) -> list[str]:
+    """Put every live file moved during the swap back, newest change first.
+    Returns what could not be rolled back (empty on success)."""
+    failures: list[str] = []
+    for dest, old in reversed(swaps):
+        try:
+            dest.unlink(missing_ok=True)
+            if old is not None:
+                os.replace(old, dest)
+        except OSError as e:
+            failures.append(f"{dest.name}: {e}")
+    for original, moved in reversed(removals):
+        try:
+            os.replace(moved, original)
+        except OSError as e:
+            failures.append(f"{original.name}: {e}")
+    return failures
+
+
+def _remove_stage(stage: Path) -> None:
+    try:
+        shutil.rmtree(stage)
+    except OSError as e:
+        log.error("[Backup] Could not remove the restore staging folder %s: %s", stage, e)
+
+
 def restore_from_zip(zip_path: Path) -> dict:
     """Validate, then restore. Takes its own automatic backup of the current
     state first, so a restore is itself reversible. Returns the manifest of
     the restored backup.
+
+    Members are staged in a private folder and the database is migrated and
+    imported there before anything live is replaced. The store is suspended
+    across extraction, so a print finishing during a restore waits for it and
+    lands in the restored store; any failure rolls every live file back.
     """
     manifest = validate_backup_zip(zip_path)
 
@@ -449,46 +542,65 @@ def restore_from_zip(zip_path: Path) -> dict:
         with zipfile.ZipFile(zip_path, "r") as zf:
             names = {entry["name"] for entry in manifest["files"]}
             restoring_store = STORE_NAME in names
-            # A backup from before the store has only the JSON files. Dropping
-            # the current database lets the restored history and ledger be
-            # imported instead of silently keeping newer data.
+            # A backup from before the store has only the JSON files. Rebuilding
+            # the database lets the restored history and ledger be imported
+            # instead of silently keeping newer data.
             legacy_only = not restoring_store and bool(names & {"history.json", "spoolman_ledger.json"})
-            store_tmp = DATA_DIR / (STORE_NAME + ".restoring")
-
-            # Validate the database before suspending or replacing anything: a
-            # damaged or newer file must not take the live store with it.
-            if restoring_store:
-                try:
-                    store_tmp.unlink(missing_ok=True)
-                    fd = os.open(store_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                    with os.fdopen(fd, "wb") as out, zf.open(STORE_NAME) as src:
-                        for chunk in iter(lambda: src.read(1 << 20), b""):
-                            out.write(chunk)
-                    store.check_restore_file(store_tmp)
-                except Exception as e:
-                    store_tmp.unlink(missing_ok=True)
-                    raise RestoreError(f"The backup's database is not usable: {e}") from e
-
+            needs_store = restoring_store or legacy_only
+            # An old interrupted restore may have left its staging database.
+            (DATA_DIR / (STORE_NAME + ".restoring")).unlink(missing_ok=True)
+            stage = Path(tempfile.mkdtemp(dir=DATA_DIR, prefix=".restore-"))
+            os.chmod(stage, 0o700)
+            swaps: list[tuple[Path, Path | None]] = []
+            removals: list[tuple[Path, Path]] = []
+            old_sidecars = {suffix: False for suffix in ("-wal", "-shm")}
+            rollback_dir = stage / ".rollback"
             try:
-                for entry in manifest["files"]:
-                    name = entry["name"]
-                    if name == STORE_NAME:
-                        continue          # validated above and swapped in below
+                if needs_store:
+                    # Cover extraction too: a print that finishes while a large
+                    # member is being extracted must wait, then write to the
+                    # restored store, not to the database about to be replaced.
+                    store.suspend()
+
+                staged = _stage_members(zf, manifest, stage)
+                _validate_staged_json(staged)
+
+                if restoring_store:
+                    try:
+                        store.check_restore_file(staged[STORE_NAME])
+                        store.prepare_restore_file(staged[STORE_NAME])
+                    except Exception as e:
+                        raise RestoreError(f"The backup's database is not usable: {e}") from e
+                elif legacy_only:
+                    history_src = staged.get("history.json", persistence.HISTORY_FILE)
+                    ledger_src = staged.get("spoolman_ledger.json", persistence.LEDGER_FILE)
+                    try:
+                        store.prepare_restore_file(
+                            stage / STORE_NAME, history_file=history_src, ledger_file=ledger_src,
+                            max_entries=persistence.HISTORY_MAX_ENTRIES)
+                    except Exception as e:
+                        raise RestoreError(f"The backup's database is not usable: {e}") from e
+                    staged[STORE_NAME] = stage / STORE_NAME
+
+                rollback_dir.mkdir(parents=True, exist_ok=True)
+                for name, src in staged.items():
                     dest = DATA_DIR / name        # name matched BACKUP_FILES or a strict pattern
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    if name in BACKUP_FILES or name == PLUGIN_INSTANCE_KEY or (
-                            _plugin_data_name(name) and name.split("/")[2:3] != ["files"]):
-                        # Every file here is this instance's own credentials/identity
-                        # (auth hash, printer access codes, VAPID private key, plugin
-                        # settings/secrets/instance key) -- restore must not leave any
-                        # of them world-readable, same as when they're first written.
-                        _atomic_write(dest, zf.read(name), mode=0o600)
-                    else:
-                        tmp = dest.with_name(dest.name + ".restoring")
-                        with zf.open(name) as src, open(tmp, "wb") as out:
-                            for chunk in iter(lambda: src.read(1 << 20), b""):
-                                out.write(chunk)
-                        os.replace(tmp, dest)
+                    if name == STORE_NAME:
+                        old_sidecars = {
+                            suffix: (DATA_DIR / (STORE_NAME + suffix)).exists()
+                            for suffix in ("-wal", "-shm")}
+                        for suffix, existed in old_sidecars.items():
+                            side = DATA_DIR / (STORE_NAME + suffix)
+                            if existed:
+                                moved = rollback_dir / (STORE_NAME + suffix)
+                                os.replace(side, moved)
+                                removals.append((side, moved))
+                    if _sensitive_name(name):
+                        os.chmod(src, 0o600)
+                    old = _move_aside(dest, rollback_dir, name)
+                    swaps.append((dest, old))
+                    os.replace(src, dest)
 
                 # A backup made without "Include plugin secrets" carries the
                 # encrypted secrets.json but not instance.key. Leave no current
@@ -496,32 +608,44 @@ def restore_from_zip(zip_path: Path) -> dict:
                 if (PLUGIN_INSTANCE_KEY not in names
                         and any(_plugin_data_name(n) and n.endswith("/secrets.json")
                                 for n in names)):
-                    (DATA_DIR / PLUGIN_INSTANCE_KEY).unlink(missing_ok=True)
+                    key = DATA_DIR / PLUGIN_INSTANCE_KEY
+                    if key.exists():
+                        moved = rollback_dir / PLUGIN_INSTANCE_KEY
+                        os.replace(key, moved)
+                        removals.append((key, moved))
 
-                if restoring_store or legacy_only:
-                    # Nothing may reopen the old database while its file
-                    # changes; the caller restarts the process right after.
-                    store.suspend()
-                if restoring_store:
-                    _remove_store_sidecars()
-                    os.replace(store_tmp, DATA_DIR / STORE_NAME)
-                    os.chmod(DATA_DIR / STORE_NAME, 0o600)
+                if needs_store:
                     try:
-                        store.after_restore(DATA_DIR / STORE_NAME)
+                        if restoring_store:
+                            store.after_restore(DATA_DIR / STORE_NAME)
+                        else:
+                            store.after_restore(
+                                DATA_DIR / STORE_NAME,
+                                history_file=persistence.HISTORY_FILE,
+                                ledger_file=persistence.LEDGER_FILE,
+                                max_entries=persistence.HISTORY_MAX_ENTRIES)
                     except Exception as e:
                         raise RestoreError(f"The restored database could not be opened: {e}") from e
-                elif legacy_only:
-                    _remove_store_files()
-                    store.after_restore(DATA_DIR / STORE_NAME,
-                                        history_file=persistence.HISTORY_FILE,
-                                        ledger_file=persistence.LEDGER_FILE,
-                                        max_entries=persistence.HISTORY_MAX_ENTRIES)
-            except Exception:
-                if restoring_store or legacy_only:
+            except Exception as e:
+                if needs_store:
+                    # after_restore may have opened the rejected live database
+                    # before failing; close it and keep the store suspended
+                    # until every old file is back.
+                    store.suspend()
+                failures = _undo_restore(swaps, removals)
+                if needs_store:
+                    for suffix, existed in old_sidecars.items():
+                        if not existed:
+                            (DATA_DIR / (STORE_NAME + suffix)).unlink(missing_ok=True)
                     store.resume()          # never leave the server without a store
+                if failures:
+                    log.error("[Backup] Restore rollback was incomplete: %s", "; ".join(failures))
+                    raise RestoreError(
+                        f"Restore failed and could not be fully rolled back: {'; '.join(failures)}"
+                    ) from e
                 raise
             finally:
-                store_tmp.unlink(missing_ok=True)
+                _remove_stage(stage)
 
     return manifest
 
@@ -604,8 +728,9 @@ def check_startup_backup() -> None:
         last = None
     if last is not None and last != current:
         log.info(f"[Backup] Version changed ({last} -> {current}) — backing up before any migration runs.")
-        if make_automatic_backup("pre-upgrade"):
-            cleanup_old_backups(AUTO_BACKUP_KEEP)
+        if make_automatic_backup("pre-upgrade") is None:
+            return              # leave the marker: try again at the next start
+        cleanup_old_backups(AUTO_BACKUP_KEEP)
     try:
         _VERSION_MARKER.write_text(current)
     except OSError:
@@ -626,8 +751,9 @@ def maybe_daily_backup() -> None:
         last = 0.0
     if now - last < interval_s:
         return
-    if make_automatic_backup("daily"):
-        cleanup_old_backups(AUTO_BACKUP_KEEP)
+    if make_automatic_backup("daily") is None:
+        return                  # leave the old time: try again at the next check
+    cleanup_old_backups(AUTO_BACKUP_KEEP)
     try:
         _DAILY_MARKER.write_text(str(now))
     except OSError:

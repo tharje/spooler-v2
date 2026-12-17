@@ -260,8 +260,8 @@ def load_running_by_id(print_id: str) -> tuple[str, dict] | None:
     return get_store().load_running_by_id(print_id)
 
 
-def clear_running(printer_id: str) -> None:
-    get_store().clear_running(printer_id)
+def clear_running(printer_id: str, print_id: str) -> None:
+    get_store().clear_running(printer_id, print_id)
 
 
 def import_active() -> int:

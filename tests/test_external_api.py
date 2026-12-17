@@ -141,8 +141,9 @@ def test_history_export_is_the_old_history_file(history, monkeypatch):
     assert hdrs["content-type"] == "application/json; charset=utf-8"
     assert hdrs["content-disposition"] == 'attachment; filename="history.json"'
     exported = json.loads(payload)
-    assert [e["id"] for e in exported] == [A, B]          # oldest first, like the file
-    assert exported[0]["filename"] == "benchy.gcode" and exported[0]["end_state"] == "complete"
+    assert [e["id"] for e in exported] == [B, A]          # oldest first by print time
+    assert exported[0]["filename"] == "cube.gcode" and exported[0]["end_state"] == "error"
+    assert exported[1]["filename"] == "benchy.gcode" and exported[1]["end_state"] == "complete"
     assert "seq" not in exported[0] and "state" not in exported[0]
 
 
@@ -203,7 +204,7 @@ def test_read_key_cannot_change_but_write_key_can(history):
     rk, _ = api_tokens.create("reader", "read")
     wk, _ = api_tokens.create("writer", "write")
     assert jcall("PATCH", f"/api/external/v1/history/{A}", rk, {"reference": "9"})[0] == 403
-    assert persistence.load_history()[0]["reference"] == "042"
+    assert next(e for e in persistence.load_history() if e["id"] == A)["reference"] == "042"
     s, d = jcall("PATCH", f"/api/external/v1/history/{A}", wk, {"reference": " 7-B "})
     assert s == 200 and d["reference"] == "7-B"
     assert jcall("GET", f"/api/external/v1/history/{A}", rk)[1]["reference"] == "7-B"
@@ -217,7 +218,7 @@ def test_write_key_can_only_change_the_reference(history):
     assert jcall("PATCH", f"/api/external/v1/history/{A}", wk, {"reference": "x" * 41})[0] == 400
     assert jcall("PATCH", f"/api/external/v1/history/{C}", wk, {"reference": "1"})[0] == 404
     assert jcall("PATCH", "/api/external/v1/stats", wk, {"reference": "1"})[0] == 404
-    assert persistence.load_history()[0]["filename"] == "benchy.gcode"
+    assert next(e for e in persistence.load_history() if e["id"] == A)["filename"] == "benchy.gcode"
 
 
 def test_picture_cannot_be_edited_or_deleted(history):
