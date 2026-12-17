@@ -101,3 +101,30 @@ export function slotWarnings(tools: SlotTool[], map: SlotChoice[], trays: SlotTr
 	}
 	return msgs;
 }
+
+/** Pick a Canvas slot string ("canvas:tray" or "auto") per tool.
+ *
+ * `manual` holds the user's explicit picks by tool number ("auto" included);
+ * everything else is auto-ranked. Manual picks are reserved first so an
+ * automatic choice for another tool never steals a slot the user picked.
+ * Recompute this when trays/file info change without losing manual choices. */
+export function slotChoices(tools: SlotTool[], trays: SlotTray[], manual: Record<string, string> = {}): string[] {
+	const valid = new Set(trays.map((tr) => `${tr.canvas_id}:${tr.tray_id}`));
+	const out = tools.map((tool) => {
+		const saved = manual[String(tool.t)];
+		if (saved === 'auto') return 'auto';
+		return saved && valid.has(saved) ? saved : '';
+	});
+	const used = new Set(out.filter((v) => v && v !== 'auto'));
+	tools.forEach((tool, i) => {
+		if (out[i]) return;
+		const ranked = trays.map((tr) => ({ tr, d: slotFit(tool, tr) })).sort((a, b) => a.d - b.d);
+		const pick = (ranked.find((r) => !used.has(`${r.tr.canvas_id}:${r.tr.tray_id}`)) ?? ranked[0])?.tr;
+		if (pick) {
+			const key = `${pick.canvas_id}:${pick.tray_id}`;
+			out[i] = key;
+			used.add(key);
+		} else out[i] = 'auto';
+	});
+	return out;
+}

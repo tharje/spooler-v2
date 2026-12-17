@@ -3,7 +3,7 @@
 	// leveling (CC1/CC2), and on a CC2 with a Canvas which slot feeds each tool.
 	// Like openPrintOpts() in the previous interface: for a file on the printer
 	// (live.printFile), or for a queue job ready on its printer (live.printJob).
-	import { slotFit, slotWarnings, type SlotChoice, type SlotTool, type SlotTray } from './slots';
+	import { slotChoices, slotWarnings, type SlotChoice, type SlotTool, type SlotTray } from './slots';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
@@ -105,25 +105,35 @@
 	let tools = $state<SlotTool[]>([]);
 	let noColours = $state(false);
 	let choice = $state<string[]>([]); // "canvas:tray" or "auto", per tool
+	// Explicit picks by tool number ("auto" included). Kept across status/file_info
+	// refreshes; cleared only when the dialog opens on another file/printer.
+	let manual = $state<Record<string, string>>({});
+	let lastFileKey = '';
 	$effect(() => {
 		// Rebuilt when the dialog opens, and when file_info brings colours the list didn't have.
 		const map = (f?.color_map?.length ? f.color_map : info?.color_map) ?? [];
+		const fileKey = `${printerId ?? ''}|${f?.path ?? f?.name ?? ''}`;
+		const keptManual = fileKey === lastFileKey ? manual : {};
+		if (fileKey !== lastFileKey) {
+			lastFileKey = fileKey;
+			manual = {};
+		}
 		let list: SlotTool[] = map.filter((e) => e && Number.isInteger(e.t)).sort((a, b) => a.t - b.t).map((e) => ({ t: e.t, color: e.color ?? '', name: e.name ?? '' }));
 		noColours = !list.length;
 		// No colours for this file: still offer one choice, left on Auto, so nothing changes unless you pick a slot.
 		if (noColours) list = [{ t: 0, color: '', name: '' }];
-		const used = new Set<number>();
-		choice = list.map((tool) => {
-			if (noColours || !trays.length) return 'auto';
-			const ranked = trays
-				.map((tr) => ({ tr, d: slotFit(tool, tr) }))
-				.sort((a, b) => a.d - b.d);
-			const pick = (ranked.find((r) => !used.has(r.tr.tray_id)) ?? ranked[0]).tr;
-			used.add(pick.tray_id);
-			return `${pick.canvas_id}:${pick.tray_id}`;
-		});
+		choice = noColours || !trays.length
+			? list.map(() => 'auto')
+			: slotChoices(list, trays, keptManual);
 		tools = list;
 	});
+	function pick(i: number, value: string) {
+		const tool = tools[i];
+		if (!tool) return;
+		const key = String(tool.t);
+		manual = { ...manual, [key]: value };
+		choice[i] = value;
+	}
 	// null unless every tool has a slot: the printer prints from slot 1 on a partial map.
 	const slotMap = $derived.by<SlotChoice[] | null>(() => {
 		if (!tools.length || choice.some((c) => !c || c === 'auto')) return null;
@@ -237,11 +247,11 @@
 								{@const wrong = !!(tool.name && tr.type && tool.name !== tr.type)}
 								<Button size="sm" variant={choice[i] === v ? 'default' : 'secondary'} class={wrong ? 'ring-1 ring-warning/60' : ''} aria-pressed={choice[i] === v}
 									aria-label="Slot {tr.tray_id + 1}, {tr.type || 'unknown'}{tr.label ? `, ${tr.label}` : ''}{wrong ? `, not ${tool.name}` : ''}"
-									title="Slot {tr.tray_id + 1} · {tr.type || '?'}{tr.label ? ' · ' + tr.label : ''}" onclick={() => (choice[i] = v)}>
+									title="Slot {tr.tray_id + 1} · {tr.type || '?'}{tr.label ? ' · ' + tr.label : ''}" onclick={() => pick(i, v)}>
 									<span class="swatch swatch-ink grid size-4 place-items-center text-3xs" style:--swatch={tr.color || null} style:--swatch-ink={swatchInk(tr.color)}>{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
 								</Button>
 							{/each}
-							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} aria-pressed={choice[i] === 'auto'} title="Auto (printer decides)" onclick={() => (choice[i] = 'auto')}>Auto</Button>
+							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} aria-pressed={choice[i] === 'auto'} title="Auto (printer decides)" onclick={() => pick(i, 'auto')}>Auto</Button>
 						</div>
 					</div>
 				{/each}

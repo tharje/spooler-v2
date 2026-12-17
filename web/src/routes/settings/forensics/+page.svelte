@@ -75,7 +75,7 @@
 			if (!r?.ok) return toast.error(d?.error || 'Could not start capture');
 			note = '';
 			toast('Forensic capture started');
-			await refresh();
+			await Promise.all([refresh(), live.loadForensics()]);
 		} finally {
 			busy = false;
 		}
@@ -91,7 +91,7 @@
 			const d = await r?.json().catch(() => ({}));
 			if (!r?.ok) return toast.error(d?.error || 'Could not stop capture');
 			toast('Capture saved');
-			await refresh();
+			await Promise.all([refresh(), live.loadForensics()]);
 		} finally {
 			busy = false;
 		}
@@ -102,7 +102,7 @@
 			const r = await fetch(`/api/forensics/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null);
 			if (!r?.ok) return toast.error('Could not delete session');
 			toast('Session deleted');
-			await refresh();
+			await Promise.all([refresh(), live.loadForensics()]);
 		} finally {
 			busy = false;
 		}

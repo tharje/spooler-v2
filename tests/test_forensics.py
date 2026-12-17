@@ -366,3 +366,17 @@ def test_http_start_defaults_to_no_raw_frames(monkeypatch):
     status, body = _call(monkeypatch, "POST", "/api/forensics/start",
                          {"printer_id": "p1", "note": "no raw"}, visible={"p1"})
     assert status == 200 and json.loads(body)["session"]["raw"] is False
+
+
+def test_forensics_http_mutations_announce_the_capture_state(monkeypatch):
+    import http_forensics
+
+    forensics.reset()
+    calls = []
+    monkeypatch.setattr(http_forensics, "_broadcast_forensics_changed", lambda: calls.append("changed"))
+    status, body = _call(monkeypatch, "POST", "/api/forensics/start",
+                         {"printer_id": "p1", "note": "pill"}, visible={"p1"})
+    sid = json.loads(body)["session"]["id"]
+    _call(monkeypatch, "POST", "/api/forensics/stop", {"id": sid}, visible={"p1"})
+    _call(monkeypatch, "DELETE", f"/api/forensics/sessions/{sid}", visible={"p1"})
+    assert status == 200 and len(calls) == 3
