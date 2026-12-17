@@ -354,7 +354,7 @@ async def main() -> None:
         # Save the running prints' filament figures so the next start carries on from here.
         for p in list(state.printers.values()):
             try:
-                p.save_accounting_now()
+                await p.save_accounting_now()
             except Exception as e:
                 log.warning(f"[Shutdown] Could not save accounting for {p.name}: {e}")
         log.info("Shutting down.")

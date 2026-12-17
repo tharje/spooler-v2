@@ -518,6 +518,7 @@ async def test_an_edit_right_after_a_restart_is_not_replaced_by_the_saved_copy(
     assert not errors
     assert printer._acct.labels == {"reference": "2"}
     printer._save_accounting(force=True)
+    await printer._wait_accounting_saves()
     assert load_active("pid1").labels == {"reference": "2"}
 
 
@@ -566,13 +567,13 @@ def test_a_label_edit_through_the_printer_loop_saves_off_the_loop(printer, monke
         acct.observe(10.0)
         printer._acct = acct
         saved_from: list[int] = []
-        real_save = base_mod.save_active
+        real_save = base_mod.save_active_data
 
         def record_thread(printer_id, saved):
             saved_from.append(threading.get_ident())
             return real_save(printer_id, saved)
 
-        monkeypatch.setattr(base_mod, "save_active", record_thread)
+        monkeypatch.setattr(base_mod, "save_active_data", record_thread)
         assert printer.set_print_labels("q1", {"reference": "2"}) is True
         assert acct.labels == {"reference": "2"}
         assert load_active("pid1").labels == {"reference": "2"}
@@ -619,7 +620,7 @@ def test_a_label_edit_that_cannot_be_saved_is_refused_and_rolled_back(printer, m
     def full_disk(printer_id, saved):
         raise OSError("No space left on device")
 
-    monkeypatch.setattr(base_mod, "save_active", full_disk)
+    monkeypatch.setattr(base_mod, "save_active_data", full_disk)
     with pytest.raises(PrintFinishingError) as info:
         printer.set_print_labels("q1", {"reference": "2"})
 
@@ -1273,13 +1274,103 @@ async def test_a_full_disk_does_not_break_print_accounting(printer, monkeypatch,
     _set_status(printer, 3, TotalExtrusion=1000, Filename="a.gcode")
     await printer._check_print_transition()
 
-    def full_disk(pid, acct):
+    def full_disk(pid, data):
         raise OSError("No space left on device")
 
-    monkeypatch.setattr(base, "save_active", full_disk)
+    monkeypatch.setattr(base, "save_active_data", full_disk)
     printer._acct.observe(2000)
     printer._save_accounting(force=True)
+    await printer._wait_accounting_saves()
     assert "No space left" in capsys.readouterr().out
+
+
+async def test_saving_the_running_print_off_the_loop_coalesces_snapshots(printer, monkeypatch):
+    acct = PrintAccounting(current_spool=1, filename="a.gcode")
+    acct.observe(100.0)
+    printer._acct = acct
+    entered, release = threading.Event(), threading.Event()
+    writes = []
+
+    def slow_save(printer_id, data):
+        writes.append((printer_id, data["last_raw_mm"]))
+        if len(writes) == 1:
+            entered.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(base_mod, "save_active_data", slow_save)
+    started = time.monotonic()
+    printer._save_accounting(force=True)
+    assert time.monotonic() - started < 0.1          # the event loop is not blocked
+    assert await asyncio.to_thread(entered.wait, 2)
+    acct.observe(200.0)
+    printer._save_accounting(force=True)              # replaced by the next snapshot
+    acct.observe(300.0)
+    printer._save_accounting(force=True)
+    await asyncio.sleep(0)                            # still responsive while the write is stuck
+    release.set()
+    await printer._wait_accounting_saves()
+    assert writes == [("pid1", 100.0), ("pid1", 300.0)]
+
+
+@pytest.mark.asyncio
+async def test_a_finish_write_error_does_not_escape_into_the_printer_loop(
+        printer, monkeypatch, capsys):
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    real = base_mod.append_history
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(base_mod, "append_history", broken)
+    _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+    await printer._check_print_transition()           # must not raise
+    assert printer._acct is not None                  # still waiting to be recorded
+    print_id = printer._acct.print_id
+    assert printer._pending_finish is not None
+    assert state.is_print_finishing(print_id)
+    monkeypatch.setattr(base_mod, "append_history", real)
+    await printer._check_print_transition()           # the next poll retries only the write
+    assert printer._pending_finish is None
+    assert not state.is_print_finishing(print_id)
+    assert persistence.load_history()[0]["filename"] == "a.gcode"
+
+
+async def test_a_failed_accounting_save_is_retried_on_the_next_frame(printer, monkeypatch):
+    acct = PrintAccounting(current_spool=1, filename="a.gcode")
+    acct.observe(100.0)
+    printer._acct = acct
+    calls = []
+
+    def flaky(printer_id, data):
+        calls.append(data["last_raw_mm"])
+        if len(calls) == 1:
+            raise OSError("disk full")
+
+    monkeypatch.setattr(base_mod, "save_active_data", flaky)
+    printer._save_accounting(force=True)
+    await printer._wait_accounting_saves()
+    assert calls == [100.0]
+    printer._save_accounting()                        # not forced: retried straight away
+    await printer._wait_accounting_saves()
+    assert calls == [100.0, 100.0]
+
+
+@pytest.mark.asyncio
+async def test_a_finish_write_waits_out_a_restore(printer):
+    import store
+    _set_status(printer, 2, TotalExtrusion=0, Filename="a.gcode")
+    await printer._check_print_transition()
+    store.suspend()
+    try:
+        _set_status(printer, 9, TotalExtrusion=1000, Filename="a.gcode", PrintTime=600)
+        task = asyncio.create_task(printer._check_print_transition())
+        await asyncio.sleep(0.1)
+        assert not task.done()
+    finally:
+        store.resume()
+    await asyncio.wait_for(task, 5)
+    assert persistence.load_history()[0]["filename"] == "a.gcode"
 
 
 # ── the remaining machinery guards ───────────────────────────────────────────
