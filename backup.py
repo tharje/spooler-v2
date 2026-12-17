@@ -453,6 +453,13 @@ def restore_from_zip(zip_path: Path) -> dict:
             # the current database lets the restored history and ledger be
             # imported instead of silently keeping newer data.
             legacy_only = not restoring_store and bool(names & {"history.json", "spoolman_ledger.json"})
+            if legacy_only:
+                for legacy in ("history.json", "spoolman_ledger.json"):
+                    if legacy in names:
+                        try:
+                            store.validate_legacy_json(legacy, zf.read(legacy))
+                        except ValueError as e:
+                            raise RestoreError(str(e)) from e
             store_tmp = DATA_DIR / (STORE_NAME + ".restoring")
 
             # Validate the database before suspending or replacing anything: a
@@ -507,15 +514,20 @@ def restore_from_zip(zip_path: Path) -> dict:
                     os.replace(store_tmp, DATA_DIR / STORE_NAME)
                     os.chmod(DATA_DIR / STORE_NAME, 0o600)
                     try:
-                        store.after_restore(DATA_DIR / STORE_NAME)
+                        store.after_restore(DATA_DIR / STORE_NAME,
+                                            active_file=persistence.ACTIVE_FILE)
                     except Exception as e:
                         raise RestoreError(f"The restored database could not be opened: {e}") from e
                 elif legacy_only:
                     _remove_store_files()
-                    store.after_restore(DATA_DIR / STORE_NAME,
-                                        history_file=persistence.HISTORY_FILE,
-                                        ledger_file=persistence.LEDGER_FILE,
-                                        max_entries=persistence.HISTORY_MAX_ENTRIES)
+                    try:
+                        store.after_restore(DATA_DIR / STORE_NAME,
+                                            history_file=persistence.HISTORY_FILE,
+                                            ledger_file=persistence.LEDGER_FILE,
+                                            max_entries=persistence.HISTORY_MAX_ENTRIES,
+                                            active_file=persistence.ACTIVE_FILE)
+                    except Exception as e:
+                        raise RestoreError(f"The restored data could not be imported: {e}") from e
             except Exception:
                 if restoring_store or legacy_only:
                     store.resume()          # never leave the server without a store

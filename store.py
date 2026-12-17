@@ -44,6 +44,9 @@ SCHEMA_VERSION = 5
 _IMPORTED_KEY = "history_imported"
 _IMPORTED_DIGEST_KEY = "history_imported_digest"
 _ACTIVE_IMPORTED_KEY = "active_prints_imported"
+_ACTIVE_IMPORTED_DIGEST_KEY = "active_prints_imported_digest"
+_ACTIVE_IMPORTED_IDS_KEY = "active_prints_imported_ids"
+_ACTIVE_SKIP_STAT_KEY = "active_prints_skip_stat"
 _LEDGER_IMPORTED_KEY = "ledger_imported"
 _LABELS_REPAIRED_KEY = "labels_repaired"
 
@@ -443,16 +446,45 @@ class Store(ledger_store.LedgerOps):
 
     def import_active(self) -> int:
         """Import 2.x's running print once, so an upgrade mid-print keeps its
-        accounting and the filament is still deducted when the print ends."""
+        accounting and the filament is still deducted when the print ends.
+
+        Digest-gated like history.json, so a file written by a 2.x downgrade
+        after a fresh 3.x start is still picked up. Rows imported by an earlier
+        attempt are remembered; rows skipped by an id conflict keep the import
+        unmarked so the next start retries them."""
         self.open()
         with self.connection() as conn:
-            if conn.execute("SELECT 1 FROM meta WHERE key = ?",
-                            (_ACTIVE_IMPORTED_KEY,)).fetchone():
+            imported_before = conn.execute(
+                "SELECT 1 FROM meta WHERE key = ?", (_ACTIVE_IMPORTED_KEY,)).fetchone() is not None
+            raw, readable = _read_active_bytes(self.active_file)
+            if not readable:
                 return 0
-            entries = _read_active_file(self.active_file)
+            skip_stat = _meta(conn, _ACTIVE_SKIP_STAT_KEY)
+            if skip_stat is not None:
+                try:
+                    st = self.active_file.stat()
+                    if skip_stat == f"{st.st_mtime_ns}:{st.st_size}":
+                        return 0
+                except OSError:
+                    pass
+            if raw is None:
+                if not imported_before:
+                    with conn:
+                        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                                     (_ACTIVE_IMPORTED_KEY, "1"))
+                return 0
+            digest = hashlib.sha256(raw).hexdigest()
+            if imported_before and _meta(conn, _ACTIVE_IMPORTED_DIGEST_KEY) == digest:
+                return 0
+            entries = _parse_active_file(raw, self.active_file)
             if entries is None:
                 return 0
+            try:
+                prior = set(json.loads(_meta(conn, _ACTIVE_IMPORTED_IDS_KEY) or "[]"))
+            except (TypeError, json.JSONDecodeError):
+                prior = set()
             imported = 0
+            skipped = 0
             with conn:
                 for printer_id, data in entries.items():
                     if not isinstance(data, dict) or not data.get("print_id"):
@@ -463,13 +495,31 @@ class Store(ledger_store.LedgerOps):
                     if already:
                         # A 3.x running row is newer than the 2.x file.
                         continue
+                    if data["print_id"] in prior:
+                        continue
                     cur = conn.execute(
                         "INSERT OR IGNORE INTO prints(id, printer_id, state, data) "
                         "VALUES (?, ?, 'running', ?)",
                         (data["print_id"], printer_id, json.dumps(data)))
-                    imported += cur.rowcount
-                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                             (_ACTIVE_IMPORTED_KEY, "1"))
+                    if cur.rowcount == 0:
+                        skipped += 1
+                        _log.warning("[Store] Could not import running print %s for %s: "
+                                     "its id already exists; will retry next start",
+                                     data["print_id"], printer_id)
+                    else:
+                        prior.add(data["print_id"])
+                        imported += cur.rowcount
+                if skipped:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                        (_ACTIVE_IMPORTED_IDS_KEY, json.dumps(sorted(prior))))
+                else:
+                    for key, value in ((_ACTIVE_IMPORTED_KEY, "1"),
+                                       (_ACTIVE_IMPORTED_DIGEST_KEY, digest)):
+                        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                                     (key, value))
+                    conn.execute("DELETE FROM meta WHERE key IN (?, ?)",
+                                 (_ACTIVE_IMPORTED_IDS_KEY, _ACTIVE_SKIP_STAT_KEY))
             if imported:
                 _log.info("[Store] Imported the running print of %d printer(s) from %s",
                           imported, self.active_file.name)
@@ -640,26 +690,53 @@ def backup_to(db_path: Path, dest_path: Path) -> None:
 
 
 def after_restore(db_path: Path, history_file: Path | None = None,
-                  ledger_file: Path | None = None, max_entries: int = 0) -> None:
+                  ledger_file: Path | None = None, max_entries: int = 0,
+                  active_file: Path | None = None) -> None:
     """Open the restored store and prepare it for this machine.
 
     The running print in a backup belongs to the machine that made it, so it is
     dropped here. A 2.x backup has no database: it is rebuilt from the restored
-    JSON files in the same step, so no later write can win the import race."""
+    JSON files in the same step, so no later write can win the import race.
+    Corrupt legacy JSON fails the restore instead of silently leaving an empty
+    store; the local 2.x active_prints.json is marked already seen by digest."""
     global _suspended
     with _db_lock:
         _suspended = False
         conn = _open(db_path)
         if history_file is not None:
-            _ensure_imported(conn, history_file, max_entries)
+            _ensure_imported(conn, history_file, max_entries, strict=True)
         if ledger_file is not None:
-            _ensure_ledger_imported(conn, ledger_file)
+            _ensure_ledger_imported(conn, ledger_file, strict=True)
+        active_digest = None
+        active_skip_stat = None
+        if active_file is not None:
+            raw, readable = _read_active_bytes(active_file)
+            if not readable:
+                try:
+                    st = active_file.stat()
+                    active_skip_stat = f"{st.st_mtime_ns}:{st.st_size}"
+                except OSError:
+                    active_skip_stat = "unreadable"
+            elif raw is not None:
+                active_digest = hashlib.sha256(raw).hexdigest()
         with conn:
             # The backup has no running print (backups exclude it), so the
             # local 2.x active_prints.json is stale and must not be imported
             # after this restore.
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                          (_ACTIVE_IMPORTED_KEY, "1"))
+            if active_file is not None:
+                if active_digest is None:
+                    conn.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_IMPORTED_DIGEST_KEY,))
+                else:
+                    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                                 (_ACTIVE_IMPORTED_DIGEST_KEY, active_digest))
+                if active_skip_stat is None:
+                    conn.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_SKIP_STAT_KEY,))
+                else:
+                    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                                 (_ACTIVE_SKIP_STAT_KEY, active_skip_stat))
+                conn.execute("DELETE FROM meta WHERE key = ?", (_ACTIVE_IMPORTED_IDS_KEY,))
             conn.execute("DELETE FROM prints WHERE state = 'running'")
         _restore_done.set()
 
@@ -943,7 +1020,32 @@ def _meta(conn: sqlite3.Connection, key: str) -> str | None:
     return row[0] if row else None
 
 
-def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: int) -> int:
+_LEGACY_MUTABLE_FIELDS = frozenset(
+    {"id", "revision", "reference", "project", "note", "verdict", "snapshot"})
+
+
+def _legacy_key(entry: dict) -> str:
+    """The printed facts of a 2.x entry without an id; a label or verdict edit
+    does not change it, while two different prints stay distinct."""
+    stable = {k: v for k, v in entry.items() if k not in _LEGACY_MUTABLE_FIELDS}
+    return json.dumps(stable, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _stored_legacy_keys(conn: sqlite3.Connection) -> set[str]:
+    keys = set()
+    for (data,) in conn.execute("SELECT data FROM prints WHERE state != 'running'"):
+        try:
+            existing = json.loads(data)
+        except json.JSONDecodeError:
+            _log.warning("[Store] Skipping an unreadable print row while checking a legacy duplicate")
+            continue
+        if isinstance(existing, dict):
+            keys.add(_legacy_key(existing))
+    return keys
+
+
+def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: int,
+                     strict: bool = False) -> int:
     """Import history.json, and re-import entries a 2.x downgrade appended.
 
     The first import runs once; the file is never written. A 2.x downgrade
@@ -971,22 +1073,35 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
                 conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                              (_IMPORTED_KEY, "1"))
         return 0
+    if strict:
+        validate_legacy_json(history_file.name, raw)
     digest = hashlib.sha256(raw).hexdigest()
     if imported_before and _meta(conn, _IMPORTED_DIGEST_KEY) == digest:
         return 0
     entries = _parse_legacy(raw, history_file, "history")
     if entries is None:
+        if strict:
+            validate_legacy_json(history_file.name, raw)
         return 0
     if len(entries) > max_entries:
         _log.info("[Store] Importing the last %d of %d history entries",
                   max_entries, len(entries))
         entries = entries[-max_entries:]
     imported = 0
+    legacy_keys: set[str] | None = None
     with conn:
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
+            had_id = bool(entry.get("id"))
             entry = _with_id(entry, stable=True)
+            if not had_id:
+                if legacy_keys is None:
+                    legacy_keys = _stored_legacy_keys(conn)
+                key = _legacy_key(entry)
+                if key in legacy_keys:
+                    continue
+                legacy_keys.add(key)
             cur = conn.execute(
                 "INSERT OR IGNORE INTO prints(id, printer_id, state, ended_at, result, "
                 "filename, reference, material, data) "
@@ -1019,16 +1134,24 @@ def _ensure_imported(conn: sqlite3.Connection, history_file: Path, max_entries: 
     return imported
 
 
-def _read_active_file(path: Path) -> dict | None:
+def _read_active_bytes(path: Path) -> tuple[bytes | None, bool]:
+    """(bytes, readable): missing is (None, True); an unreadable file logs and
+    returns (None, False) so it is retried instead of aborting startup."""
+    try:
+        return path.read_bytes(), True
+    except FileNotFoundError:
+        return None, True
+    except OSError as e:
+        _log.warning("[Store] Could not read %s (%s); leaving it alone", path.name, e)
+        return None, False
+
+
+def _parse_active_file(raw: bytes, path: Path) -> dict | None:
     """2.x's active_prints.json: {printer_id: accounting}, or None when it
     can't be read (retry next start)."""
     try:
-        raw = path.read_text()
-    except FileNotFoundError:
-        return {}
-    try:
-        entries = json.loads(raw)
-    except json.JSONDecodeError as e:
+        entries = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
         _log.warning("[Store] Could not read %s (%s); leaving it alone", path.name, e)
         return None
     if not isinstance(entries, dict):
@@ -1037,16 +1160,34 @@ def _read_active_file(path: Path) -> dict | None:
     return entries
 
 
-def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path) -> int:
+def validate_legacy_json(name: str, raw: bytes) -> None:
+    """The one validator for a 2.x JSON list in a backup (history/ledger)."""
+    try:
+        entries = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise ValueError(f"{name} is not valid JSON: {e}") from e
+    if not isinstance(entries, list):
+        raise ValueError(f"{name} is not a list of entries.")
+
+
+def _ensure_ledger_imported(conn: sqlite3.Connection, ledger_file: Path,
+                            strict: bool = False) -> int:
     """Import spoolman_ledger.json once and leave it alone.
 
     Unlike history.json, ledger rows are never re-imported: a downgrade writes
     to this file too and would need reconciling by hand, which the README says.
     """
+    if strict:
+        try:
+            validate_legacy_json(ledger_file.name, ledger_file.read_bytes())
+        except FileNotFoundError:
+            pass
     if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_LEDGER_IMPORTED_KEY,)).fetchone():
         return 0
     entries = _read_legacy(ledger_file, "ledger")
     if entries is None:
+        if strict:
+            validate_legacy_json(ledger_file.name, ledger_file.read_bytes())
         return 0
     imported = 0
     with conn:

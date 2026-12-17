@@ -242,6 +242,23 @@ def test_restore_refuses_a_database_from_a_newer_schema():
     assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
 
 
+def test_restore_refuses_a_corrupt_history_json_and_keeps_the_live_store():
+    persistence.append_history({"id": "a" * 32, "filename": "live.gcode"})
+    raw = b"[{not json"
+    zip_path = persistence.DATA_DIR / "bad-history.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("history.json", raw)
+        zf.writestr("manifest.json", json.dumps({
+            "spooler_version": persistence.current_version(),
+            "files": [{"name": "history.json", "sha256": backup._sha256(raw)}],
+        }))
+
+    with pytest.raises(backup.RestoreError, match=r"history\.json"):
+        backup.restore_from_zip(zip_path)
+
+    assert [e["filename"] for e in persistence.load_history()] == ["live.gcode"]
+
+
 # ── Automatic backups: retention, version-change, daily ─────────────────────
 
 def test_cleanup_old_backups_keeps_newest_by_mtime():
