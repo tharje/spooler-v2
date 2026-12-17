@@ -19,7 +19,7 @@ Under **Notification channels**, switch on the places to send to and fill in the
 | **Telegram** | Your own bot: its token and the chat ID. For a group with topics, also the topic number. |
 | **Discord** | A channel webhook. |
 | **Webhook** | An address. Every notification is sent there as JSON (`POST`). The [API page](api.md#webhook-payload) describes the payload. |
-| **MQTT** | The [MQTT integration](integrations.md). Every notification is published as JSON on `spooler/notification`, so automations on your broker can act on it. |
+| **MQTT** | The [MQTT integration](integrations.md#mqtt-and-home-assistant). Every notification is published as JSON on `spooler/notification`, so automations on your broker can act on it. |
 
 Tokens and webhook addresses are stored on Spooler's disk and never shown again in the interface. Each channel can also be switched off for everyone under **Settings → Features**.
 
@@ -41,7 +41,7 @@ Pick the events you want to be told about. Some have a setting of their own, and
 | **Nozzle still hot** | The nozzle is above a temperature you choose while the printer is idle. |
 | **Nozzle cooled down** | A nozzle that was hot while idle has cooled below a temperature you choose. Useful for switching the printer off. |
 | **Bed cooled down** | The bed has cooled below a temperature you choose. Useful for switching off, and for taking the part off safely. |
-| **Switched off after cooldown** | Spooler switched a printer's plug off after a print, once the nozzle had cooled (see [power buttons](integrations.md)). |
+| **Switched off after cooldown** | Spooler switched a printer's plug off after a print, once the nozzle had cooled (see [power buttons](integrations.md#power-buttons)). |
 | **Spool almost empty** | A spool drops below an amount you choose (100 g by default). The same event covers a print that starts with too little filament (see [Spools](spools.md#filament-checks)). |
 | **Firmware changed** | A printer reports another firmware version than before, and whether it's tested with Spooler. |
 | **Service due** | A reminder in the [service logbook](printers.md#service-logbook) has come due. |

@@ -8,7 +8,7 @@ Spooler keeps track of your filament with [Spoolman](https://github.com/Donkie/S
 
 ## Spoolman
 
-The Docker install starts Spoolman next to Spooler, on port 7912, and connects them. Nothing more to set up. If you run Spoolman yourself, enter its address under **Settings → Services and data** (see [Integrations](integrations.md)).
+The Docker install starts Spoolman next to Spooler, on port 7912, and connects them. Nothing more to set up. If you run Spoolman yourself, enter its address under **Settings → Services and data** (see [Integrations](integrations.md#spoolman-connection)).
 
 You can switch the whole integration off under **Settings → Features → Spoolman integration**.
 
