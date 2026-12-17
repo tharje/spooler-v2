@@ -83,6 +83,10 @@ FIELDS: dict = {
         key="spoolman.external_url", label="Spoolman URL for the browser (optional)", type="url", default="",
         schemes=("http", "https"), env="SPOOLMAN_EXTERNAL_URL",
     ),
+    "spoolman.deduct_every_g": Field(
+        key="spoolman.deduct_every_g", label="Deduct during a print every N grams (0 = only on a spool change)",
+        type="int", default=50,
+    ),
     "slicer.url": Field(
         key="slicer.url", label="Slicer URL", type="url", default="", schemes=("http", "https"),
     ),

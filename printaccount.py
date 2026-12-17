@@ -47,6 +47,10 @@ class PrintAccounting:
         self.snapshot_mm = 0.0                # total at the last spool switch
         self.per_spool: dict = {}             # spool id (or None) -> mm
         self.resets = 0
+        # Deductions booked while the print runs (#142): [key, n, spool, mm, grams]
+        # per partial entry. `key` is the per_spool key it came from, `spool`
+        # where it was booked. Saved, so a restart neither repeats nor loses one.
+        self.parts: list = []
 
     # ── numbers ──────────────────────────────────────────────────────────────
 
@@ -92,12 +96,19 @@ class PrintAccounting:
 
         Used when a person links the spool that was really in the slot during
         the print. Everything the old link has taken so far moves over; the
-        current segment is closed first, so nothing is left on the old id."""
+        current segment is closed first, so nothing is left on the old id.
+
+        Except what partial deductions already booked to the old spool (#142):
+        Spoolman can't take that back, so it stays there and only the rest
+        moves. The ledger page says so."""
         if old_spool == new_spool:
             return
         self._attribute_to_current()
-        mm = self.per_spool.pop(old_spool, 0.0)
-        if mm:
+        booked = self.booked_mm(old_spool)
+        mm = self.per_spool.pop(old_spool, 0.0) - booked
+        if booked:
+            self.per_spool[old_spool] = booked
+        if mm > 0:
             self.per_spool[new_spool] = self.per_spool.get(new_spool, 0.0) + mm
         if self.current_spool == old_spool:
             self.current_spool = new_spool
@@ -109,6 +120,25 @@ class PrintAccounting:
         if delta > 0:
             self.per_spool[self.current_spool] = self.per_spool.get(self.current_spool, 0.0) + delta
         self.snapshot_mm = self.total_mm()
+
+    def unbooked_mm(self, key) -> float:
+        """What `key` has used that no partial deduction has booked yet,
+        counting the running segment when it is the feeding spool."""
+        mm = self.per_spool.get(key, 0.0)
+        if key == self.current_spool:
+            mm += self.total_mm() - self.snapshot_mm
+        return mm - self.booked_mm(key)
+
+    def booked_mm(self, key) -> float:
+        return sum(p[3] for p in self.parts if p[0] == key)
+
+    def book_part(self, key, spool, mm: float, grams: float) -> int:
+        """Note a partial deduction of `mm` from `key` (sent to `spool`) and
+        return its number, 1 for the first one to that spool. Numbered per
+        spool, as the ledger id is `<print>:<spool>:<n>`."""
+        n = 1 + sum(1 for p in self.parts if p[2] == spool)
+        self.parts.append([key, n, spool, mm, grams])
+        return n
 
     def finish(self) -> dict:
         """The print is over: attribute the rest and return {spool: mm}."""
@@ -125,6 +155,7 @@ class PrintAccounting:
             "filename": self.filename, "started_at": self.started_at, "carry_mm": self.carry_mm,
             "last_raw_mm": self.last_raw_mm, "snapshot_mm": self.snapshot_mm, "resets": self.resets,
             "per_spool": [[k, v] for k, v in self.per_spool.items()],   # JSON keys can't be None/int
+            "parts": [list(p) for p in self.parts],
         }
 
     @classmethod
@@ -137,6 +168,7 @@ class PrintAccounting:
         a.snapshot_mm = float(d.get("snapshot_mm") or 0)
         a.resets = int(d.get("resets") or 0)
         a.per_spool = {k: float(v) for k, v in (d.get("per_spool") or [])}
+        a.parts = [list(p) for p in (d.get("parts") or [])]
         return a
 
 

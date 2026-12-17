@@ -12,6 +12,7 @@ import logging
 import socket
 import time
 
+import config
 import eta
 import gcode
 import state
@@ -728,6 +729,7 @@ class PrinterConnection:
         self._observe_extrusion()
         self._acct.switch_spool(new_spool_id, from_idle=from_idle)
         self._save_accounting(force=True)
+        self._book_parts()
 
     def _tray_link_changed(self, tray_id, spool_id, previous=None,
                            mode: str | None = None) -> None:
@@ -754,7 +756,18 @@ class PrinterConnection:
             self._acct.switch_spool(spool_id, from_idle=True)
         else:
             self._acct.reassign_spool(previous, spool_id)
+            sent_g = round(sum(p[4] for p in self._acct.parts if p[2] == previous), 1)
+            if sent_g:
+                # Those parts can't be taken back (/use is not idempotent);
+                # say so while the person is still looking at the link.
+                asyncio.ensure_future(state.broadcast_to_browsers({
+                    "type": "info",
+                    "message": f"{sent_g} g of this print was already deducted from spool #{previous} "
+                               f"while it printed. That stays; correct it in Spoolman if needed. "
+                               f"The rest goes to spool #{spool_id}.",
+                }))
         self._save_accounting(force=True)
+        self._book_parts()
 
     # ── Per-print filament accounting (T22) ────────────────────────────────────
 
@@ -774,6 +787,55 @@ class PrinterConnection:
             log.info(f"[Printer {self.name}] Extrusion counter went back (to {float(total):.0f} mm); "
                   f"adding the earlier {self._acct.carry_mm:.0f} mm to this print's total")
         self._save_accounting()
+        self._book_parts()
+
+    def _book_parts(self) -> None:
+        """Deduct during the print (#142): a spool that stopped feeding gives
+        up what it used so far, and the feeding spool every
+        spoolman.deduct_every_g grams. Each part goes into the accounting (and
+        its file) before the ledger, so a restart re-adds a part the ledger
+        missed instead of booking it twice; the ledger id refuses a repeat."""
+        a = self._acct
+        if a is None or not is_enabled("spoolman"):
+            return
+        density = self.filament_density or FILAMENT_DENSITY
+        g_per_mm = filament_mm_to_grams(1000, density) / 1000
+        step_g = config.get("spoolman.deduct_every_g") or 0
+        new = []
+        for key in {*a.per_spool, a.current_spool}:
+            spool = key if key is not None else self._single_spool(a)
+            if spool is None:
+                continue          # the end decides where it goes, or discards it
+            mm = a.unbooked_mm(key)
+            feeding = key == a.current_spool
+            if mm <= 0 or (feeding and (not step_g or mm * g_per_mm < step_g)):
+                continue
+            grams = filament_mm_to_grams(mm, density)
+            if grams <= 0:
+                continue
+            new.append((key, a.book_part(key, spool, mm, grams)))
+        if not new:
+            return
+        self._save_accounting(force=True)
+        self._add_parts_to_ledger(a)
+        ledger.kick()
+
+    def _single_spool(self, a: PrintAccounting):
+        """Where a printer without slots deducts: the spool Spoolman has at
+        it, else the one seen when the print started. None on a slot printer,
+        where filament with no linked spool is discarded at the end."""
+        if self._has_trays():
+            return None
+        info = last_spool_info(self.id)
+        return info.get("spool_id") if info.get("status") == "found" else a.start_spool
+
+    def _add_parts_to_ledger(self, a: PrintAccounting) -> None:
+        """Write every part the accounting holds; the ones already there are
+        refused by their id, so this is safe to repeat after a restart."""
+        for _key, n, spool, mm, grams in a.parts:
+            if ledger.add(a.print_id, self.id, spool, grams, mm, part=n, location=self.name,
+                          note="Deducted while the print was running"):
+                log.info(f"[Ledger] {self.name}: part {n}, {mm:.0f} mm / {grams} g -> spool {spool}")
 
     def _reset_per_print_extrusion(self) -> None:
         """Called when a genuinely new print starts (the moment the accounting
@@ -1075,8 +1137,15 @@ class PrinterConnection:
         tray_printer = self._has_trays()
         used = []
         rows = []
-        for key, mm in per.items():
-            grams = filament_mm_to_grams(mm, density)
+        await loop.run_in_executor(None, self._add_parts_to_ledger, acct)
+        part_g: dict = {}
+        for _key, _n, spool, _mm, grams in acct.parts:
+            part_g[spool] = part_g.get(spool, 0) + grams
+        for key, total_mm in per.items():
+            # What partial deductions booked during the print is already in
+            # the ledger; the final entry books only the rest.
+            mm = total_mm - acct.booked_mm(key)
+            grams = filament_mm_to_grams(mm, density) if mm > 0 else 0
             if grams <= 0:
                 continue
             spool_id, st, reason = key, "pending", None
@@ -1089,7 +1158,8 @@ class PrinterConnection:
                         st, reason = "discarded", "No spool is assigned to this printer in Spoolman"
             rows.append((spool_id, grams, mm, st, reason))
             if spool_id is not None and st == "pending":
-                used.append({"id": spool_id, "g": grams})
+                used.append({"id": spool_id, "g": round(grams + part_g.pop(spool_id, 0), 1)})
+        used += [{"id": spool, "g": round(g, 1)} for spool, g in part_g.items()]
 
         def write():
             for spool_id, grams, mm, st, reason in rows:

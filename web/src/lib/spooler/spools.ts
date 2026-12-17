@@ -93,7 +93,25 @@ export type LedgerItem = {
 	next_try_at?: number | null;
 	last_error?: string | null;
 	note?: string | null;
+	history_id?: string;
+	part?: number;
 };
+
+export type LedgerGroup = { key: string; items: LedgerItem[]; grams: number };
+
+/** Deductions made while a print ran come in parts (#142): one row per print
+ * and spool, in the order the list had them, with the parts in order. */
+export function ledgerGroups(items: LedgerItem[]): LedgerGroup[] {
+	const groups = new Map<string, LedgerGroup>();
+	for (const e of items) {
+		const key = e.history_id ? `${e.history_id}:${e.spool_id ?? 'none'}` : (e.id ?? '');
+		const g = groups.get(key) ?? groups.set(key, { key, items: [], grams: 0 }).get(key)!;
+		g.items.push(e);
+		g.grams += e.grams ?? 0;
+	}
+	for (const g of groups.values()) g.items.sort((a, b) => (a.part ?? Infinity) - (b.part ?? Infinity));
+	return [...groups.values()];
+}
 
 function inTime(epoch: number, now: number): string {
 	const s = Math.round(epoch - now);

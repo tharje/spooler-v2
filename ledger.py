@@ -60,11 +60,15 @@ def entry_id(history_id: str, spool_id) -> str:
 
 def add(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *, status: str = "pending",
         reason: str | None = None, location: str | None = None, note: str | None = None,
-        now: float | None = None) -> bool:
+        part: int | None = None, now: float | None = None) -> bool:
     """Record a deduction. False (and nothing changes) if this print already
-    has an entry for that spool."""
+    has an entry for that spool.
+
+    `part` marks a partial deduction booked while the print runs (#142): its
+    id is `<print>:<spool>:<part>`, so each part is recorded once and the
+    final entry, which books only the rest, keeps `<print>:<spool>`."""
     now = now if now is not None else time.time()
-    eid = entry_id(history_id, spool_id)
+    eid = entry_id(history_id, spool_id) + (f":{part}" if part is not None else "")
     entry = {
         "id": eid, "history_id": history_id, "printer_id": printer_id, "spool_id": spool_id,
         "grams": round(float(grams), 2), "mm": round(float(mm), 1), "created_at": int(now), "status": status,
@@ -72,6 +76,8 @@ def add(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *, 
         "next_try_at": 0 if status == "pending" else None,
         "location": location, "note": note,
     }
+    if part is not None:
+        entry["part"] = part
     with _lock:
         entries = _load()
         if any(e.get("id") == eid for e in entries):

@@ -8,10 +8,11 @@
 	import { toast } from 'svelte-sonner';
 	import { live } from './live.svelte';
 	import { ask } from './confirm.svelte';
-	import { ledgerStatusText, spoolName, type LedgerItem } from './spools';
+	import { ledgerGroups, ledgerStatusText, spoolName, type LedgerItem } from './spools';
 
 	const shown = $derived(live.ledger.filter((e) => e.status !== 'sent'));
 	const unsent = $derived(shown.filter((e) => ['pending', 'sending', 'failed'].includes(e.status)));
+	const groups = $derived(ledgerGroups(shown));
 	const grams = (e: LedgerItem) => (e.grams ?? 0).toFixed(1);
 	const spoolText = (e: LedgerItem) => {
 		if (e.spool_id == null) return 'unknown spool';
@@ -32,29 +33,45 @@
 	}
 </script>
 
+{#snippet row(e: LedgerItem, title: string)}
+	<div class="mt-2.5 flex flex-wrap items-start gap-3 border-t pt-2.5">
+		<div class="grid min-w-52 flex-1 gap-0.5 text-sm">
+			<span>{title}</span>
+			<span class="text-muted-foreground text-xs">{[e.printer_name || 'Printer', e.filename, when(e)].filter(Boolean).join(' · ')}</span>
+			<span class="text-xs">{ledgerStatusText(e, live.serverNow())}</span>
+			{#if e.status === 'failed' && e.last_error}<span class="text-danger text-xs">{e.last_error}</span>{/if}
+			{#if e.note}<span class="text-muted-foreground text-xs">{e.note}</span>{/if}
+		</div>
+		<div class="flex gap-1.5">
+			{#if e.status === 'pending' || e.status === 'failed'}
+				<Button size="sm" variant="secondary" onclick={() => act(e, 'retry')}>Try again now</Button>
+				<Button size="sm" variant="outline" onclick={() => act(e, 'discard')}>Discard</Button>
+			{:else if e.status === 'discarded'}
+				<Button size="sm" variant="secondary" onclick={() => act(e, 'discard')}>Dismiss</Button>
+			{/if}
+		</div>
+	</div>
+{/snippet}
+
 {#if shown.length}
 	<Card.Root size="sm" class="border-warning/40 bg-warning/5 mb-4 gap-0 px-4 py-3">
 		<strong class="text-sm">
 			{unsent.length ? `${unsent.length} filament deduction${unsent.length === 1 ? '' : 's'} not yet in Spoolman` : 'Recent filament that was not deducted'}
 		</strong>
-		{#each shown as e (e.id)}
-			<div class="mt-2.5 flex flex-wrap items-start gap-3 border-t pt-2.5">
-				<div class="grid min-w-52 flex-1 gap-0.5 text-sm">
-					<span>{grams(e)} g from {spoolText(e)}</span>
-					<span class="text-muted-foreground text-xs">{[e.printer_name || 'Printer', e.filename, when(e)].filter(Boolean).join(' · ')}</span>
-					<span class="text-xs">{ledgerStatusText(e, live.serverNow())}</span>
-					{#if e.status === 'failed' && e.last_error}<span class="text-danger text-xs">{e.last_error}</span>{/if}
-					{#if e.note}<span class="text-muted-foreground text-xs">{e.note}</span>{/if}
-				</div>
-				<div class="flex gap-1.5">
-					{#if e.status === 'pending' || e.status === 'failed'}
-						<Button size="sm" variant="secondary" onclick={() => act(e, 'retry')}>Try again now</Button>
-						<Button size="sm" variant="outline" onclick={() => act(e, 'discard')}>Discard</Button>
-					{:else if e.status === 'discarded'}
-						<Button size="sm" variant="secondary" onclick={() => act(e, 'discard')}>Dismiss</Button>
-					{/if}
-				</div>
-			</div>
+		{#each groups as g (g.key)}
+			{#if g.items.length === 1}
+				{@render row(g.items[0], `${grams(g.items[0])} g from ${spoolText(g.items[0])}`)}
+			{:else}
+				<details class="mt-2.5 border-t pt-2.5 text-sm">
+					<summary class="cursor-pointer">
+						{g.grams.toFixed(1)} g from {spoolText(g.items[0])}
+						<span class="text-muted-foreground text-xs">· in {g.items.length} parts, deducted while it printed</span>
+					</summary>
+					{#each g.items as e (e.id)}
+						{@render row(e, `${e.part ? `Part ${e.part}` : 'The rest at the end'}: ${grams(e)} g`)}
+					{/each}
+				</details>
+			{/if}
 		{/each}
 	</Card.Root>
 {/if}

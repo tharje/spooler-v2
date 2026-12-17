@@ -732,3 +732,107 @@ async def test_the_end_of_a_print_does_not_file_the_tail_as_no_spool(make_printe
     assert e["spool_id"] == 1 and e["status"] == "pending"
     assert e["mm"] == 3300
     assert persistence.load_history()[0]["filament_mm"] == 3300
+
+
+# ── deductions during a print (#142) ─────────────────────────────────────────
+# At 1.24 g/cm³ on 1.75 mm filament, 50 g is about 16 760 mm.
+
+def booked_mm_by_spool():
+    """What the ledger holds per spool, partial and final entries together."""
+    out: dict = {}
+    for e in ledger.all_entries():
+        out[e["spool_id"]] = out.get(e["spool_id"], 0) + e["mm"]
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_long_print_deducts_while_it_is_still_printing(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition()
+
+    [part] = ledger.all_entries()                     # still printing, 60 g used
+    assert part["spool_id"] == 1 and part["mm"] == 20000 and part["status"] == "pending"
+    assert part["id"] == f"{p._acct.print_id}:1:1"
+
+    status(p, 13, 30000, tray=0); await p._check_print_transition()
+    status(p, 9, 30000, tray=0); await p._check_print_transition()
+    assert booked_mm_by_spool() == {1: 30000}         # the end books only the rest
+    final = [e for e in ledger.all_entries() if e["id"] != part["id"]]
+    assert [e["mm"] for e in final] == [10000] and final[0]["id"].count(":") == 1
+
+
+@pytest.mark.asyncio
+async def test_correcting_a_link_after_a_part_was_booked_moves_only_the_rest(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition()     # part 1 -> spool 1
+
+    state.tray_map["pid1"]["0"] = 2                                     # 1 was the wrong spool
+    p._tray_link_changed(0, 2, previous=1, mode="correct")
+
+    status(p, 13, 25000, tray=0); await p._check_print_transition()
+    status(p, 9, 25000, tray=0); await p._check_print_transition()
+    # Spoolman can't take the part back: it stays on 1, and only the rest moves.
+    assert booked_mm_by_spool() == {1: 20000, 2: 5000}
+    [msg] = [m for m in make_printer.sent if m.get("type") == "info"]
+    assert "59.7 g" in msg["message"] and "Spoolman" in msg["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_after_a_part_neither_repeats_nor_loses_it(make_printer, monkeypatch):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    real_add = ledger.add
+    monkeypatch.setattr(ledger, "add", lambda *a, **k: False)            # Spooler dies before the ledger write
+    status(p, 13, 20000, tray=0); await p._check_print_transition()
+    monkeypatch.setattr(ledger, "add", real_add)
+    assert ledger.all_entries() == [] and len(p._acct.parts) == 1
+
+    q = make_printer()                                                  # --- Spooler restarts ---
+    status(q, 13, 21000, tray=0); await q._check_print_transition()
+    status(q, 13, 26000, tray=0); await q._check_print_transition()
+    status(q, 9, 26000, tray=0); await q._check_print_transition()
+    assert booked_mm_by_spool() == {1: 26000}
+    assert sorted(e["id"].count(":") for e in ledger.all_entries()) == [1, 2]   # one part, one final
+
+
+@pytest.mark.asyncio
+async def test_with_the_interval_off_only_a_spool_change_deducts_early(make_printer):
+    import config
+    config.set("spoolman.deduct_every_g", 0)
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition()
+    assert ledger.all_entries() == []
+
+    status(p, 13, 20000, tray=1); p._on_tray_change(2)
+    assert booked_mm_by_spool() == {1: 20000}                 # the outgoing spool, at once
+    status(p, 13, 60000, tray=1); await p._check_print_transition()
+    assert booked_mm_by_spool() == {1: 20000}
+
+
+@pytest.mark.asyncio
+async def test_a_printer_without_slots_deducts_from_its_spoolman_spool_while_printing(make_printer, monkeypatch):
+    monkeypatch.setattr(base, "last_spool_info", lambda pid: {"status": "found", "spool_id": 5})
+    p = make_printer()
+    status(p, 0); await p._check_print_transition()
+    status(p, 13, 0); await p._check_print_transition()
+    status(p, 13, 20000); await p._check_print_transition()
+    assert booked_mm_by_spool() == {5: 20000}
+    status(p, 9, 30000); await p._check_print_transition()
+    assert booked_mm_by_spool() == {5: 30000}
+
+
+@pytest.mark.asyncio
+async def test_a_printer_without_slots_waits_for_the_end_when_its_spool_is_unknown(make_printer, monkeypatch):
+    monkeypatch.setattr(base, "last_spool_info", lambda pid: {"status": "unreachable"})
+    p = make_printer()
+    status(p, 0); await p._check_print_transition()
+    status(p, 13, 0); await p._check_print_transition()
+    status(p, 13, 20000); await p._check_print_transition()
+    assert ledger.all_entries() == []
