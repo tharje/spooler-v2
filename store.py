@@ -33,11 +33,12 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
 import ledger_store
+import stats
 
 SCHEMA_VERSION = 5
 
@@ -96,58 +97,16 @@ def _epoch(value) -> float | None:
         return None
 
 
-def _result_of(entry: dict) -> str:
-    """The filterable result, with the same old-entry fallback as
-    ``stats.end_state_of``: an entry without a known end state is complete when
-    it says ``completed``, otherwise cancelled."""
-    result = entry.get("end_state")
-    if result in ("complete", "cancelled", "error"):
-        return result
-    return "complete" if entry.get("completed") else "cancelled"
-
-
 def _project(entry: dict) -> tuple:
     """The scalar columns for one print record: ended_at, result, filename,
     reference, material. The JSON stays canonical; these are a projection."""
-    return (_epoch(entry.get("timestamp")), _result_of(entry), entry.get("filename"),
+    return (_epoch(entry.get("timestamp")), stats.end_state_of(entry), entry.get("filename"),
             entry.get("reference"), entry.get("material"))
 
 
-def _query_epoch(value, end_of_day: bool = False) -> float | None:
-    """A query bound (date or date-time) as an epoch; None means no bound.
-
-    An unreadable value is ignored, matching ``stats.filter_entries``; a bare
-    date covers that whole day only for the upper bound."""
-    if value in (None, ""):
-        return None
-    if isinstance(value, datetime):
-        return value.timestamp()
-    if isinstance(value, date):
-        return datetime.combine(value, time.min).timestamp()
-    text = str(value)
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if end_of_day and len(text) <= 10:
-        parsed = parsed.replace(hour=23, minute=59, second=59)
-    return parsed.timestamp()
-
-
-def _ended_after_epoch(value) -> float:
-    """``ended_after`` is strict; an unreadable value is a bad request."""
-    if isinstance(value, datetime):
-        return value.timestamp()
-    if isinstance(value, date):
-        return datetime.combine(value, time.min).timestamp()
-    parsed = None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        pass
-    if parsed is None:
-        raise ValueError("ended_after must be a date or a date and time")
-    return parsed.timestamp()
+def _bound_epoch(value, name: str, end_of_day: bool = False) -> float | None:
+    bound = stats.parse_bound(value, name, end_of_day=end_of_day)
+    return None if bound is None else bound.timestamp()
 
 
 def _like(text: str) -> str:
@@ -257,17 +216,17 @@ class Store(ledger_store.LedgerOps):
                 args.extend(ids)
             else:
                 where.append("printer_id IS NULL")
-        lo = _query_epoch(from_ts)
+        lo = _bound_epoch(from_ts, "from")
         if lo is not None:
             where.append("ended_at >= ?")
             args.append(lo)
-        hi = _query_epoch(to_ts, end_of_day=True)
+        hi = _bound_epoch(to_ts, "to", end_of_day=True)
         if hi is not None:
             where.append("ended_at <= ?")
             args.append(hi)
         if ended_after not in (None, ""):
             where.append("ended_at > ?")
-            args.append(_ended_after_epoch(ended_after))
+            args.append(_bound_epoch(ended_after, "ended_after"))
         if result:
             where.append("result = ?")
             args.append(result)
@@ -1069,9 +1028,14 @@ def _decode_history(rows) -> list:
     decoded = []
     for (data,) in rows:
         try:
-            decoded.append(json.loads(data))
+            entry = json.loads(data)
         except json.JSONDecodeError:
             _log.warning("[Store] Skipping an unreadable print row")
+            continue
+        if not isinstance(entry, dict):
+            _log.warning("[Store] Skipping a non-object print row")
+            continue
+        decoded.append(entry)
     return decoded
 
 

@@ -311,6 +311,24 @@ def test_new_since_last_sync_oldest_first(history):
     assert jcall("GET", "/api/external/v1/history?order=sideways", key)[0] == 400
 
 
+def test_restricted_key_rejects_bad_bounds_even_for_a_hidden_printer(history):
+    enable()
+    key, _ = api_tokens.create("x", "read", printers=["p1"])
+    assert jcall("GET", "/api/external/v1/history?printer=p2&from=banana", key)[0] == 400
+    assert jcall("GET", "/api/external/v1/stats?printer=p2&from=banana", key)[0] == 400
+
+
+def test_unreadable_from_and_to_bounds_are_rejected(history, monkeypatch):
+    enable()
+    key, _ = api_tokens.create("x", "read")
+    assert jcall("GET", "/api/external/v1/history?from=banana", key)[0] == 400
+    assert jcall("GET", "/api/external/v1/history?to=banana", key)[0] == 400
+    assert jcall("GET", "/api/external/v1/stats?from=banana", key)[0] == 400
+    monkeypatch.setattr("auth.AUTH_ENABLED", False)
+    assert call("GET", "/api/stats?from=banana")[0] == 400
+    assert call("GET", "/api/history.csv?to=banana")[0] == 400
+
+
 def test_printers_list_has_no_secrets(history, monkeypatch):
     enable()
     from printers.cc1 import CC1Connection

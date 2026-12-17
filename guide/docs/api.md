@@ -71,6 +71,8 @@ restrict them.
 - Numbers: `print_time_s` seconds, `filament_m` metres, `filament_mm` millimetres, `filament_g` grams.
 - Fields that Spooler doesn't know (older prints, no Spoolman) are `null` (or an empty list / `""` for `reference`).
 - `limit`/`offset` paging; `total` is the number of matching prints before paging.
+- Prints without a readable end time are left out of the history query and the statistics (`/history`, `/stats`); Spooler's
+  browser print history and the JSON history export still include them.
 
 ## Endpoints
 
