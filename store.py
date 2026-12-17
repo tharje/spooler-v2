@@ -138,7 +138,8 @@ def _query_epoch(value, end_of_day: bool = False) -> float | None:
 
 
 def _ended_after_epoch(value) -> float:
-    """``ended_after`` is strict; an unreadable value is a bad request."""
+    """``ended_after`` is inclusive (callers de-duplicate by id); an unreadable
+    value is a bad request."""
     if isinstance(value, datetime):
         return value.timestamp()
     if isinstance(value, date):
@@ -202,14 +203,33 @@ class Store(ledger_store.LedgerOps):
         with self.connection() as conn:
             return _ensure_ledger_imported(conn, self.ledger_file)
 
-    def load_history(self) -> list:
-        """The finished prints, oldest first."""
+    def load_history(self, printer_ids: set[str] | None = None) -> list:
+        """The finished prints, oldest first, optionally only the given printer
+        visibility set (entries without a printer stay in)."""
+        self.open()
+        sql = "SELECT data FROM prints WHERE state != 'running'"
+        args: tuple = ()
+        if printer_ids is not None:
+            ids = sorted(printer_ids)
+            if ids:
+                sql += (" AND (printer_id IS NULL OR printer_id = '' OR printer_id IN ("
+                        + ", ".join("?" for _ in ids) + "))")
+                args = tuple(ids)
+            else:
+                sql += " AND (printer_id IS NULL OR printer_id = '')"
+        sql += " ORDER BY ended_at IS NULL, ended_at, seq"
+        with self.connection() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return _decode_history(rows)
+
+    def history_printer_ids(self) -> set:
+        """The printer ids that appear in finished history (for visibility)."""
         self.open()
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT data FROM prints WHERE state != 'running' "
-                "ORDER BY ended_at IS NULL, ended_at, seq").fetchall()
-        return _decode_history(rows)
+                "SELECT DISTINCT printer_id FROM prints "
+                "WHERE state != 'running' AND printer_id IS NOT NULL AND printer_id != ''").fetchall()
+        return {row[0] for row in rows}
 
     def recent_history(self, limit: int) -> list:
         """The newest `limit` finished prints, newest first, without decoding the rest."""
@@ -232,23 +252,11 @@ class Store(ledger_store.LedgerOps):
         decoded = _decode_history([row] if row is not None else [])
         return decoded[0] if decoded else None
 
-    def query(self, *, printer_id: str | None = None, printer_ids: set[str] | None = None,
-              from_ts=None, to_ts=None, result: str | None = None,
-              material: str | None = None, text: str | None = None,
-              reference: str | None = None, ended_after=None,
-              newest_first: bool = False, limit: int | None = None) -> list:
-        """Finished prints matching a filter, oldest first unless `newest_first`.
-
-        `result` is complete/cancelled/error, using the same fallback as
-        ``stats.end_state_of``. `text` matches filename or reference
-        (case-insensitive); `reference` is exact. A date-only `to_ts` covers
-        the whole day. `printer_ids` is a visibility set: an entry with no
-        printer id stays in, the way ``_visible_history`` keeps it.
-
-        Entries without a readable timestamp are left out, as in
-        ``stats.filter_entries``. Only the matching rows are decoded.
-        """
-        self.open()
+    def _query_where(self, *, printer_id: str | None = None,
+                     printer_ids: set[str] | None = None, from_ts=None, to_ts=None,
+                     result: str | None = None, material: str | None = None,
+                     text: str | None = None, reference: str | None = None,
+                     ended_after=None) -> tuple[str, list]:
         where = ["state != 'running'", "ended_at IS NOT NULL"]
         args: list = []
         if printer_id:
@@ -257,11 +265,11 @@ class Store(ledger_store.LedgerOps):
         elif printer_ids is not None:
             ids = sorted(printer_ids)
             if ids:
-                where.append("(printer_id IS NULL OR printer_id IN ("
+                where.append("(printer_id IS NULL OR printer_id = '' OR printer_id IN ("
                              + ", ".join("?" for _ in ids) + "))")
                 args.extend(ids)
             else:
-                where.append("printer_id IS NULL")
+                where.append("(printer_id IS NULL OR printer_id = '')")
         lo = _query_epoch(from_ts)
         if lo is not None:
             where.append("ended_at >= ?")
@@ -271,7 +279,9 @@ class Store(ledger_store.LedgerOps):
             where.append("ended_at <= ?")
             args.append(hi)
         if ended_after not in (None, ""):
-            where.append("ended_at > ?")
+            # Inclusive: a client syncing by the last ended_at must not miss a
+            # print written in the same second; it de-duplicates by id.
+            where.append("ended_at >= ?")
             args.append(_ended_after_epoch(ended_after))
         if result:
             where.append("result = ?")
@@ -289,14 +299,63 @@ class Store(ledger_store.LedgerOps):
             where.append("(casefold(filename) LIKE ? ESCAPE '\\' "
                          "OR casefold(reference) LIKE ? ESCAPE '\\')")
             args.extend((pattern, pattern))
+        return " AND ".join(where), args
+
+    def query(self, *, printer_id: str | None = None, printer_ids: set[str] | None = None,
+              from_ts=None, to_ts=None, result: str | None = None,
+              material: str | None = None, text: str | None = None,
+              reference: str | None = None, ended_after=None,
+              newest_first: bool = False, limit: int | None = None) -> list:
+        """Finished prints matching a filter, oldest first unless `newest_first`.
+
+        `result` is complete/cancelled/error, using the same fallback as
+        ``stats.end_state_of``. `text` matches filename or reference
+        (case-insensitive); `reference` is exact. A date-only `to_ts` covers
+        the whole day. `printer_ids` is a visibility set: an entry with no
+        printer id stays in, the way ``_visible_history`` keeps it. `ended_after`
+        is inclusive.
+
+        Entries without a readable timestamp are left out, as in
+        ``stats.filter_entries``. Only the matching rows are decoded.
+        """
+        self.open()
+        where, args = self._query_where(
+            printer_id=printer_id, printer_ids=printer_ids, from_ts=from_ts, to_ts=to_ts,
+            result=result, material=material, text=text, reference=reference,
+            ended_after=ended_after)
         order = "ended_at DESC, seq DESC" if newest_first else "ended_at ASC, seq ASC"
-        sql = "SELECT data FROM prints WHERE " + " AND ".join(where) + " ORDER BY " + order
+        sql = "SELECT data FROM prints WHERE " + where + " ORDER BY " + order
         if limit is not None:
             sql += " LIMIT ?"
             args.append(max(0, int(limit)))
         with self.connection() as conn:
             rows = conn.execute(sql, tuple(args)).fetchall()
         return _decode_history(rows)
+
+    def query_page(self, *, printer_id: str | None = None,
+                   printer_ids: set[str] | None = None, from_ts=None, to_ts=None,
+                   result: str | None = None, material: str | None = None,
+                   text: str | None = None, reference: str | None = None,
+                   ended_after=None, newest_first: bool = False,
+                   limit: int = 50, offset: int = 0) -> tuple[list, int]:
+        """One page of ``query`` and the total number of matches, both done in
+        SQL so only the page's rows are decoded. Prints ending in the same
+        second are ordered by their permanent id (the documented cursor
+        tie-break)."""
+        self.open()
+        where, args = self._query_where(
+            printer_id=printer_id, printer_ids=printer_ids, from_ts=from_ts, to_ts=to_ts,
+            result=result, material=material, text=text, reference=reference,
+            ended_after=ended_after)
+        order = "ended_at DESC, id DESC" if newest_first else "ended_at ASC, id ASC"
+        with self.connection() as conn:
+            total = conn.execute(
+                "SELECT COUNT(*) FROM prints WHERE " + where, tuple(args)).fetchone()[0]
+            rows = conn.execute(
+                "SELECT data FROM prints WHERE " + where + " ORDER BY " + order
+                + " LIMIT ? OFFSET ?",
+                (*args, max(0, int(limit)), max(0, int(offset)))).fetchall()
+        return _decode_history(rows), int(total)
 
     def append_history(self, entry: dict, ledger_entries: list | None = None) -> list:
         """Append one print; return the entries that fell off the retention cap.

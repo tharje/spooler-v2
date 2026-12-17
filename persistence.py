@@ -162,9 +162,14 @@ def open_store() -> None:
     get_store().open()
 
 
-def load_history() -> list:
+def load_history(printer_ids: set[str] | None = None) -> list:
     """The finished prints, oldest first, from the SQLite store."""
-    return get_store().load_history()
+    return get_store().load_history(printer_ids)
+
+
+def history_printer_ids() -> set:
+    """The printer ids that appear in finished history (for visibility)."""
+    return get_store().history_printer_ids()
 
 
 def recent_history(limit: int) -> list:
@@ -180,6 +185,11 @@ def get_history_entry(entry_id: str) -> dict | None:
 def query_history(**filters) -> list:
     """Finished prints matching the store's query filters (see Store.query)."""
     return get_store().query(**filters)
+
+
+def query_history_page(**filters) -> tuple[list, int]:
+    """One page of query_history and the total matches (see Store.query_page)."""
+    return get_store().query_page(**filters)
 
 
 def load_tray_map() -> dict:

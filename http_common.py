@@ -76,6 +76,9 @@ class HandlerBase(SimpleHTTPRequestHandler):
     def _visible_history(self, history: list) -> list:
         raise NotImplementedError
 
+    def _visible_history_printer_ids(self) -> set[str] | None:
+        raise NotImplementedError
+
     def _token_printer_scope(self):
         raise NotImplementedError
 
