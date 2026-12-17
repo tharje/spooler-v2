@@ -19,10 +19,18 @@ FIELDS = ("id", "history_id", "job_id", "printer_id", "spool_id", "grams", "mm",
           "status", "attempts", "last_error", "sent_at", "next_try_at", "location", "note")
 _COLUMNS = ", ".join(FIELDS)
 _PLACEHOLDERS = ", ".join("?" for _ in FIELDS)
+_INSERT_VALUES = f"INSERT INTO ledger({_COLUMNS}) VALUES ({_PLACEHOLDERS})"
 _INSERT = f"INSERT OR IGNORE INTO ledger({_COLUMNS}) VALUES ({_PLACEHOLDERS})"
+_MERGE = (
+    _INSERT_VALUES + " ON CONFLICT(id) DO UPDATE SET "
+    "grams = excluded.grams, mm = excluded.mm, "
+    "printer_id = COALESCE(excluded.printer_id, ledger.printer_id), "
+    "job_id = COALESCE(excluded.job_id, ledger.job_id), "
+    "location = COALESCE(excluded.location, ledger.location), "
+    "note = COALESCE(excluded.note, ledger.note)"
+)
 _UPSERT = (
-    f"INSERT INTO ledger({_COLUMNS}) VALUES ({_PLACEHOLDERS}) "
-    "ON CONFLICT(id) DO UPDATE SET "
+    _INSERT_VALUES + " ON CONFLICT(id) DO UPDATE SET "
     + ", ".join(f"{field} = excluded.{field}" for field in FIELDS if field != "id")
 )
 _JOB_INDEX = "CREATE INDEX IF NOT EXISTS ledger_job ON ledger(job_id)"
@@ -76,6 +84,13 @@ def _values(entry: dict) -> tuple:
 
 def insert(conn: sqlite3.Connection, entry: dict) -> sqlite3.Cursor:
     return conn.execute(_INSERT, _values(entry))
+
+
+def merge(conn: sqlite3.Connection, entry: dict) -> sqlite3.Cursor:
+    """Record a print's deduction, refreshing amounts and metadata on a retry
+    while keeping the send state (status, attempts, sent_at, last_error) and
+    any already-bound spool_id untouched."""
+    return conn.execute(_MERGE, _values(entry))
 
 
 def _as_dict(row) -> dict:

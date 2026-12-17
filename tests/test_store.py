@@ -668,12 +668,13 @@ def test_append_history_writes_the_deduction_with_the_entry():
     assert [e["id"] for e in ledger.all_entries()] == [print_id + ":7"]
 
 
-def test_attaching_to_a_missing_print_writes_no_deduction():
+def test_attaching_to_a_missing_print_still_records_the_deduction():
     print_id = "p" * 32
     deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
 
     assert persistence.attach_deductions(print_id, [{"id": 7, "g": 12.5}], [deduction]) is False
-    assert ledger.all_entries() == []
+    assert ledger.get(print_id + ":7")["status"] == "pending"
+    assert ledger.get(print_id + ":7")["grams"] == 12.5
 
 
 def test_attach_deductions_updates_the_entry_and_the_ledger_together():
@@ -686,6 +687,72 @@ def test_attach_deductions_updates_the_entry_and_the_ledger_together():
     assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
     assert persistence.load_history()[0]["revision"] == 1
     assert ledger.get(print_id + ":7")["status"] == "pending"
+
+
+def test_attach_deductions_never_overwrites_non_empty_spools():
+    print_id = "p" * 32
+    persistence.append_history({"id": print_id, "printer_id": "p1", "filename": "box.gcode",
+                                "spools": [{"id": 7, "g": 12.5}]})
+
+    assert persistence.attach_deductions(print_id, [], [])
+
+    assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+
+
+def test_reappending_a_print_refreshes_deduction_amounts_without_resetting_its_state():
+    print_id = "p" * 32
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 10.0, 320.0, job_id="old-job",
+                          location="Old", note="old")])
+    sent = ledger.get(print_id + ":7")
+    sent.update({"status": "sent", "attempts": 2, "sent_at": 1234, "next_try_at": None})
+    persistence.save_ledger_entry(sent)
+
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 16.0, 512.0, job_id="job-2",
+                          location="Bench", note="new")])
+
+    stored = ledger.get(print_id + ":7")
+    assert stored["grams"] == 16.0 and stored["mm"] == 512.0
+    assert stored["status"] == "sent" and stored["attempts"] == 2 and stored["sent_at"] == 1234
+    assert (stored["job_id"], stored["location"], stored["note"]) == ("job-2", "Bench", "new")
+
+
+def test_a_retry_cannot_resurrect_a_trimmed_print_and_evict_a_newer_one(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    a, b, c = "a" * 32, "b" * 32, "c" * 32
+    persistence.append_history({"id": a, "filename": "a.gcode",
+                                "timestamp": "2026-10-01T09:00:00"},
+                               [ledger.new_entry(a, "p1", 7, 10.0, 320.0)])
+    persistence.append_history({"id": b, "filename": "b.gcode",
+                                "timestamp": "2026-10-06T09:00:00"})
+    persistence.get_store().append_history({"id": c, "filename": "c.gcode",
+                                            "timestamp": "2026-10-07T09:00:00"})
+    assert [e["filename"] for e in persistence.load_history()] == ["b.gcode", "c.gcode"]
+    assert ledger.get(a + ":7") is not None
+
+    persistence.get_store().append_history(
+        {"id": a, "filename": "a.gcode", "timestamp": "2026-10-01T09:00:00"},
+        [ledger.new_entry(a, "p1", 7, 15.0, 480.0)])
+
+    assert [e["filename"] for e in persistence.load_history()] == ["b.gcode", "c.gcode"]
+    assert ledger.get(a + ":7")["grams"] == 15.0 and ledger.get(a + ":7")["mm"] == 480.0
+
+
+def test_a_backdated_reappend_does_not_evict_a_newer_print_without_ledger_rows(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    a, b, c = "a" * 32, "b" * 32, "c" * 32
+    persistence.append_history({"id": b, "filename": "b.gcode",
+                                "timestamp": "2026-10-06T09:00:00"})
+    persistence.append_history({"id": c, "filename": "c.gcode",
+                                "timestamp": "2026-10-07T09:00:00"})
+
+    persistence.get_store().append_history({"id": a, "filename": "a.gcode",
+                                            "timestamp": "2026-10-01T09:00:00"})
+
+    assert [e["filename"] for e in persistence.load_history()] == ["b.gcode", "c.gcode"]
 
 
 def test_a_version_2_store_gains_the_ledger_table(tmp_path):
