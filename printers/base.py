@@ -1144,10 +1144,14 @@ class PrinterConnection:
         await loop.run_in_executor(None, append_history, entry, deductions)
         if any(e.get("status") == "pending" for e in deductions):
             ledger.kick()
+        stored = await loop.run_in_executor(None, get_history_entry, entry["id"])
+        if stored is None:
+            log.warning(f"[Printer {self.name}] History entry for this print was not kept "
+                        "(the history is full with newer prints); its deductions were still recorded")
+            return
         await state.publish_now("print_record_changed", printer_id=self.id,
                                 data={"print_id": entry["id"], "job_id": entry.get("queue_job_id")})
-        stored = await loop.run_in_executor(None, get_history_entry, entry["id"])
-        await state.broadcast_to_browsers({"type": "history_entry", "entry": stored or entry})
+        await state.broadcast_to_browsers({"type": "history_entry", "entry": stored})
 
     async def _flush_orphaned_accounting(self, saved: PrintAccounting, end_state: str,
                                          print_time: float = 0) -> None:
@@ -1216,7 +1220,11 @@ class PrinterConnection:
                         entry["spools"] = used
                     await self._write_finished_entry(entry, deductions)
                 elif used or deductions:
-                    await loop.run_in_executor(None, attach_deductions, entry["id"], used, deductions)
+                    attached = await loop.run_in_executor(
+                        None, attach_deductions, entry["id"], used, deductions)
+                    if not attached:
+                        log.warning(f"[Printer {self.name}] History entry for this print is gone; "
+                                    "its filament deduction was still recorded")
                     await state.publish_now("print_record_changed", printer_id=self.id,
                                             data={"print_id": entry["id"],
                                                   "job_id": entry.get("queue_job_id")})

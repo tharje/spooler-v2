@@ -327,11 +327,31 @@ def test_query_filters_and_order():
         ({"text": "cube"}, ["a" * 32]),
         ({"reference": "7"}, ["b" * 32]),
         ({"ended_after": "2026-10-06T09:00:00"}, ["b" * 32, "c" * 32]),
+        ({"ended_after": "2026-10-06T10:00:00"}, ["b" * 32, "c" * 32]),
         ({"newest_first": True}, ["c" * 32, "b" * 32, "e" * 32, "a" * 32]),
         ({"newest_first": True, "limit": 1}, ["c" * 32]),
     ]
     for kwargs, expected in cases:
         assert [e["id"] for e in persistence.query_history(**kwargs)] == expected, kwargs
+
+
+def test_query_page_counts_and_slices_in_the_store():
+    _query_fixture()
+    rows, total = persistence.query_history_page(newest_first=True, limit=1, offset=1)
+    assert total == 4 and [e["id"] for e in rows] == ["b" * 32]
+    rows, total = persistence.query_history_page(printer_ids={"p2"}, limit=10)
+    assert total == 2 and [e["id"] for e in rows] == ["e" * 32, "b" * 32]
+    rows, total = persistence.query_history_page(printer_ids=set(), limit=10)
+    assert total == 1 and [e["id"] for e in rows] == ["e" * 32]
+
+
+def test_load_history_filters_by_visible_printers_in_the_store():
+    _query_fixture()
+    assert [e["id"] for e in persistence.load_history(printer_ids={"p2"})] == [
+        "e" * 32, "b" * 32, "d" * 32]
+    assert [e["id"] for e in persistence.load_history(printer_ids=set())] == [
+        "e" * 32, "d" * 32]
+    assert persistence.history_printer_ids() == {"p1", "p2"}
 
 
 def test_query_text_search_folds_non_ascii_case():
@@ -486,6 +506,72 @@ def test_a_corrupt_active_prints_file_is_retried_next_start():
     persistence.ACTIVE_FILE.write_text(json.dumps({
         "p1": PrintAccounting(filename="running.gcode").to_dict()}))
     assert printaccount.migrate_active_prints() == 1
+
+
+def test_an_unreadable_active_prints_file_is_retried_not_fatal():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    persistence.ACTIVE_FILE.write_bytes(b"\xff\xfe not utf-8")
+    assert printaccount.migrate_active_prints() == 0
+
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="running.gcode").to_dict()}))
+    assert printaccount.migrate_active_prints() == 1
+
+
+def test_an_active_prints_file_appearing_after_a_fresh_start_is_imported():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    assert printaccount.migrate_active_prints() == 0       # fresh 3.x install, no file
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="from-2x.gcode").to_dict()}))
+
+    assert printaccount.migrate_active_prints() == 1
+    assert printaccount.load_active("p1").filename == "from-2x.gcode"
+
+
+def test_an_active_import_skipped_by_an_id_conflict_is_not_marked_done():
+    import printaccount
+    from printaccount import PrintAccounting
+
+    old = PrintAccounting(filename="running.gcode").to_dict()
+    persistence.append_history({"id": old["print_id"], "filename": "done.gcode"})
+    persistence.ACTIVE_FILE.write_text(json.dumps({"p1": old}))
+    assert printaccount.migrate_active_prints() == 0
+
+    persistence.ACTIVE_FILE.write_text(json.dumps({
+        "p1": PrintAccounting(filename="retry.gcode").to_dict()}))
+    assert printaccount.migrate_active_prints() == 1
+
+
+def test_an_edited_idless_history_entry_is_not_duplicated():
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"filename": "old.gcode", "timestamp": "2026-01-01T09:00:00"}]))
+    assert len(persistence.load_history()) == 1
+
+    persistence.HISTORY_FILE.write_text(json.dumps([
+        {"filename": "old.gcode", "timestamp": "2026-01-01T09:00:00",
+         "reference": "42", "verdict": "ok"}]))
+
+    after = _restarted().load_history()
+    assert len(after) == 1 and after[0]["filename"] == "old.gcode"
+
+
+def test_after_restore_refuses_corrupt_legacy_files(tmp_path):
+    bad = tmp_path / "history.json"
+    bad.write_text("{not json")
+    with pytest.raises(ValueError, match=r"history\.json"):
+        store.after_restore(persistence.STORE_FILE, history_file=bad, max_entries=10)
+    bad_ledger = tmp_path / "spoolman_ledger.json"
+    bad_ledger.write_text("{not json")
+    with pytest.raises(ValueError, match=r"spoolman_ledger\.json"):
+        store.after_restore(persistence.STORE_FILE, ledger_file=bad_ledger)
+    # Even a store that already imported the ledger refuses a corrupt one on restore.
+    persistence.get_store().import_ledger()
+    with pytest.raises(ValueError, match=r"spoolman_ledger\.json"):
+        store.after_restore(persistence.STORE_FILE, ledger_file=bad_ledger)
 
 
 def test_a_running_print_is_a_row_and_not_history():
@@ -713,12 +799,13 @@ def test_append_history_writes_the_deduction_with_the_entry():
     assert [e["id"] for e in ledger.all_entries()] == [print_id + ":7"]
 
 
-def test_attaching_to_a_missing_print_writes_no_deduction():
+def test_attaching_to_a_missing_print_still_records_the_deduction():
     print_id = "p" * 32
     deduction = ledger.new_entry(print_id, "p1", 7, 12.5, 400.0)
 
     assert persistence.attach_deductions(print_id, [{"id": 7, "g": 12.5}], [deduction]) is False
-    assert ledger.all_entries() == []
+    assert ledger.get(print_id + ":7")["status"] == "pending"
+    assert ledger.get(print_id + ":7")["grams"] == 12.5
 
 
 def test_attach_deductions_updates_the_entry_and_the_ledger_together():
@@ -731,6 +818,91 @@ def test_attach_deductions_updates_the_entry_and_the_ledger_together():
     assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
     assert persistence.load_history()[0]["revision"] == 1
     assert ledger.get(print_id + ":7")["status"] == "pending"
+
+
+def test_attach_deductions_never_overwrites_non_empty_spools():
+    print_id = "p" * 32
+    persistence.append_history({"id": print_id, "printer_id": "p1", "filename": "box.gcode",
+                                "spools": [{"id": 7, "g": 12.5}]})
+
+    assert persistence.attach_deductions(print_id, [], [])
+
+    assert persistence.load_history()[0]["spools"] == [{"id": 7, "g": 12.5}]
+
+
+def test_reappending_a_print_refreshes_deduction_amounts_without_resetting_its_state():
+    print_id = "p" * 32
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 10.0, 320.0, job_id="old-job",
+                          location="Old", note="old")])
+    failed = ledger.get(print_id + ":7")
+    failed.update({"status": "failed", "attempts": 2, "next_try_at": 999})
+    persistence.save_ledger_entry(failed)
+
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 16.0, 512.0, job_id="job-2",
+                          location="Bench", note="new")])
+
+    stored = ledger.get(print_id + ":7")
+    assert stored["grams"] == 16.0 and stored["mm"] == 512.0
+    assert stored["status"] == "failed" and stored["attempts"] == 2 and stored["next_try_at"] == 999
+    assert (stored["job_id"], stored["location"], stored["note"]) == ("job-2", "Bench", "new")
+
+
+@pytest.mark.parametrize("status", ["sent", "sending"])
+def test_reappending_does_not_change_the_amount_of_a_sent_or_sending_deduction(status):
+    print_id = "p" * 32
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 20.0, 640.0)])
+    row = ledger.get(print_id + ":7")
+    row.update({"status": status, "attempts": 1, "sent_at": 1234})
+    persistence.save_ledger_entry(row)
+
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 35.0, 1120.0)])
+
+    stored = ledger.get(print_id + ":7")
+    assert stored["grams"] == 20.0 and stored["mm"] == 640.0
+    assert stored["status"] == status and stored["attempts"] == 1 and stored["sent_at"] == 1234
+
+
+def test_a_retry_cannot_resurrect_a_trimmed_print_and_evict_a_newer_one(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    a, b, c = "a" * 32, "b" * 32, "c" * 32
+    persistence.append_history({"id": a, "filename": "a.gcode",
+                                "timestamp": "2026-10-01T09:00:00"},
+                               [ledger.new_entry(a, "p1", 7, 10.0, 320.0)])
+    persistence.append_history({"id": b, "filename": "b.gcode",
+                                "timestamp": "2026-10-06T09:00:00"})
+    persistence.get_store().append_history({"id": c, "filename": "c.gcode",
+                                            "timestamp": "2026-10-07T09:00:00"})
+    assert [e["filename"] for e in persistence.load_history()] == ["b.gcode", "c.gcode"]
+    assert ledger.get(a + ":7") is not None
+
+    persistence.get_store().append_history(
+        {"id": a, "filename": "a.gcode", "timestamp": "2026-10-01T09:00:00"},
+        [ledger.new_entry(a, "p1", 7, 15.0, 480.0)])
+
+    assert [e["filename"] for e in persistence.load_history()] == ["b.gcode", "c.gcode"]
+    assert ledger.get(a + ":7")["grams"] == 15.0 and ledger.get(a + ":7")["mm"] == 480.0
+
+
+def test_a_backdated_reappend_does_not_evict_a_newer_print_without_ledger_rows(monkeypatch):
+    monkeypatch.setattr(persistence, "HISTORY_MAX_ENTRIES", 2)
+    a, b, c = "a" * 32, "b" * 32, "c" * 32
+    persistence.append_history({"id": b, "filename": "b.gcode",
+                                "timestamp": "2026-10-06T09:00:00"})
+    persistence.append_history({"id": c, "filename": "c.gcode",
+                                "timestamp": "2026-10-07T09:00:00"})
+
+    persistence.get_store().append_history({"id": a, "filename": "a.gcode",
+                                            "timestamp": "2026-10-01T09:00:00"})
+
+    assert [e["filename"] for e in persistence.load_history()] == ["b.gcode", "c.gcode"]
 
 
 def test_a_version_2_store_gains_the_ledger_table(tmp_path):

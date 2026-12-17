@@ -325,6 +325,20 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             return set(state.printers)
         return users.visible_printer_ids(user, list(state.printers))
 
+    def _visible_history_printer_ids(self) -> set | None:
+        """The history printer ids this caller may see, or None when login is
+        off/unbound (no filtering). Derived from the history itself so removed
+        or offline printers keep their prints."""
+        if not AUTH_ENABLED:
+            return None
+        user = current_user(self)
+        if not user:
+            return None
+        # Include configured printers too: a print finishing between this query
+        # and the history load on a newly seen printer must not be omitted.
+        candidates = persistence.history_printer_ids() | set(state.printers)
+        return users.visible_printer_ids(user, candidates)
+
     def _visible_history(self, history: list) -> list:
         """Only the prints of printers this caller may see.
 
@@ -333,13 +347,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         with the users who may see it. An entry with no printer id (older
         history) is left in: it cannot be attributed to one.
         """
-        if not AUTH_ENABLED:
+        visible = self._visible_history_printer_ids()
+        if visible is None:
             return history
-        user = current_user(self)
-        if not user:
-            return history
-        printer_ids = {e.get("printer_id") for e in history if e.get("printer_id")}
-        scope = visibility.PrinterScope(frozenset(users.visible_printer_ids(user, printer_ids)))
+        scope = visibility.PrinterScope(frozenset(visible))
         return [e for e in history if scope.allows(e.get("printer_id"))]
 
     def _token_printer_scope(self):
@@ -788,7 +799,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             visible = self._visible_printer_ids()
             self._json([p.to_dict() for p in state.printers.values() if p.id in visible])
         elif self.path == "/api/history":
-            self._json(self._visible_history(load_history()))
+            self._json(load_history(printer_ids=self._visible_history_printer_ids()))
         elif self.path == "/api/queue":
             self._handle_queue_list()
         elif self.path.startswith("/api/queue/") and self.path.split("?")[0].endswith("/thumbnail"):
