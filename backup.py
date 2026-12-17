@@ -617,13 +617,15 @@ def restore_from_zip(zip_path: Path) -> dict:
                 if needs_store:
                     try:
                         if restoring_store:
-                            store.after_restore(DATA_DIR / STORE_NAME)
+                            store.after_restore(DATA_DIR / STORE_NAME,
+                                                active_file=persistence.ACTIVE_FILE)
                         else:
                             store.after_restore(
                                 DATA_DIR / STORE_NAME,
                                 history_file=persistence.HISTORY_FILE,
                                 ledger_file=persistence.LEDGER_FILE,
-                                max_entries=persistence.HISTORY_MAX_ENTRIES)
+                                max_entries=persistence.HISTORY_MAX_ENTRIES,
+                                active_file=persistence.ACTIVE_FILE)
                     except Exception as e:
                         raise RestoreError(f"The restored database could not be opened: {e}") from e
             except Exception as e:
