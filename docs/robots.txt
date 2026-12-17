@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://spooler-v2.github.io/spooler-v2/sitemap.xml
