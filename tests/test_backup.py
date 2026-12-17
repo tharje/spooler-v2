@@ -441,6 +441,24 @@ def test_check_startup_backup_backs_up_on_version_change():
     assert backup._VERSION_MARKER.read_text().strip() == persistence.current_version()
 
 
+def test_pre_upgrade_backup_is_stamped_with_the_version_it_protects(monkeypatch):
+    backup._VERSION_MARKER.write_text("0.0.1")
+    _write("printers.json", [])
+    backup.check_startup_backup()
+    [zip_path] = list(backup.BACKUP_DIR.glob("pre-upgrade-*.zip"))
+    with zipfile.ZipFile(zip_path) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+    assert manifest["spooler_version"] == "0.0.1"
+    backup.validate_backup_zip(zip_path)              # new version accepts it
+    monkeypatch.setattr(backup, "current_version", lambda: "0.0.1")
+    backup.validate_backup_zip(zip_path)              # the old version can restore it too
+
+
+def test_other_backups_are_stamped_with_the_running_version():
+    manifest = backup.create_backup_zip(persistence.DATA_DIR / "b.zip", include_secrets=True)
+    assert manifest["spooler_version"] == persistence.current_version()
+
+
 def test_check_startup_backup_no_backup_when_version_unchanged():
     backup._VERSION_MARKER.write_text(persistence.current_version())
     backup.check_startup_backup()
@@ -509,7 +527,7 @@ def test_create_backup_zip_takes_the_backup_lock(monkeypatch):
 def test_a_failed_pre_upgrade_backup_keeps_the_version_marker(monkeypatch):
     backup._VERSION_MARKER.write_text("0.0.1")
     real = backup.make_automatic_backup
-    monkeypatch.setattr(backup, "make_automatic_backup", lambda prefix: None)
+    monkeypatch.setattr(backup, "make_automatic_backup", lambda prefix, version=None: None)
     backup.check_startup_backup()
     assert backup._VERSION_MARKER.read_text().strip() == "0.0.1"
 
@@ -522,7 +540,7 @@ def test_a_failed_pre_upgrade_backup_keeps_the_version_marker(monkeypatch):
 
 def test_a_failed_daily_backup_keeps_the_daily_marker(monkeypatch):
     backup._DAILY_MARKER.write_text("1")
-    monkeypatch.setattr(backup, "make_automatic_backup", lambda prefix: None)
+    monkeypatch.setattr(backup, "make_automatic_backup", lambda prefix, version=None: None)
     backup.maybe_daily_backup()
     assert backup._DAILY_MARKER.read_text().strip() == "1"
     assert list(backup.BACKUP_DIR.glob("daily-*.zip")) == []
