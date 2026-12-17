@@ -705,9 +705,9 @@ def test_reappending_a_print_refreshes_deduction_amounts_without_resetting_its_s
         {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
         [ledger.new_entry(print_id, "p1", 7, 10.0, 320.0, job_id="old-job",
                           location="Old", note="old")])
-    sent = ledger.get(print_id + ":7")
-    sent.update({"status": "sent", "attempts": 2, "sent_at": 1234, "next_try_at": None})
-    persistence.save_ledger_entry(sent)
+    failed = ledger.get(print_id + ":7")
+    failed.update({"status": "failed", "attempts": 2, "next_try_at": 999})
+    persistence.save_ledger_entry(failed)
 
     persistence.append_history(
         {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
@@ -716,8 +716,27 @@ def test_reappending_a_print_refreshes_deduction_amounts_without_resetting_its_s
 
     stored = ledger.get(print_id + ":7")
     assert stored["grams"] == 16.0 and stored["mm"] == 512.0
-    assert stored["status"] == "sent" and stored["attempts"] == 2 and stored["sent_at"] == 1234
+    assert stored["status"] == "failed" and stored["attempts"] == 2 and stored["next_try_at"] == 999
     assert (stored["job_id"], stored["location"], stored["note"]) == ("job-2", "Bench", "new")
+
+
+@pytest.mark.parametrize("status", ["sent", "sending"])
+def test_reappending_does_not_change_the_amount_of_a_sent_or_sending_deduction(status):
+    print_id = "p" * 32
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 20.0, 640.0)])
+    row = ledger.get(print_id + ":7")
+    row.update({"status": status, "attempts": 1, "sent_at": 1234})
+    persistence.save_ledger_entry(row)
+
+    persistence.append_history(
+        {"id": print_id, "printer_id": "p1", "filename": "box.gcode"},
+        [ledger.new_entry(print_id, "p1", 7, 35.0, 1120.0)])
+
+    stored = ledger.get(print_id + ":7")
+    assert stored["grams"] == 20.0 and stored["mm"] == 640.0
+    assert stored["status"] == status and stored["attempts"] == 1 and stored["sent_at"] == 1234
 
 
 def test_a_retry_cannot_resurrect_a_trimmed_print_and_evict_a_newer_one(monkeypatch):
