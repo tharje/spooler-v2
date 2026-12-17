@@ -63,6 +63,8 @@ class Live {
 	// The server's clock minus the browser's (seconds), from server_time in every
 	// printer message: last_seen is server time. And a tick for "x ago" and staleness.
 	clockOffset = $state(0);
+	// Active forensics capture sessions (for the pill on the printer cards); only maintenance users see them.
+	forensicsActive = $state<{ id: string; printer_id: string | null }[]>([]);
 	now = $state(Date.now() / 1000);
 	// A light press shows the new state at once. The printer confirms a moment later.
 	lightPending = $state<Record<string, { on: boolean; until: number }>>({});
@@ -128,6 +130,20 @@ class Live {
 		this.loadLedger();
 		if (history.loaded) history.load();
 		this.loadService();
+		this.loadForensics();
+	}
+
+	async loadForensics() {
+		if (!this.permsKnown || !this.perms.includes('maintenance')) {
+			this.forensicsActive = [];
+			return;
+		}
+		const r = await fetch('/api/forensics').catch(() => null);
+		if (!r?.ok) return;
+		const d = await r.json().catch(() => ({}));
+		this.forensicsActive = Array.isArray(d.active)
+			? d.active.map((s: { id: string; printer_id?: string | null }) => ({ id: s.id, printer_id: s.printer_id ?? null }))
+			: [];
 	}
 
 	handle(msg: { type: string; [k: string]: unknown }) {
@@ -234,6 +250,9 @@ class Live {
 			case 'history_update':
 			case 'history_snapshot':
 				history.apply(msg as unknown as HistoryMessage);
+				break;
+			case 'forensics_update':
+				this.loadForensics();
 				break;
 		}
 	}
@@ -414,6 +433,7 @@ class Live {
 			this.user = me.user ?? null;
 			this.perms = (me.permissions ?? []).map((x: { key: string } | string) => (typeof x === 'string' ? x : x.key));
 			this.permsKnown = true;
+			await this.loadForensics();
 		}
 		else if (r?.status === 401) this.needsLogin = true;
 	}

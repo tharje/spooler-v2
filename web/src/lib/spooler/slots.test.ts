@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colourDistance, colourName, normColour, slotFit, slotWarnings } from './slots';
+import { colourDistance, colourName, normColour, slotChoices, slotFit, slotWarnings } from './slots';
 
 const tray = (tray_id: number, type: string, color: string, canvas_id = 0) => ({ canvas_id, tray_id, type, color });
 const trays = [tray(0, 'PLA', '#2563EB'), tray(1, 'PLA', '#DC2626'), tray(2, 'PETG', '#B91C1C')];
@@ -70,5 +70,32 @@ describe('the print dialog checks the slot chosen for each colour (#160)', () =>
 		const order = (ts: ReturnType<typeof tray>[]) => [...ts].sort((a, b) => slotFit(red, a) - slotFit(red, b)).map((x) => x.tray_id);
 		expect(order(trays)).toEqual([1, 0, 2]);                        // red PLA, blue PLA, red PETG
 		expect(Number.isFinite(slotFit({ t: 0, color: '', name: '' }, tray(0, 'PLA', '')))).toBe(true);
+	});
+});
+
+describe('slotChoices keeps a manual slot mapping across status refreshes', () => {
+	const two = [tray(0, 'PLA', '#F6F6F6'), tray(1, 'PLA', '#000000')];
+	const tools = [
+		{ t: 0, color: '#F6F6F6', name: 'PLA' },
+		{ t: 1, color: '#000000', name: 'PLA' }
+	];
+
+	it('auto-picks distinct matching slots when nothing is chosen', () => {
+		expect(slotChoices(tools, two, {})).toEqual(['0:0', '0:1']);
+	});
+
+	it('keeps a manual swap and gives the other tool the remaining slot', () => {
+		// T0 manually moved to slot 2; T1 must not stay on slot 2 too.
+		expect(slotChoices(tools, two, { '0': '0:1' })).toEqual(['0:1', '0:0']);
+		expect(slotChoices(tools, two, { '0': '0:1', '1': '0:0' })).toEqual(['0:1', '0:0']);
+	});
+
+	it('allows a manual shared slot (warnings decide), and explicit auto stays auto', () => {
+		expect(slotChoices(tools, two, { '0': '0:1', '1': '0:1' })).toEqual(['0:1', '0:1']);
+		expect(slotChoices(tools, two, { '0': 'auto' })).toEqual(['auto', '0:1']);
+	});
+
+	it('falls back to auto when a saved slot is no longer loaded', () => {
+		expect(slotChoices(tools, [two[0]], { '0': '0:1' })).toEqual(['0:0', '0:0']);
 	});
 });

@@ -58,6 +58,8 @@ starts fresh as well.
   Canvas slot summaries and the active tray.
 - `SPOOLER_DEBUG_RAW=1` also writes raw traffic to `DATA_DIR/raw/` as before (now both
   directions for CC2); keep either raw source private.
+- While a capture targets a printer (or all printers), the maintenance user's printer card
+  shows a red **Capturing** pill; it follows starts/stops live.
 
 ## Privacy and non-goals
 

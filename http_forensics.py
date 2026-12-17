@@ -11,12 +11,27 @@ All routes need the maintenance permission. Raw frames are local-only and only
 included in an explicit raw=1 download; a session's printer must be visible.
 """
 
+import asyncio
 import json
 import urllib.parse
 
 import forensics
+import http_common
+import state
 from auth import has_permission
 from http_common import HandlerBase
+
+
+def _broadcast_forensics_changed() -> None:
+    """Tell browsers to refetch capture status (a pill appears on the printer card)."""
+    loop = http_common.ws_loop()
+    if loop is None or loop.is_closed():
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(
+            state.broadcast_to_browsers({"type": "forensics_update"}), loop)
+    except Exception:
+        pass
 
 
 class ForensicsMixin(HandlerBase):
@@ -108,6 +123,7 @@ class ForensicsMixin(HandlerBase):
         except Exception as e:
             self._json({"error": str(e)}, 400)
             return
+        _broadcast_forensics_changed()
         self._json({"ok": True, "session": session})
 
     def _handle_forensics_stop(self) -> None:
@@ -131,6 +147,7 @@ class ForensicsMixin(HandlerBase):
         except forensics.ForensicsError as e:
             self._json({"error": str(e)}, 404)
             return
+        _broadcast_forensics_changed()
         self._json({"ok": True, "session": meta})
 
     def _handle_forensics_export(self) -> None:
@@ -168,4 +185,5 @@ class ForensicsMixin(HandlerBase):
         if not forensics.delete_session(sid):
             self._json({"error": "No such session"}, 404)
             return
+        _broadcast_forensics_changed()
         self._json({"ok": True})

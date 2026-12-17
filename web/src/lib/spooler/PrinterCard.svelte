@@ -4,7 +4,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
-	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock } from '@lucide/svelte';
+	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock, CircleDot } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
@@ -63,6 +63,7 @@
 	const pz = $derived(pauses(p));
 	const reason = $derived(p.state_reason ? reasonText(p.state_reason) : null);
 	const stale = $derived(isStale(p, live.serverNow()));
+	const capturing = $derived(live.forensicsActive.some((s) => s.printer_id === null || s.printer_id === p.id));
 	// The camera stream dropped: say so, with the CC2's known fix.
 	let camFailed = $state(false);
 	$effect(() => {
@@ -106,6 +107,9 @@
 		<div class="min-w-0 flex-1">
 			<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
 				<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
+				{#if capturing}
+					<Badge variant="outline" class="gap-1 border-danger/40 text-danger" role="status" title="A forensics capture is recording this printer. Stop it in Settings → Forensics."><CircleDot class="size-3" />Capturing</Badge>
+				{/if}
 				<span class="text-muted-foreground text-xs break-words">
 					<span class="model-full">{fullName(p)}</span>
 					<span class="model-short">{shortName(p)}</span>
