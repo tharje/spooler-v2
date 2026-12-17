@@ -679,18 +679,39 @@ def after_restore(db_path: Path, history_file: Path | None = None,
     with _db_lock:
         _suspended = False
         conn = _open(db_path)
-        if history_file is not None:
-            _ensure_imported(conn, history_file, max_entries)
-        if ledger_file is not None:
-            _ensure_ledger_imported(conn, ledger_file)
-        with conn:
-            # The backup has no running print (backups exclude it), so the
-            # local 2.x active_prints.json is stale and must not be imported
-            # after this restore.
-            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-                         (_ACTIVE_IMPORTED_KEY, "1"))
-            conn.execute("DELETE FROM prints WHERE state = 'running'")
+        _prepare_restored(conn, history_file, ledger_file, max_entries)
         _restore_done.set()
+
+
+def _prepare_restored(conn: sqlite3.Connection, history_file: Path | None,
+                      ledger_file: Path | None, max_entries: int) -> None:
+    """Import a 2.x backup's JSON and drop the backup's running print."""
+    if history_file is not None:
+        _ensure_imported(conn, history_file, max_entries)
+    if ledger_file is not None:
+        _ensure_ledger_imported(conn, ledger_file)
+    with conn:
+        # The backup has no running print (backups exclude it), so the local
+        # 2.x active_prints.json is stale and must not be imported after this
+        # restore.
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                     (_ACTIVE_IMPORTED_KEY, "1"))
+        conn.execute("DELETE FROM prints WHERE state = 'running'")
+
+
+def prepare_restore_file(db_path: Path, history_file: Path | None = None,
+                         ledger_file: Path | None = None, max_entries: int = 0) -> None:
+    """Open, migrate and prepare a scratch copy for a restore before it replaces
+    anything live: the running row is dropped and a 2.x backup's JSON is imported
+    here, so a failing migration or import never swaps over the live store."""
+    conn = _connect(db_path)
+    try:
+        _prepare_restored(conn, history_file, ledger_file, max_entries)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    for suffix in ("-wal", "-shm"):
+        Path(str(db_path) + suffix).unlink(missing_ok=True)
 
 
 def check_restore_file(path: Path) -> None:
@@ -716,21 +737,10 @@ def check_restore_file(path: Path) -> None:
         conn.close()
 
 
-def _open(db_path: Path) -> sqlite3.Connection:
-    """The connection for this path, created and stamped with the schema first."""
-    global _conn, _conn_path
-    if _suspended:
-        raise OSError("the data store is being restored")
-    path = str(db_path)
-    if _conn is not None and _conn_path == path:
-        return _conn
-    if _conn is not None:
-        _conn.close()
-    _conn = None
-    _conn_path = None
-
+def _connect(db_path: Path) -> sqlite3.Connection:
+    """Open and migrate one database file on its own connection."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30.0, check_same_thread=False)
+    conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
     try:
         # A real casefold for text search: SQLite's LIKE folds ASCII only, while
         # Spooler's users name files with Æ/Ø/Å and ß. Deterministic, so SQLite
@@ -780,7 +790,7 @@ def _open(db_path: Path) -> sqlite3.Connection:
         except Exception:
             conn.rollback()
             raise
-        _lock_down(path)
+        _lock_down(str(db_path))
         fs = network_filesystem(db_path.parent)
         if fs:
             _log.warning("[Store] DATA_DIR is on a network filesystem (%s); SQLite's WAL is unsafe "
@@ -788,7 +798,22 @@ def _open(db_path: Path) -> sqlite3.Connection:
     except Exception:
         conn.close()
         raise
+    return conn
 
+
+def _open(db_path: Path) -> sqlite3.Connection:
+    """The connection for this path, created and stamped with the schema first."""
+    global _conn, _conn_path
+    if _suspended:
+        raise OSError("the data store is being restored")
+    path = str(db_path)
+    if _conn is not None and _conn_path == path:
+        return _conn
+    if _conn is not None:
+        _conn.close()
+    _conn = None
+    _conn_path = None
+    conn = _connect(db_path)
     _conn, _conn_path = conn, path
     return conn
 
