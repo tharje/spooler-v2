@@ -3,6 +3,7 @@
 	// leveling (CC1/CC2), and on a CC2 with a Canvas which slot feeds each tool.
 	// Like openPrintOpts() in the previous interface: for a file on the printer
 	// (live.printFile), or for a queue job ready on its printer (live.printJob).
+	import { colourDistance, slotWarnings } from './slots';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
@@ -101,16 +102,7 @@
 		}
 		return out;
 	});
-	const rgb = (h: string) => {
-		const m = /^#?([0-9a-f]{6})$/i.exec(h || '');
-		if (!m) return null;
-		const n = parseInt(m[1], 16);
-		return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-	};
-	const dist = (a: string, b: string) => {
-		const x = rgb(a), y = rgb(b);
-		return x && y ? Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) : 1e6;
-	};
+	const dist = colourDistance;
 	type Tool = { t: number; color: string; name: string };
 	let tools = $state<Tool[]>([]);
 	let noColours = $state(false);
@@ -142,18 +134,7 @@
 			return { t: tool.t, canvas_id, tray_id };
 		});
 	});
-	const warnings = $derived.by(() => {
-		const msgs: string[] = [];
-		const seen = new Set<number>();
-		(slotMap ?? []).forEach((c, i) => {
-			const tr = trays.find((x) => x.canvas_id === c.canvas_id && x.tray_id === c.tray_id);
-			if (seen.has(c.tray_id)) msgs.push(`Slot ${c.tray_id + 1} is used for more than one colour.`);
-			seen.add(c.tray_id);
-			const want = tools[i].name;
-			if (tr && want && tr.type && want !== tr.type) msgs.push(`T${c.t + 1} wants ${want}, slot ${c.tray_id + 1} holds ${tr.type}.`);
-		});
-		return msgs;
-	});
+	const warnings = $derived(slotWarnings(tools, slotMap ?? [], trays));
 
 	function close() {
 		live.printFile = null;
