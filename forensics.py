@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -37,9 +38,13 @@ SCHEMA_VERSION = 1
 BUNDLE_VERSION = 1
 RECENT_LIMIT = 2000
 SESSION_LIMIT = 20000
+SESSION_BYTE_LIMIT = 16 * 1024 * 1024     # per active session, raw + decoded + records
+MAX_ACTIVE_SESSIONS = 2
+MAX_ACTIVE_RAW_SESSIONS = 1
 MAX_PAYLOAD_STR = 4000
 MAX_WIRE_STR = 64 * 1024
 FORENSICS_DIR = DATA_DIR / "forensics"
+_SESSION_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 _SENSITIVE_KEY_WORDS = (
     "password", "passwd", "access_code", "token", "secret", "api_key", "apikey",
@@ -76,6 +81,30 @@ def _is_sensitive_key(key: str) -> bool:
     return any(word in low for word in _SENSITIVE_KEY_WORDS)
 
 
+def _known_secrets(include_printer_names: bool = False) -> list[str]:
+    """Sensitive values to scrub. Printer names stay readable locally (a printer
+    called CC2 must not replace every CC2 in a filename); the redacted share
+    bundle adds names back in at export time."""
+    secrets = set()
+    for p in list(state.printers.values()):
+        values = [p.ip, p.access_code, p.mainboard_id]
+        if include_printer_names:
+            values.append(p.name)
+        for v in values:
+            if v and len(str(v)) >= 3:
+                secrets.add(str(v))
+        for k, v in (p.attrs or {}).items():
+            if isinstance(v, str) and v and len(v) >= 3 and any(
+                    s in k.lower() for s in ("serial", "mainboard", "hostname", "mac", "uuid", "sn")):
+                secrets.add(v)
+    return sorted(secrets, key=len, reverse=True)
+
+
+def _printer_name_secrets() -> list[str]:
+    return sorted({str(p.name) for p in state.printers.values() if p.name and len(str(p.name)) >= 3},
+                  key=len, reverse=True)
+
+
 def _redact_value(value: Any, secrets: list[str], depth: int = 0) -> Any:
     if depth > 6:
         return "<truncated>"
@@ -105,7 +134,7 @@ def _clean_payload(payload: Any | None) -> dict:
     if not isinstance(payload, dict):
         payload = {"value": payload}
     try:
-        secrets = diagnostics._known_secrets()
+        secrets = _known_secrets()
     except Exception:
         secrets = []
     return _redact_value(payload, secrets)
@@ -114,7 +143,7 @@ def _clean_payload(payload: Any | None) -> dict:
 def _clean_decoded(decoded: Any) -> Any:
     """Keep decoded wire payloads JSON-safe, bounded and redacted."""
     try:
-        secrets = diagnostics._known_secrets()
+        secrets = _known_secrets()
     except Exception:
         secrets = []
 
@@ -159,11 +188,21 @@ def _session_matches(session: dict, rec: dict) -> bool:
     return rec.get("printer_id") in (None, target)
 
 
+def _record_bytes(rec: dict) -> int:
+    try:
+        return len(json.dumps(rec, sort_keys=True, separators=(",", ":"), default=str))
+    except Exception:
+        return len(str(rec))
+
+
 def _append_session(session: dict, rec: dict) -> None:
     recs = session["records"]
-    # A full bounded deque drops the oldest; keep a count so the bundle says so.
-    if len(recs) >= recs.maxlen:
+    size = _record_bytes(rec)
+    if len(recs) >= recs.maxlen or session["bytes"] + size > SESSION_BYTE_LIMIT:
         session["dropped"] += 1
+        session["meta"]["truncated"] = True
+        return
+    session["bytes"] += size
     recs.append(copy.deepcopy(rec))
 
 
@@ -274,8 +313,13 @@ def start_session(*, note: str = "", printer_id: str | None = None, raw: bool = 
         "raw": bool(raw),
         "pre_roll": bool(pre_roll),
     }
-    session: dict[str, Any] = {"meta": meta, "records": collections.deque(maxlen=SESSION_LIMIT), "dropped": 0}
+    session: dict[str, Any] = {"meta": meta, "records": collections.deque(maxlen=SESSION_LIMIT),
+                               "dropped": 0, "bytes": 0}
     with _lock:
+        if len(_sessions) >= MAX_ACTIVE_SESSIONS:
+            raise ForensicsError(f"at most {MAX_ACTIVE_SESSIONS} capture sessions can be active")
+        if raw and sum(1 for s in _sessions.values() if s["meta"].get("raw")) >= MAX_ACTIVE_RAW_SESSIONS:
+            raise ForensicsError("a raw capture session is already active; stop it first")
         if pre_roll:
             for r in _recent:
                 if _session_matches(session, r):
@@ -296,11 +340,19 @@ def _session_dir() -> None:
         pass
 
 
+def _valid_session_id(sid: str) -> bool:
+    return isinstance(sid, str) and bool(_SESSION_ID_RE.fullmatch(sid))
+
+
 def _meta_path(sid: str):
+    if not _valid_session_id(sid):
+        raise ForensicsError(f"invalid session id {sid!r}")
     return FORENSICS_DIR / f"{sid}.meta.json"
 
 
 def _ndjson_path(sid: str):
+    if not _valid_session_id(sid):
+        raise ForensicsError(f"invalid session id {sid!r}")
     return FORENSICS_DIR / f"{sid}.ndjson"
 
 
@@ -338,6 +390,8 @@ def active_sessions() -> list[dict]:
 
 
 def _read_session(session_id: str) -> tuple[dict, list[dict]]:
+    if not _valid_session_id(session_id):
+        raise ForensicsError(f"no session {session_id!r}")
     meta_file = _meta_path(session_id)
     data_file = _ndjson_path(session_id)
     if not meta_file.exists() or not data_file.exists():
@@ -364,6 +418,8 @@ def list_sessions() -> list[dict]:
 
 def delete_session(session_id: str) -> bool:
     """Delete a stopped session (and any active one). Returns False if unknown."""
+    if not _valid_session_id(session_id):
+        return False
     removed = False
     with _lock:
         if _sessions.pop(session_id, None) is not None:
@@ -426,6 +482,8 @@ def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
         records = recent()
         records = _filter_records(records, printer_ids)
     else:
+        if not _valid_session_id(session_id):
+            raise ForensicsError(f"no session {session_id!r}")
         with _lock:
             active = _sessions.get(session_id)
             if active is not None:
@@ -440,6 +498,9 @@ def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
         records = _filter_records(records, printer_ids)
 
     raw_records = [r for r in records if r.get("raw") is not None]
+    name_secrets = [] if include_raw else _printer_name_secrets()
+    if not include_raw:
+        records = [_redact_value(r, name_secrets) for r in records] if name_secrets else records
     timeline = []
     for r in records:
         copy_r = copy.deepcopy(r)
@@ -468,6 +529,9 @@ def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
                             for r in raw_records).encode()
         checksums["raw.ndjson"] = hashlib.sha256(raw_bytes).hexdigest()
     manifest["checksums"] = checksums
+    note_text = str(meta.get("note") or "(none)").strip()
+    if name_secrets:
+        note_text = diagnostics.redact(note_text, name_secrets)
     notes = [
         "# Forensics notes",
         "",
@@ -479,7 +543,7 @@ def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
         "",
         "## Note",
         "",
-        (str(meta.get("note") or "(none)")).strip(),
+        note_text,
         "",
         "Generated locally by Spooler. Review before sharing publicly; raw frames can contain",
         "printer identifiers, and notes may contain private paths or names.",

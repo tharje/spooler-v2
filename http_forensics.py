@@ -102,7 +102,7 @@ class ForensicsMixin(HandlerBase):
             session = forensics.start_session(
                 note=str(body.get("note") or ""),
                 printer_id=printer_id,
-                raw=bool(body.get("raw", True)),
+                raw=bool(body.get("raw", False)),
                 pre_roll=bool(body.get("pre_roll", True)),
             )
         except Exception as e:

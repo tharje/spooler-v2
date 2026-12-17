@@ -22,7 +22,15 @@ in a normal ("share") bundle.
 
 Saved sessions and raw data live under `DATA_DIR/forensics/` (0700 dir, 0600 files).
 `raw=1` is an explicit local download; raw frames can contain printer identifiers and
-must be reviewed before sharing. Only the requested user's visible printers are exported.
+must be reviewed before sharing. Raw capture is off by default. Only the requested user's
+visible printers are exported, and the non-raw share bundle replaces printer names with
+`<redacted>`.
+
+Limits: at most 2 capture sessions can be active at once, at most 1 with raw frames; each
+session keeps at most 20,000 records and 16 MiB of encoded data (older/new records past the
+budget are dropped and the session is marked `truncated`). Active sessions are memory-only
+until stopped, so a crash/restart loses an in-progress capture; the always-on recent ring
+starts fresh as well.
 
 ## Bundle layout (`bundle_version` 1)
 

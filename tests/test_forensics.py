@@ -311,3 +311,58 @@ async def test_printer_actions_record_start_intent_and_result():
     intent = forensics.recent()[-2]
     assert intent["payload"]["print_opts"]["slot_map"][0]["tray_id"] == 1
     assert forensics.recent()[-1]["payload"]["ok"] is False
+
+
+def test_session_ids_cannot_escape_the_forensics_folder(tmp_path):
+    forensics.reset()
+    (tmp_path / "leak.meta.json").write_text('{"id":"leak","printer_id":null}')
+    (tmp_path / "leak.ndjson").write_text('{"secret":"from outside the folder"}\n')
+    for bad in ("../leak", "leak", "../leak.meta", "0123456789ab/../leak"):
+        with pytest.raises(forensics.ForensicsError):
+            forensics.export_bundle(bad)
+    assert forensics.delete_session("../leak") is False
+
+
+def test_forensics_has_session_count_and_byte_budgets(monkeypatch):
+    forensics.reset()
+    raw_s = forensics.start_session(printer_id="p1", raw=True)
+    with pytest.raises(forensics.ForensicsError):
+        forensics.start_session(printer_id="p1", raw=True)
+    other = forensics.start_session(printer_id="p1", raw=False)
+    with pytest.raises(forensics.ForensicsError):
+        forensics.start_session(printer_id="p1", raw=False)
+    forensics.stop_session(other["id"])
+    forensics.stop_session(raw_s["id"])
+
+    forensics.reset()
+    monkeypatch.setattr(forensics, "SESSION_BYTE_LIMIT", 300)
+    s = forensics.start_session(printer_id="p1", raw=True)
+    forensics.record_wire("p1", "cc2_mqtt", "tx", "x" * 500, decoded={"method": 1020})
+    forensics.record("printer.cc2", "event", "small", {"ok": True}, printer_id="p1")
+    meta = forensics.stop_session(s["id"])
+    assert meta["record_count"] >= 1 and meta["dropped"] >= 1 and meta["truncated"] is True
+
+
+def test_printer_names_stay_readable_locally_and_are_redacted_in_the_share_bundle(monkeypatch):
+    from printers.cc1 import CC1Connection
+
+    forensics.reset()
+    monkeypatch.setattr(state, "printers", {"p1": CC1Connection("p1", "192.0.2.10", "CC2")})
+    forensics.record("printer.cc1", "event", "note", {"text": "CC2 heater warm"}, printer_id="p1")
+    assert "CC2 heater warm" in forensics.recent()[-1]["payload"]["text"]
+
+    share = _bundle(forensics.export_bundle(None, include_raw=False))
+    timeline = [json.loads(line) for line in share["timeline.ndjson"].decode().splitlines()]
+    rec = next(r for r in timeline if r["name"] == "note")
+    assert "CC2" not in rec["payload"]["text"] and "<redacted>" in rec["payload"]["text"]
+    full = _bundle(forensics.export_bundle(None, include_raw=True))
+    timeline = [json.loads(line) for line in full["timeline.ndjson"].decode().splitlines()]
+    rec = next(r for r in timeline if r["name"] == "note")
+    assert rec["payload"]["text"] == "CC2 heater warm"
+
+
+def test_http_start_defaults_to_no_raw_frames(monkeypatch):
+    forensics.reset()
+    status, body = _call(monkeypatch, "POST", "/api/forensics/start",
+                         {"printer_id": "p1", "note": "no raw"}, visible={"p1"})
+    assert status == 200 and json.loads(body)["session"]["raw"] is False

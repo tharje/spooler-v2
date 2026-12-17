@@ -43,7 +43,7 @@
 	let busy = $state(false);
 	let note = $state('');
 	let printerId = $state('');
-	let raw = $state(true);
+	let raw = $state(false);
 	let preRoll = $state(true);
 	const printers = $derived(Object.values(live.printers).sort((a, b) => a.name.localeCompare(b.name)));
 	const activeIds = $derived(new Set(active.map((s) => s.id)));
