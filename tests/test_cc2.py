@@ -910,3 +910,137 @@ def test_small_time_left_changes_stay_quiet(printer, caplog):
     for remaining in (900, 870, 800, 760):
         printer._note_remaining_estimate(remaining)
     assert "jumped" not in caplog.text
+
+
+# ── reading a file back to learn its pauses and layer times (#156) ───────────
+
+GCODE = (b"; HEADER_BLOCK_START\n; estimated printing time (normal mode) = 10m 0s\n; HEADER_BLOCK_END\n"
+         b";LAYER_CHANGE\n;LAYER:0\nG1 X1\n;LAYER:1\nM600\nG1 X2\n;LAYER:2\nG1 X3\n")
+
+
+@pytest.fixture
+def fetches(monkeypatch):
+    import uploads
+    calls = []
+
+    def fake(host, port, filename, token, dest, **kw):
+        calls.append((host, port, filename, token))
+        dest.write_bytes(GCODE)
+        return len(GCODE)
+    monkeypatch.setattr(uploads, "get_file_from_cc2", fake)
+    return calls
+
+
+def idle(p):
+    p._cc2_state["machine_status"] = {"status": 1, "sub_status": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_file_spooler_never_saw_is_read_back_and_its_pauses_learned(printer, fetches):
+    import gcode
+    idle(printer)
+    printer.access_code = "9999"
+    assert gcode.cached_meta("plate.gcode") == {}
+    assert await printer.learn_file("plate.gcode")
+    assert fetches == [("10.0.0.5", 80, "plate.gcode", "9999")]
+    assert len(gcode.cached_meta("plate.gcode")["pauses"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_busy_printer_or_a_known_file_is_left_alone(printer, fetches):
+    printer._cc2_state["machine_status"] = {"status": 2, "sub_status": 0}
+    assert not await printer.learn_file("plate.gcode")
+    idle(printer)
+    assert await printer.learn_file("plate.gcode")
+    assert not await printer.learn_file("plate.gcode")             # known now
+    assert len(fetches) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_not_retried_at_once(printer, monkeypatch):
+    import uploads
+    calls = []
+
+    def silent(*a, **kw):
+        calls.append(1)
+        raise uploads.UploadError("The printer did not answer")
+    monkeypatch.setattr(uploads, "get_file_from_cc2", silent)
+    idle(printer)
+    assert not await printer.learn_file("plate.gcode")
+    assert not await printer.learn_file("plate.gcode")
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_start_waits_for_a_read_in_progress(printer, monkeypatch):
+    import asyncio
+    import threading
+    import uploads
+    release, order = threading.Event(), []
+
+    def slow(host, port, filename, token, dest, **kw):
+        release.wait(5)
+        order.append("read done")
+        dest.write_bytes(GCODE)
+        return len(GCODE)
+    monkeypatch.setattr(uploads, "get_file_from_cc2", slow)
+
+    async def send(cmd, data=None):
+        order.append(f"cmd {cmd}")
+        return True
+    printer.send_cmd = send
+    idle(printer)
+    learning = asyncio.create_task(printer.learn_file("plate.gcode"))
+    await asyncio.sleep(0.05)
+    starting = asyncio.create_task(printer.start_print_file("plate.gcode"))
+    await asyncio.sleep(0.05)
+    assert order == []                                   # the start is held back
+    release.set()
+    await learning
+    await starting
+    assert order == ["read done", "cmd 1020"]
+
+
+@pytest.mark.asyncio
+async def test_a_file_printed_straight_from_the_slicer_is_read_back_once_the_printer_is_idle(printer, fetches):
+    import asyncio
+    import gcode
+    printer._cc2_state["print_status"] = {"state": "printing", "filename": "plate.gcode"}
+    printer._cc2_state["machine_status"] = {"status": 2, "sub_status": 0}
+    printer._apply_cc2_status()
+    await asyncio.sleep(0.05)
+    assert fetches == []                                   # busy: not now
+
+    printer._cc2_state["print_status"] = {"state": "complete", "filename": "plate.gcode"}
+    printer._apply_cc2_status()
+    await asyncio.sleep(0.05)
+    assert fetches == []                                   # still not idle
+
+    idle(printer)
+    printer._apply_cc2_status()
+    await asyncio.sleep(0.05)
+    assert [f[2] for f in fetches] == ["plate.gcode"]
+    assert gcode.cached_meta("plate.gcode")["pauses"]
+    printer._apply_cc2_status()
+    await asyncio.sleep(0.05)
+    assert len(fetches) == 1                               # once
+
+
+def test_asking_for_a_file_s_details_also_reads_it_back(printer, monkeypatch):
+    import asyncio
+    import printer_actions
+    called = []
+
+    async def info(name):
+        called.append(("info", name))
+
+    async def learn(name):
+        called.append(("learn", name))
+        return True
+    printer.fetch_file_info, printer.learn_file = info, learn
+
+    async def go():
+        printer_actions.get_file_info(printer, "plate.gcode")
+        await asyncio.sleep(0.01)
+    asyncio.run(go())
+    assert sorted(called) == [("info", "plate.gcode"), ("learn", "plate.gcode")]

@@ -198,6 +198,11 @@ class CC2Connection(PrinterConnection):
                                             # 6000 partials carry current_layer only
         self._last_active_filament_mm = 0.0 # snapshot for cancelled prints
         self._meta_fetch_filename    = ""   # avoid duplicate 1046 fetches
+        # Reading a file back (#156): the printer is busy while it sends one,
+        # so a start waits for a read in progress; a failed read waits too.
+        self._read_lock = asyncio.Lock()
+        self._read_failed: dict[str, float] = {}
+        self._read_after_print = ""
 
     async def connect(self) -> None:
         self._prev_active_tray_id = -2
@@ -825,7 +830,64 @@ class CC2Connection(PrinterConnection):
         # so one request switches both off.
         return await self.send_cmd(1028, {"extruder": 0, "heater_bed": 0})
 
+    READ_RETRY_S = 600
+
+    async def learn_file(self, filename: str) -> bool:
+        """Read a file Spooler never received back from the printer and keep
+        what the slicer wrote in it (pauses, layer times), as for an upload.
+        Only while the printer is idle: it refuses while busy. True when a
+        file was read; False when it was known, the printer busy, or the read
+        failed (then it is not tried again for READ_RETRY_S)."""
+        import gcode
+        import uploads
+        if not filename or not filename.lower().endswith((".gcode", ".gco")):
+            return False
+        if gcode.cached_meta(filename) or not self._idle():
+            return False
+        if time.monotonic() - self._read_failed.get(filename, -1e9) < self.READ_RETRY_S:
+            return False
+        loop = asyncio.get_running_loop()
+        dest = uploads.UPLOAD_DIR / f".read-back-{uuid.uuid4().hex}.gcode"
+        async with self._read_lock:
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                await loop.run_in_executor(None, lambda: uploads.get_file_from_cc2(
+                    self.ip, 80, filename, self.access_code or "123456", dest))
+                await loop.run_in_executor(None, gcode.meta_for_file, dest, filename)
+            except (uploads.UploadError, OSError) as e:
+                self._read_failed[filename] = time.monotonic()
+                log.info(f"[Printer {self.name}] Could not read {filename} back from the printer: {e}")
+                return False
+            finally:
+                dest.unlink(missing_ok=True)
+        self._read_failed.pop(filename, None)
+        log.info(f"[Printer {self.name}] Read {filename} back from the printer; its pauses and layer times are known now")
+        return True
+
+    def _read_back_when_idle(self, state_str: str) -> None:
+        """A file printed here (from the slicer or the screen, so perhaps never
+        seen by Spooler) is read back once the printer is idle again, so the
+        next print of it knows its pauses and layer times."""
+        if state_str in ("printing", "paused") and self._current_filename:
+            self._read_after_print = self._current_filename
+            return
+        name = self._read_after_print
+        if not name or not self._idle():
+            return
+        self._read_after_print = ""
+        try:
+            asyncio.get_running_loop().create_task(self.learn_file(name))
+        except RuntimeError:
+            pass
+
+    def _idle(self) -> bool:
+        return (self._cc2_state.get("machine_status") or {}).get("status") == 1
+
     async def start_print_file(self, filename: str, print_opts: dict | None = None) -> bool:
+        async with self._read_lock:        # the printer is busy while it sends a file
+            return await self._start_print_file(filename, print_opts)
+
+    async def _start_print_file(self, filename: str, print_opts: dict | None = None) -> bool:
         self._current_filename = filename
         opts = print_opts or {}
         leveling = bool(opts.get("leveling"))
@@ -893,6 +955,7 @@ class CC2Connection(PrinterConnection):
         if filename_from_ps:
             self._current_filename = filename_from_ps
         sub_status     = ms.get("sub_status", 0)
+        self._read_back_when_idle(state_str)
 
         # external_device.camera -- verified against Elegoo's elegoo-link SDK
         # (externalDeviceStatus.cameraConnected) as the printer's own signal
