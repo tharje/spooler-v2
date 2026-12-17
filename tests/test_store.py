@@ -482,6 +482,15 @@ def test_a_finished_print_replaces_the_running_row():
     assert [e["id"] for e in persistence.load_history()] == [print_id]
 
 
+def test_a_stale_save_for_a_finished_print_does_not_delete_the_live_running_row():
+    persistence.append_history({"id": "o" * 32, "printer_id": "p1", "filename": "old.gcode"})
+    _save_running("p1", _acct("n" * 32, filename="new.gcode"))
+    _save_running("p1", _acct("o" * 32, filename="old.gcode"))   # late save for the finished print
+    loaded = persistence.get_store().load_running("p1")
+    assert loaded is not None and loaded["print_id"] == "n" * 32
+    assert persistence.get_history_entry("o" * 32)["filename"] == "old.gcode"
+
+
 def test_clearing_running_leaves_history_alone():
     persistence.append_history({"id": "h" * 32, "filename": "done.gcode"})
     _save_running("p1", _acct("r" * 32))
