@@ -460,3 +460,58 @@ def test_a_file_over_the_limit_is_dropped_not_left_half_written(tmp_path, cc2_fi
     with pytest.raises(uploads.UploadError, match="too large"):
         uploads.get_file_from_cc2("127.0.0.1", cc2_files, "big.gcode", "123456", dest, max_bytes=4000)
     assert not dest.exists() and not list(tmp_path.iterdir())
+
+
+class _CC2Broken(BaseHTTPRequestHandler):
+    """A CC2 that goes wrong mid-send: cut off, too slow, or no length."""
+    protocol_version = "HTTP/1.1"
+    mode = "cut"
+
+    def do_GET(self):
+        body = b"x" * 5000
+        self.send_response(200)
+        if _CC2Broken.mode != "no-length":
+            self.send_header("Content-Length", str(len(body)))
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        if _CC2Broken.mode == "cut":
+            self.wfile.write(b"3e8\r\n" + body[:1000] + b"\r\n")
+            self.wfile.write(b"3e8\r\n" + body[:200])          # then the line drops
+            self.wfile.flush()
+            self.connection.shutdown(2)
+            return
+        for i in range(0, len(body), 1000):
+            if _CC2Broken.mode == "slow":
+                threading.Event().wait(0.3)
+            self.wfile.write(b"3e8\r\n" + body[i:i + 1000] + b"\r\n")
+            self.wfile.flush()
+        self.wfile.write(b"0\r\n\r\n")
+
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture
+def broken_cc2():
+    from socketserver import ThreadingMixIn
+
+    class Srv(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+    srv = Srv(("127.0.0.1", 0), _CC2Broken)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("mode,kw,message", [
+    ("cut", {}, "incomplete|could not read"),                          # the line drops mid-file
+    ("no-length", {"max_bytes": 3000}, "too large"),                  # the limit while it streams
+    ("slow", {"deadline": 0.5}, "too long"),                          # a whole-file time limit
+])
+def test_a_read_that_goes_wrong_midway_leaves_nothing_behind(tmp_path, broken_cc2, mode, kw, message):
+    _CC2Broken.mode = mode
+    dest = tmp_path / "x.gcode"
+    with pytest.raises(uploads.UploadError, match=f"(?i){message}"):
+        uploads.get_file_from_cc2("127.0.0.1", broken_cc2, "a.gcode", "123456", dest, **kw)
+    assert not list(tmp_path.iterdir())

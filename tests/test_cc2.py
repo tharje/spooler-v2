@@ -1044,3 +1044,117 @@ def test_asking_for_a_file_s_details_also_reads_it_back(printer, monkeypatch):
         await asyncio.sleep(0.01)
     asyncio.run(go())
     assert sorted(called) == [("info", "plate.gcode"), ("learn", "plate.gcode")]
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_waited_behind_a_start_does_not_ask_a_busy_printer(printer, fetches):
+    import asyncio
+    idle(printer)
+
+    async def send(cmd, data=None):
+        printer._cc2_state["machine_status"] = {"status": 2, "sub_status": 0}   # printing now
+        return True
+    printer.send_cmd = send
+    async with printer._read_lock:                       # a start holds the printer
+        learning = asyncio.create_task(printer.learn_file("other.gcode"))
+        await asyncio.sleep(0.05)
+        await printer._start_print_file("plate.gcode")
+    assert not await learning
+    assert fetches == []
+    assert "other.gcode" not in printer._read_failed      # not a failure: tried again later
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_cannot_be_parsed_is_logged_and_not_retried_at_once(printer, fetches, monkeypatch, caplog):
+    import gcode
+
+    def broken(*a, **kw):
+        raise ValueError("odd file")
+    monkeypatch.setattr(gcode, "meta_for_file", broken)
+    idle(printer)
+    assert not await printer.learn_file("plate.gcode")
+    assert not await printer.learn_file("plate.gcode")
+    assert len(fetches) == 1
+    assert "odd file" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_what_was_read_back_is_used_at_once_not_after_a_minute(printer, fetches):
+    import gcode
+    idle(printer)
+    assert printer._file_meta("plate.gcode") == {}          # remembered as unknown
+    assert await printer.learn_file("plate.gcode")
+    assert printer._file_meta("plate.gcode") == gcode.cached_meta("plate.gcode") != {}
+
+
+@pytest.mark.asyncio
+async def test_the_print_that_just_ended_gets_the_slicer_estimate_once_read_back(printer, fetches):
+    import persistence
+    persistence.append_history({"id": "h-old", "printer_id": printer.id, "filename": "plate.gcode",
+                                "estimated_time_s": None})
+    persistence.append_history({"id": "h-other", "printer_id": "elsewhere", "filename": "plate.gcode",
+                                "estimated_time_s": None})
+    persistence.append_history({"id": "h1", "printer_id": printer.id, "filename": "plate.gcode",
+                                "estimated_time_s": None})
+    idle(printer)
+    assert await printer.learn_file("plate.gcode")
+    assert persistence.get_history_entry("h1")["estimated_time_s"] == 600
+    assert persistence.get_history_entry("h-other")["estimated_time_s"] is None
+    assert persistence.get_history_entry("h-old")["estimated_time_s"] is None   # only the latest
+
+
+@pytest.mark.asyncio
+async def test_a_start_of_a_file_spooler_never_saw_reads_it_first(printer, fetches):
+    import gcode
+    sent = []
+
+    async def send(cmd, data=None):
+        sent.append(cmd)
+        return True
+    printer.send_cmd = send
+    idle(printer)
+    assert await printer.start_print_file("queued.gcode")
+    assert [f[2] for f in fetches] == ["queued.gcode"]
+    assert gcode.cached_meta("queued.gcode")["pauses"]
+    assert sent == [1020]
+
+
+@pytest.mark.asyncio
+async def test_an_upload_waits_for_a_read_in_progress(printer, monkeypatch, tmp_path):
+    import asyncio
+    import uploads
+    order = []
+    monkeypatch.setattr(uploads, "put_file_chunked", lambda *a, **kw: order.append("upload") or {})
+    src = tmp_path / "a.gcode"
+    src.write_bytes(GCODE)
+    async with printer._read_lock:
+        up = asyncio.create_task(printer.upload_file(src, "a.gcode"))
+        await asyncio.sleep(0.05)
+        order.append("read done")
+    await up
+    assert order == ["read done", "upload"]
+
+
+TIMED = (b"; HEADER_BLOCK_START\n; estimated printing time (normal mode) = 3m 0s\n; HEADER_BLOCK_END\n"
+         b";LAYER_CHANGE\n;Z:0.2\nM73 P0 R3\nG1 X1\n;LAYER_CHANGE\n;Z:0.4\nM73 P33 R2\nM600\nG1 X2\n"
+         b";LAYER_CHANGE\n;Z:0.6\nM73 P66 R1\nG1 X3\nM73 P100 R0\n")
+
+
+@pytest.mark.asyncio
+async def test_a_file_read_back_is_known_exactly_as_its_uploaded_copy(printer, monkeypatch, tmp_path):
+    import gcode
+    import uploads
+
+    def fake(host, port, filename, token, dest, **kw):
+        dest.write_bytes(TIMED)
+        return len(TIMED)
+    monkeypatch.setattr(uploads, "get_file_from_cc2", fake)
+    idle(printer)
+    assert await printer.learn_file("fetched.gcode")
+    copy = tmp_path / "uploaded.gcode"
+    copy.write_bytes(TIMED)
+    uploads.on_file_uploaded(printer.id, copy, "uploaded.gcode")
+    fetched, uploaded = gcode.cached_meta("fetched.gcode"), gcode.cached_meta("uploaded.gcode")
+    assert fetched["pauses"] and fetched["time_map"]
+    assert {k: fetched.get(k) for k in ("pauses", "time_map", "estimated_time")} == \
+           {k: uploaded.get(k) for k in ("pauses", "time_map", "estimated_time")}

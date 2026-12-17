@@ -342,8 +342,13 @@ def put_file_chunked(host: str, port: int, path: str, local_path: Path, remote_n
         conn.close()
 
 
+# A read back is a convenience; a print start waits behind it (#156).
+READ_BACK_DEADLINE_S = 60.0
+
+
 def get_file_from_cc2(host: str, port: int, filename: str, token: str, dest: Path,
-                      timeout: float = 10.0, max_bytes: int | None = None) -> int:
+                      timeout: float = 10.0, max_bytes: int | None = None,
+                      deadline: float = READ_BACK_DEADLINE_S) -> int:
     """Read a file back from a Centauri Carbon 2 (#156) into `dest`; returns its size.
 
     Verified on a real CC2 (stock 02.01.01.13), from the firmware's
@@ -351,12 +356,16 @@ def get_file_from_cc2(host: str, port: int, filename: str, token: str, dest: Pat
     `X-Token` as query parameters, answered with a chunked body and a
     Content-Length. A wrong token, a missing file or a printer that is busy
     get no answer at all, so `timeout` is short and silence is the error.
-    Nothing is left at `dest` unless the whole file arrived."""
+    `timeout` covers each read; `deadline` the whole file, so a start that
+    waits behind a read back never waits for long. Nothing is left at `dest`
+    unless the whole file arrived."""
+    import time
     import urllib.parse
     limit = max_bytes if max_bytes is not None else max_upload_bytes()
     query = urllib.parse.urlencode({"file_name": filename, "X-Token": token})
     part = dest.with_name(dest.name + ".part")
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    give_up = time.monotonic() + deadline
     try:
         try:
             conn.request("GET", f"/download?{query}")
@@ -374,13 +383,16 @@ def get_file_from_cc2(host: str, port: int, filename: str, token: str, dest: Pat
                 n += len(chunk)
                 if n > limit:
                     raise UploadError("The file is too large to read back.")
+                if time.monotonic() > give_up:
+                    raise UploadError(f"Reading the file back took too long (over {deadline:g} s).")
                 f.write(chunk)
         if expected and expected.isdigit() and n != int(expected):
             raise UploadError(f"The file arrived incomplete ({n} of {expected} bytes).")
         part.replace(dest)
         return n
-    except OSError as e:
-        raise UploadError(f"Could not read the file from the printer: {e}") from e
+    except (OSError, http.client.HTTPException) as e:
+        # HTTPException covers a line that drops mid-file (IncompleteRead).
+        raise UploadError(f"Could not read the file from the printer: {e!r}") from e
     finally:
         conn.close()
         part.unlink(missing_ok=True)
