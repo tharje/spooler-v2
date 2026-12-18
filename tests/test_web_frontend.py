@@ -1,25 +1,26 @@
 """http_handler.py — `/` serves the frontend (web/build); the old addresses go to it, and a
 checkout that has not built it says how to."""
 
-import io
+import asyncio
 
+import httpx
 import pytest
 
 import http_common
 import http_handler
+import transport
 
 
 def _get(path, accept="text/html"):
-    h = object.__new__(http_handler.SPHandler)
-    h.command, h.path, h.request_version, h.requestline = "GET", path, "HTTP/1.1", f"GET {path} HTTP/1.1"
-    h.headers = type("H", (dict,), {"get": lambda self, k, d=None: dict.get(self, k, d)})({"Accept": accept})
-    h.client_address = ("10.0.0.9", 1234)
-    h.rfile, h.wfile = io.BytesIO(b""), io.BytesIO()
-    h.server = type("S", (), {})()
-    h.directory = str(http_common.WEB_BUILD_DIR)
-    h.do_GET()
-    head, _, body = h.wfile.getvalue().partition(b"\r\n\r\n")
-    return head.decode(), body
+    async def go():
+        app = transport.create_app()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test") as c:
+            return await c.get(path, headers={"Accept": accept}, follow_redirects=False)
+    r = asyncio.run(go())
+    head = f"HTTP/1.1 {r.status_code}\r\n" + "\r\n".join(
+        f"{k.title()}: {v}" for k, v in r.headers.items())
+    return head, r.content
 
 
 def _status(head):
@@ -40,6 +41,7 @@ def build(tmp_path, monkeypatch):
     (b / "login.html").write_text("<!doctype html><title>login</title>")
     (tmp_path / "secret.txt").write_text("not for the browser")
     monkeypatch.setattr(http_common, "WEB_BUILD_DIR", b)
+    monkeypatch.setattr(transport, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: False)
     return b
@@ -116,6 +118,7 @@ def test_our_pages_win_over_the_spoolman_proxy(build, monkeypatch):
 
 def test_without_a_build_the_pages_say_how_to_build_it(tmp_path, monkeypatch):
     monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "missing")
+    monkeypatch.setattr(transport, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: False)
     for path in ("/", "/login", "/queue"):
@@ -127,6 +130,7 @@ def test_without_a_build_the_pages_say_how_to_build_it(tmp_path, monkeypatch):
 def test_without_a_build_the_app_files_still_come_from_web_static(tmp_path, monkeypatch):
     """The installed app's files live in web/static, so they are there even before a build."""
     monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "missing")
+    monkeypatch.setattr(transport, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     for path in ("/sw.js", "/manifest.json", "/icon-192.png", "/icon.svg"):
         head, body = _get(path)
@@ -138,6 +142,7 @@ def test_without_a_build_the_app_files_still_come_from_web_static(tmp_path, monk
 
 @pytest.fixture
 def signed_out(build, monkeypatch):
+    monkeypatch.setattr(transport, "_auth_ok", lambda handler: False)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: False)
     return build
 
@@ -192,6 +197,7 @@ def test_the_changelog_is_served_from_the_file_the_server_reads_the_version_from
 def test_the_changelog_is_served_without_a_web_build_too(tmp_path, monkeypatch):
     import persistence
     monkeypatch.setattr(http_common, "WEB_BUILD_DIR", tmp_path / "nothing-built")
+    monkeypatch.setattr(transport, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
     monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: False)
     f = tmp_path / "changelog.json"
@@ -202,6 +208,7 @@ def test_the_changelog_is_served_without_a_web_build_too(tmp_path, monkeypatch):
 
 
 def test_a_signed_out_browser_does_not_get_the_changelog(build, monkeypatch):
+    monkeypatch.setattr(transport, "_auth_ok", lambda handler: False)
     monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: False)
     head, _ = _get("/changelog.json")
     assert _status(head) == "302" and "/login" in head

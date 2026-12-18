@@ -17,9 +17,9 @@ These steps follow each platform's own documentation, but not every one has been
 
   | Port | Used by |
   |---|---|
-  | 8080 | Spooler's pages (HTTP) |
-  | 8443 | Spooler's pages (HTTPS) |
-  | 8765, 8766 | the old WebSocket ports, for older clients |
+  | 8080 | Spooler's pages and WebSocket (HTTP) |
+  | 8443 | Spooler's pages and WebSocket (HTTPS) |
+  | 8765, 8766 | the old WebSocket ports, for older clients (removed in 3.1) |
   | 7912 | Spoolman |
 
   If another app already uses one of Spooler's ports, set another in a `.env` file next to `docker-compose.yml`, for example `HTTP_PORT=8090`. The other settings are `HTTPS_PORT`, `WS_PORT` and `WSS_PORT`. For Spoolman, change `SPOOLMAN_PORT` in the compose file, and enter the new address under **Settings → Services and data**.

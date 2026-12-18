@@ -62,6 +62,7 @@ ROOT_MODULES = {
     "stats.py",
     "store.py",
     "tray_links.py",
+    "transport.py",
     "update_check.py",
     "uploads.py",
     "users.py",

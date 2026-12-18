@@ -1,40 +1,31 @@
 """
-HTTP request handler: static files + /api/ routes.
+Compatibility stdlib request handler for routes not yet moved to transport.py.
 """
 
-import asyncio
 import json
-import mimetypes
-import posixpath
 import logging
-import ssl
 import socket
 import subprocess
-import threading
-import time
 import urllib.parse
 import urllib.request
 import urllib.error
-from collections.abc import Callable
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
-from typing import Any
 
 import os
 import diagnostics
 import state
 import visibility
 from auth import (
-    AUTH_ENABLED, BCRYPT_AVAILABLE, SECURE_COOKIES, SESSION_COOKIE,
-    _auth_ok, _check_rate_limit, _create_session, _invalidate_session,
-    _parse_sid, _reset_rate_limit, current_user, has_permission,
+    AUTH_ENABLED, SECURE_COOKIES, SESSION_COOKIE,
+    _auth_ok, current_user, has_permission,
 )
 import users
 from backup import list_auto_backups
 from features import describe_all as describe_all_features, is_enabled
-from persistence import DATA_DIR, current_version, load_history
-from notify.push import WEBPUSH_AVAILABLE, get_public_key, load_notif_settings
-from spoolman import get_spoolman_db, get_spoolman_url, spoolman_ui_url
+from persistence import DATA_DIR, load_history
+from notify.push import load_notif_settings
+from spoolman import get_spoolman_db, get_spoolman_url
 import http_common
 from http_external import ExternalRoutesMixin
 from http_proxy import ProxyMixin
@@ -52,16 +43,10 @@ import persistence
 from notify import push
 from notify import user_channels
 import api_tokens
-import spaghetti
 import update_check
 from notify import notifiers
 
 log = logging.getLogger(__name__)
-
-try:
-    import bcrypt as _bcrypt
-except ImportError:
-    _bcrypt = None  # type: ignore
 
 CERT_FILE = DATA_DIR / "cert.pem"
 KEY_FILE  = DATA_DIR / "key.pem"
@@ -69,7 +54,6 @@ KEY_FILE  = DATA_DIR / "key.pem"
 MAX_BODY = 100 * 1024 * 1024  # 100 MB
 EXTERNAL_MAX_BODY = 16 * 1024  # the external API only ever takes a few bytes of JSON
 
-_current_version = current_version  # kept as a module-local alias; call sites unchanged
 
 def proxy_spoolman_enabled() -> bool:
     # Read live (not a module constant) so a change in Settings -> Integrations
@@ -122,48 +106,6 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
-# The frontend's directories live in http_common.py: the /ask page
-# (http_requests) needs them too, and importing this module for them made an
-# import cycle (issue #224).
-# What a signed-out browser may load of the frontend: the sign-in page,
-# the files it is built from, and what an installed app fetches on its own.
-_WEB_OPEN = ("/login", "/login.html", "/icon.svg", "/favicon.ico", "/sw.js", "/manifest.json",
-             "/icon-192.png", "/icon-512.png")
-
-
-_NOT_BUILT_HTML = (
-    "<!doctype html><meta charset=utf-8><title>Spooler: the interface is not built</title>"
-    "<body style='font:16px/1.5 system-ui;max-width:40rem;margin:3rem auto;padding:0 1rem'>"
-    "<h1>The interface is not built yet</h1>"
-    "<p>Spooler's pages are built from <code>web/</code>. The Docker image has them built. "
-    "From a checkout, run <code>scripts/install-web.sh</code> to download the build of the latest release, "
-    "or <code>cd web &amp;&amp; npm ci &amp;&amp; npm run build</code>, then reload this page.</p>")
-
-
-def _web_built() -> bool:
-    return (http_common.WEB_BUILD_DIR / "index.html").is_file()
-
-
-def _web_is_open(raw_path: str) -> bool:
-    """Decided on the normalised path, so ../ can't walk from an open path to a closed one."""
-    path = posixpath.normpath(urllib.parse.unquote(raw_path.split("?")[0]))
-    return path in _WEB_OPEN or path.startswith("/_app/")
-
-
-def _web_target(raw_path: str) -> Path | None:
-    """The build's file for a path: the file itself, or a prerendered page
-    (/me is me.html). None when it is neither, or would leave the build."""
-    root = http_common.WEB_BUILD_DIR.resolve()
-    rel = urllib.parse.unquote(raw_path.split("?")[0]).strip("/")
-    if not rel:
-        return root / "index.html"
-    for candidate in (root / rel, root / f"{rel}.html", root / rel / "index.html"):
-        c = candidate.resolve()
-        if c.is_relative_to(root) and c.is_file():
-            return c
-    return None
-
-
 class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, MoonrakerMixin, SimpleHTTPRequestHandler):
     """Serve the frontend (web/build) and handle /api/ calls."""
 
@@ -172,38 +114,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
 
     def log_message(self, fmt, *args):
         pass  # silence access log
-
-    def _serve_web(self) -> None:
-        """web/build at /. A page is its prerendered file (/me is me.html); any
-        other path gets index.html, so the app's own routes work on reload.
-        The hashed files under _app/immutable/ never change and can be cached
-        for good; everything else is checked on every load."""
-        root = http_common.WEB_BUILD_DIR.resolve()
-        target = _web_target(self.path) or root / "index.html"
-        immutable = target.relative_to(root).parts[:2] == ("_app", "immutable")
-        self._serve_file(target, immutable)
-
-    def _serve_file(self, target: Path, immutable: bool = False) -> None:
-        data = target.read_bytes()
-        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
-            ctype += "; charset=utf-8"
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-cache")
-        self.end_headers()
-        self.wfile.write(data)
-
-    def _serve_not_built(self) -> None:
-        """A checkout that has not built the frontend: say how, instead of a blank page."""
-        data = _NOT_BUILT_HTML.encode()
-        self.send_response(503)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(data)
 
     def _record_server_error(self, status: int) -> None:
         """A 5xx is a boundary worth keeping in the diagnostics records; the
@@ -395,112 +305,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             return None
         return self.rfile.read(raw) if raw else None
 
-    def _handle_login(self):
-        ip = self.client_address[0]
-        if not _check_rate_limit(ip):
-            self._json({"error": "Too many login attempts, try again later"}, 429)
-            return
-        try:
-            body = json.loads(self._read_body() or b"{}")
-        except Exception:
-            self._json({"error": "Bad request"}, 400)
-            return
-        username = body.get("username", "")
-        password = body.get("password", "")
-
-        ok = AUTH_ENABLED and users.authenticate(username, password)
-        if not ok:
-            self._json({"error": "Invalid credentials"}, 401)
-            return
-
-        _reset_rate_limit(ip)
-        token = _create_session(username)
-        resp = json.dumps({"ok": True}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(resp)))
-        self.send_header("Set-Cookie", self._session_cookie(token))
-        self.end_headers()
-        self.wfile.write(resp)
-
-    def _handle_logout(self):
-        token = _parse_sid(self.headers.get("Cookie", ""))
-        _invalidate_session(token)
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", "2")
-        self.send_header("Set-Cookie", self._session_cookie("", clear=True))
-        self.end_headers()
-        self.wfile.write(b"{}")
-
-    def _handle_setup(self):
-        if users.any_users():
-            self._json({"error": "Already configured"}, 403)
-            return
-        if not BCRYPT_AVAILABLE or not _bcrypt:
-            self._json({"error": "bcrypt not installed on server"}, 500)
-            return
-        try:
-            body = json.loads(self._read_body() or b"{}")
-        except Exception:
-            self._json({"error": "Bad request"}, 400)
-            return
-        username = body.get("username", "").strip()
-        password = body.get("password", "")
-        if not username or not password:
-            self._json({"error": "Username and password are required"}, 400)
-            return
-        if len(password) < 8:
-            self._json({"error": "Password must be at least 8 characters"}, 400)
-            return
-        try:
-            users.create_user(username, password, users.ADMIN_ROLE)
-        except ValueError as e:
-            self._json({"error": str(e)}, 400)
-            return
-        except Exception as e:
-            self._json({"error": str(e)}, 500)
-            return
-        token = _create_session(username)
-        resp = json.dumps({"ok": True}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(resp)))
-        self.send_header("Set-Cookie", self._session_cookie(token))
-        self.end_headers()
-        self.wfile.write(resp)
-        log.info(f"[Auth] Initial password set for user '{username}'")
-
-    def _handle_change_password(self):
-        if not BCRYPT_AVAILABLE or not _bcrypt:
-            self._json({"error": "bcrypt not installed on server"}, 500)
-            return
-        try:
-            body = json.loads(self._read_body() or b"{}")
-        except Exception:
-            self._json({"error": "Bad request"}, 400)
-            return
-        password = body.get("password", "")
-        if len(password) < 8:
-            self._json({"error": "Password must be at least 8 characters"}, 400)
-            return
-        username = current_user(self)
-        if not username:
-            self._json({"error": "Not signed in"}, 401)
-            return
-        try:
-            users.set_password(username, password)
-        except ValueError as e:
-            self._json({"error": str(e)}, 400)
-            return
-        except Exception as e:
-            self._json({"error": str(e)}, 500)
-            return
-        # Anyone signed in with the old password elsewhere is signed out; this session stays.
-        auth.sign_out_other_sessions(username, _parse_sid(self.headers.get("Cookie", "")))
-        self._json({"ok": True})
-        log.info(f"[Auth] Password changed for user '{username}'")
-
     # ── Camera proxy ──────────────────────────────────────────────────────────
 
     # ── External API (other programs, API-key auth) ──────────────────────────
@@ -523,13 +327,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         if self.path.startswith(moonraker_host.PATHS):   # OrcaSlicer's Moonraker printer, by API key (#145)
             self._handle_moonraker("GET")
             return
-        # Print requests from outside: the request page and one request by its token (http_requests.py)
-        if self.path.split("?")[0] in ("/ask", "/ask.html"):
-            self._handle_ask_page()
-            return
-        if self.path.startswith("/api/public/requests/"):
-            self._handle_public_request()
-            return
         # Camera endpoints sit above the session gate: they carry their own
         # guards — per-user visibility (with the session check the global gate
         # would have done). The snapshot URL carries a print's history id; the
@@ -546,110 +343,6 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             if self._camera_gate() and self._require_printer(pid):
                 self._proxy_camera()
             return
-        # Auth-exempt routes
-        if self.path == "/cert.pem":
-            data = CERT_FILE.read_bytes() if CERT_FILE.exists() else b""
-            self.send_response(200)
-            self.send_header("Content-Type", "application/x-pem-file")
-            self.send_header("Content-Disposition", 'attachment; filename="spooler-cert.pem"')
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        if _web_built() and self.path.split("?")[0].rstrip("/") in ("/login", "/login.html"):
-            self._serve_web()
-            return
-        if self.path in ("/login", "/login.html"):
-            self._serve_not_built()
-            return
-        if self.path in ("/manifest.json", "/icon.svg", "/sw.js", "/favicon.ico", "/icon-192.png", "/icon-512.png"):
-            # The installed app's files, at the same addresses as ever, so an installed
-            # app and its push subscription carry on: from the build, or web/static.
-            if _web_built() and _web_target(self.path):
-                self._serve_web()
-            elif (http_common.WEB_STATIC_DIR / self.path.lstrip("/")).is_file():
-                self._serve_file(http_common.WEB_STATIC_DIR / self.path.lstrip("/"))
-            else:
-                super().do_GET()
-            return
-        if self.path == "/config.js":
-            ws_port  = int(os.getenv("WS_PORT",  "8765"))
-            wss_port = int(os.getenv("WSS_PORT", "8766"))
-            ws_host  = os.getenv("WS_HOST", "")
-            body = (
-                f"window.SPOOLER_WS_PORT  = {ws_port};\n"
-                f"window.SPOOLER_WSS_PORT = {wss_port};\n"
-                f"window.SPOOLER_WS_HOST  = {json.dumps(ws_host)};\n"
-            ).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/javascript")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if self.path == "/api/auth-status":
-            resp: dict[str, object] = {"setup_required": not users.any_users()}
-            if _auth_ok(self):
-                resp["spoolman_url"] = spoolman_ui_url()
-                user = current_user(self)
-                resp["user"] = user
-                if AUTH_ENABLED and user:
-                    resp["permissions"] = sorted(users.permissions_for(user))
-                    u = users.get_user(user)
-                    resp["role"] = u["role"] if u else ""
-                else:
-                    # login off, or a single open/admin session with no bound identity
-                    resp["permissions"] = list(users.PERMISSION_KEYS)
-                    resp["role"] = users.ADMIN_ROLE
-            self._json(resp)
-            return
-
-        if self.path == "/api/health":
-            # No auth required — this is what Docker's HEALTHCHECK and external
-            # monitoring hit, which won't carry a session cookie. Only reports
-            # connection liveness, nothing sensitive (no IPs, no access codes).
-            import time as _time
-            self._json({
-                "status":   "ok",
-                "version":  _current_version(),
-                "uptime_s": round(_time.time() - state.START_TIME),
-                "printers": [
-                    {
-                        "id":        p.id,
-                        "name":      p.name,
-                        "type":      p.printer_type,
-                        "connected": p.connected,
-                    }
-                    for p in state.printers.values()
-                ],
-            })
-            return
-
-        if self.path.startswith("/api/spaghetti-image/"):
-            # One-time address for the detector container, which has no session. The random
-            # address is the credential: it works once, for a few seconds, for one picture.
-            jpeg = spaghetti.take_image(self.path.split("?")[0].rsplit("/", 1)[1])
-            if jpeg is None:
-                self._json({"error": "Not found"}, 404)
-            else:
-                self.send_response(200)
-                self.send_header("Content-Type", "image/jpeg")
-                self.send_header("Content-Length", str(len(jpeg)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(jpeg)
-            return
-
-        if self.path == "/api/push-public-key":
-            # Public key is safe to expose without auth — it's literally a public key.
-            # Service workers need it to renew expired subscriptions without a session cookie.
-            if WEBPUSH_AVAILABLE and get_public_key():
-                self._json({"publicKey": get_public_key()})
-            else:
-                self._json({"error": "Web Push not available"}, 503)
-            return
-
         if self.path == "/api/notification-settings":
             if not self._check_auth():
                 return
@@ -659,41 +352,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self._json(load_notif_settings())
             return
 
-        bare, _, query = self.path.partition("?")
-        # The new frontend was at /new/ while it was being built: same page, at /.
-        if bare == "/new" or bare.startswith("/new/"):
-            self.send_response(301)
-            self.send_header("Location", (bare[len("/new"):] or "/") + (f"?{query}" if query else ""))
-            self.end_headers()
-            return
-
-        # Signed out, the new frontend opens only its sign-in page and the files
-        # that page needs; any other page sends you there, and back after.
-        if _web_built() and not self.path.startswith("/api/") and not _auth_ok(self):
-            if _web_is_open(self.path):
-                self._serve_web()
-            else:
-                self.send_response(302)
-                self.send_header("Location", "/login?next=" + urllib.parse.quote(self.path, safe="/"))
-                self.end_headers()
-            return
-
         if not self._check_auth():
-            return
-
-        # The previous interface (/old/) is gone: a bookmark lands on the page that replaced it.
-        if bare == "/old" or bare.startswith("/old/"):
-            rel = bare[len("/old"):].lstrip("/")
-            rel = "" if rel in ("index.html", "style.css") or rel.startswith("app-") else rel
-            self.send_response(301)
-            self.send_header("Location", "/" + rel + (f"?{query}" if query else ""))
-            self.end_headers()
-            return
-
-        # The new frontend's own pages and files come first, ahead of the
-        # Spoolman UI proxy's catch-all below (which would take /spools).
-        if _web_built() and bare != "/" and not bare.startswith("/api/") and _web_target(bare):
-            self._serve_web()
             return
 
         # Spoolman — either proxy through our server or redirect directly to it.
@@ -855,34 +514,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         elif self.path.startswith("/api/spoolman"):
             self._proxy_spoolman("GET", self.path[len("/api/spoolman"):], None)
         elif (
-            # Every page of the new frontend is a prerendered file, served above;
-            # any other page is still Spoolman's, as before.
+            # Spoolman's own client-side routes, when its UI is proxied.
             proxy_spoolman_enabled()
             and "text/html" in self.headers.get("Accept", "")
             and self.path not in ("/", "")
             and not Path(self.path.split("?")[0]).suffix
         ):
-            # Spoolman SPA sub-route (e.g. /spools after client-side navigation + refresh)
             self._proxy_spoolman_ui("GET", "/")
-        elif self.path.split("?")[0] in ("/", "/index.html"):
-            if _web_built():
-                self._serve_web()
-            else:
-                self._serve_not_built()
-        elif _web_built() and not Path(self.path.split("?")[0]).suffix:
-            self._serve_web()           # one of the app's own routes, on reload
-        elif not _web_built() and not Path(self.path.split("?")[0]).suffix:
-            self._serve_not_built()
         else:
-            # Other paths with a file name: the changelog, or Spoolman's static assets
-            # when it is proxied (favicon, kofi logo and so on, rendered without /spoolman/).
-            path_part = self.path.lstrip("/").split("?")[0] or "index.html"
-            if path_part == "changelog.json":
-                self._serve_file(persistence.CHANGELOG_FILE)     # the footer's "what's new"
-            elif proxy_spoolman_enabled() and Path(path_part).suffix:
-                self._proxy_spoolman_ui("GET", self.path.split("?")[0])
-            else:
-                super().do_GET()
+            self._json({"error": "Not found"}, 404)
 
     def do_PATCH(self):
         if self.path.startswith("/api/external/"):
@@ -1021,23 +661,10 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         if self.path.startswith("/api/external/"):
             self._handle_external("POST")
             return
-        # Auth-exempt
-        if self.path == "/api/login":
-            self._handle_login()
-            return
-        if self.path == "/api/logout":
-            self._handle_logout()
-            return
-        if self.path == "/api/setup":
-            self._handle_setup()
-            return
-
         if not self._check_auth():
             return
 
-        if self.path == "/api/change-password":
-            self._handle_change_password()
-        elif self.path == "/api/users":
+        if self.path == "/api/users":
             if self._require("users.manage"):
                 self._handle_users_create()
         elif self.path == "/api/roles":
@@ -1176,131 +803,3 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self.send_header("Access-Control-Allow-Origin", "*")   # token-only API: no cookies involved
         self.end_headers()
         self.wfile.write(body)
-
-
-# ── WebSocket-on-the-same-port ("combo") ─────────────────────────────────────
-#
-# The browser WebSocket normally lives on its own port (WS_PORT/WSS_PORT).
-# That's unreachable through single-port reverse proxies / tunnels (e.g. a
-# Cloudflare Tunnel hostname mapped to just http://<ip>:8080), so the plain
-# HTTP server here can also adopt WebSocket upgrade requests and hand the raw
-# socket off to the asyncio WS server — same origin, same port, no extra
-# tunnel/proxy config needed. HTTPS is not combo'd: TLS must be terminated
-# before the request line is visible, so PWA installs over the self-signed
-# cert on HTTPS_PORT keep using the separate WSS_PORT.
-
-_ws_loop: asyncio.AbstractEventLoop | None = None
-_ws_connection_factory: Callable[..., Any] | None = None
-
-
-def set_ws_adopter(loop, connection_factory) -> None:
-    """Register the asyncio loop + WS connection factory that combo mode
-    hands adopted sockets to. Must be called before run_http()'s server
-    starts accepting connections."""
-    global _ws_loop, _ws_connection_factory
-    _ws_loop = loop
-    http_common.set_ws_loop(loop)
-    _ws_connection_factory = connection_factory
-
-
-def _looks_like_ws_upgrade(sock, timeout: float = 1.0) -> bool:
-    """Peek (non-destructively) at the start of a freshly accepted connection
-    to see if it's an HTTP WebSocket upgrade request, without consuming any
-    bytes — so the request is still intact for whichever handler takes it."""
-    deadline = time.time() + timeout
-    sock.settimeout(0.2)
-    data = b""
-    try:
-        while time.time() < deadline:
-            try:
-                data = sock.recv(4096, socket.MSG_PEEK)
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            if not data or b"\r\n\r\n" in data or len(data) > 1024:
-                break
-    finally:
-        sock.settimeout(None)
-    head = data.split(b"\r\n\r\n", 1)[0].lower()
-    return b"upgrade" in head and b"websocket" in head
-
-
-def _adopt_ws_socket(sock, client_address) -> None:
-    loop = _ws_loop
-    factory = _ws_connection_factory
-    if loop is None or factory is None:   # never adopted without a loop; be honest
-        try:
-            sock.close()
-        except Exception:
-            pass
-        return
-
-    async def _do():
-        try:
-            await loop.connect_accepted_socket(factory, sock)
-        except Exception as e:
-            log.warning(f"[WS] Combo adopt failed for {client_address}: {e}")
-            try:
-                sock.close()
-            except Exception:
-                pass
-    asyncio.run_coroutine_threadsafe(_do(), loop)
-
-
-class ComboHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer that also accepts WebSocket upgrades on the same
-    port (see module note above)."""
-
-    # Set on the HTTPS server instance; read via getattr in _check_auth.
-    _is_https: bool = False
-
-    def process_request(self, request, client_address):
-        if _ws_loop is None:
-            super().process_request(request, client_address)
-            return
-        # _looks_like_ws_upgrade() blocks for up to ~1s on a slow/silent
-        # client. process_request() runs on the server's single accept-loop
-        # thread (socketserver dispatches to a new thread *inside*
-        # ThreadingHTTPServer.process_request, not before it), so peeking
-        # here directly would stall accepting any other connection while it
-        # waits. Hand off to a thread immediately instead, same as
-        # ThreadingMixIn normally does for the HTTP-only path.
-        t = threading.Thread(target=self._route_request, args=(request, client_address), daemon=True)
-        t.start()
-
-    def _route_request(self, request, client_address):
-        if _looks_like_ws_upgrade(request):
-            _adopt_ws_socket(request, client_address)
-            return
-        try:
-            self.finish_request(request, client_address)
-        except Exception:
-            self.handle_error(request, client_address)
-        finally:
-            self.shutdown_request(request)
-
-
-def run_http(port: int) -> None:
-    server = ComboHTTPServer(("0.0.0.0", port), SPHandler)
-    log.info(f"[HTTP] Serving on http://0.0.0.0:{port}")
-    server.serve_forever()
-
-
-class HTTPSOnlyServer(ThreadingHTTPServer):
-    """Plain ThreadingHTTPServer for the HTTPS port. It never adopts WebSocket
-    upgrades (the browser WS ports are separate); SPHandler reads _is_https to
-    mark cookies secure."""
-
-    _is_https = True
-
-
-def run_https(port: int) -> None:
-    if not ensure_ssl_cert():
-        return
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
-    server = HTTPSOnlyServer(("0.0.0.0", port), SPHandler)
-    server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    log.info(f"[HTTPS] Serving on https://0.0.0.0:{port}")
-    server.serve_forever()

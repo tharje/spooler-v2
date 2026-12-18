@@ -409,10 +409,10 @@ See [CC2_INTEGRATION.md](CC2_INTEGRATION.md) for full CC2 protocol notes.
 
 | Port | Purpose |
 |------|---------|
-| 8080 | HTTP – web UI |
-| 8443 | HTTPS – web UI (self-signed cert, needed for PWA) |
-| 8765 | WebSocket – browser ↔ backend (plain, HTTP) |
-| 8766 | WebSocket – browser ↔ backend (WSS, HTTPS/PWA) |
+| 8080 | HTTP – web UI and same-origin WebSocket (`/ws`) |
+| 8443 | HTTPS – web UI and WebSocket (`/ws`, self-signed cert, needed for PWA) |
+| 8765 | Old WebSocket port (plain, HTTP), kept for older clients, removed in 3.1 |
+| 8766 | Old WebSocket port (WSS, HTTPS/PWA), kept for older clients, removed in 3.1 |
 | 7912 | Spoolman – filament manager UI and API |
 | 3030 | WebSocket – backend ↔ printer (CC1/SDCP) |
 | 80 | HTTP – file upload to the printer (CC1, and CC2 `PUT /upload`) |
@@ -441,7 +441,7 @@ If you run a firmware version that works, add it to `tested_firmware.json` in th
 
 ## Stack
 
-- **Backend** – Python 3.12, `asyncio`, `websockets`, `aiomqtt`, `bcrypt`
+- **Backend** – Python 3.12, `asyncio`, FastAPI/uvicorn/Pydantic, `websockets`, `aiomqtt`, `bcrypt`
 - **Frontend** – [SvelteKit](https://svelte.dev/docs/kit) (Svelte 5) with [shadcn-svelte](https://www.shadcn-svelte.com/), built to static files in `web/`. Docker and each release ship the build, so running Spooler needs no Node
 - **Spool manager** – [Spoolman](https://github.com/Donkie/Spoolman) (official Docker image)
 - **Filament database** – [SpoolmanDB](https://github.com/Donkie/SpoolmanDB)
