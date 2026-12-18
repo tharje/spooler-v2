@@ -2,6 +2,7 @@
 
 import io
 import json
+import threading
 import time
 import zipfile
 
@@ -69,8 +70,8 @@ def test_a_large_capture_is_refused_and_old_or_expired_ones_are_pruned(monkeypat
     assert forensics.capture("eta_jump", {"remaining_s": "x" * 500}) is None
     monkeypatch.setitem(forensics.PROBES["eta_jump"], "max_bytes", 4096)
 
-    old = forensics.capture("eta_jump", {"layer": 1})
-    new = forensics.capture("eta_jump", {"layer": 2})
+    old = forensics.capture("eta_jump", {"layer": 1}, printer_id="p1", print_id="pr-old")
+    new = forensics.capture("eta_jump", {"layer": 2}, printer_id="p1", print_id="pr-new")
     assert forensics.list_captures()
     # Age the first capture past the 30-day window.
     path = forensics._capture_path(old["id"])
@@ -80,7 +81,8 @@ def test_a_large_capture_is_refused_and_old_or_expired_ones_are_pruned(monkeypat
     assert [c["id"] for c in forensics.list_captures()] == [new["id"]]
 
     monkeypatch.setattr(forensics, "CAPTURE_TOTAL_BYTES", 500)
-    kept = forensics.capture("eta_jump", {"layer": 3, "elapsed_s": "y" * 100})
+    kept = forensics.capture("eta_jump", {"layer": 3, "elapsed_s": "y" * 100},
+                             printer_id="p1", print_id="pr-kept")
     assert kept is not None
     assert len(forensics.list_captures()) <= 1
 
@@ -138,6 +140,49 @@ def test_unknown_pause_probe_records_cc2_context_and_recent_status():
     assert rec["fields"]["machine_status_status"] == 2
     assert rec["fields"]["machine_status_sub_status"] == 1234
     assert rec["fields"]["recent_status"][0]["state"] == "printing"
+
+
+def test_capture_rate_limit_is_one_per_probe_printer_print():
+    forensics.set_captures_enabled(True)
+    first = forensics.capture("eta_jump", {"layer": 1}, printer_id="p1", print_id="pr1")
+    assert first is not None
+    assert forensics.capture("eta_jump", {"layer": 2}, printer_id="p1", print_id="pr1") is None
+    # A different probe, printer or print is not blocked by eta_jump on p1/pr1.
+    assert forensics.capture("pause_unknown", {"print_status_state": "paused"},
+                             printer_id="p1", print_id="pr1") is not None
+    assert forensics.capture("eta_jump", {"layer": 1}, printer_id="p2", print_id="pr1") is not None
+    assert forensics.capture("eta_jump", {"layer": 1}, printer_id="p1", print_id="pr2") is not None
+    assert len(forensics.list_captures()) == 4
+
+
+async def test_probe_capture_write_and_prune_run_off_the_event_loop(monkeypatch):
+    from printers.cc2 import CC2Connection
+
+    forensics.set_captures_enabled(True)
+    loop_thread = threading.get_ident()
+    writers, pruners = [], []
+    real_write = forensics._atomic_write
+
+    def record_write(path, text, mode=None):
+        writers.append(threading.get_ident())
+        return real_write(path, text, mode=mode)
+
+    def record_prune(now=None):
+        pruners.append(threading.get_ident())
+
+    monkeypatch.setattr(forensics, "_atomic_write", record_write)
+    monkeypatch.setattr(forensics, "_prune_captures", record_prune)
+    p = CC2Connection("p1", "192.0.2.10", "Printer", access_code="hunter2code")
+    p.status = {"PrintInfo": {"PrintTime": 100, "CurrentLayer": 4, "Filename": "secret.gcode"}}
+    p._note_remaining_estimate(100, 3)
+    p._note_remaining_estimate(700, 4)
+    # The probe only built the record on the loop; disk work is on a worker.
+    assert writers == [] and pruners == []
+    await forensics.flush_captures()
+    assert writers and all(tid != loop_thread for tid in writers)
+    assert pruners and all(tid != loop_thread for tid in pruners)
+    [cap] = forensics.list_captures()
+    assert cap["probe"] == "eta_jump"
 
 
 def test_forensics_capture_http_routes(monkeypatch):

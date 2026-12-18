@@ -936,7 +936,8 @@ class PrinterConnection:
                     "eta_pace": round(shadow_state.pace(), 2) if shadow_state is not None and shadow_state.last is not None else None,
                     "time_map": "none" if shadow_state is None else ("ready" if shadow_state.ready else "warming"),
                 }, printer_id=self.id, printer_type=self.printer_type,
-                    firmware_version=self.firmware_version)
+                    firmware_version=self.firmware_version,
+                    print_id=self.forensic_print_id())
             except Exception:
                 pass
 
@@ -1655,7 +1656,8 @@ class PrinterConnection:
                         cfields["recent_status"] = forensics.recent_status(self.id)
                         forensics.capture("pause_unknown", cfields, printer_id=self.id,
                                           printer_type=self.printer_type,
-                                          firmware_version=self.firmware_version)
+                                          firmware_version=self.firmware_version,
+                                          print_id=self.forensic_print_id())
                     except Exception:
                         pass
                 self._current_print_pauses.append({

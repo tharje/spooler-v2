@@ -13,6 +13,7 @@ Nothing here is sent anywhere, and recording must never break a printer or reque
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import copy
 import hashlib
@@ -52,6 +53,7 @@ CAPTURE_MAX_BYTES = 64 * 1024
 CAPTURE_TOTAL_BYTES = 2 * 1024 * 1024
 CAPTURE_KEEP_DAYS = 30
 CAPTURE_MAX_ACTIVE_PROBES = 5
+CAPTURE_RATE_WINDOW_S = 10 * 60        # fallback when no print_id is known
 _CAPTURE_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 _STATUS_RING_LIMIT = 6
 _PROBES_CAPTURE_FIELDS = {
@@ -104,6 +106,8 @@ _seq = 0
 _sessions: dict[str, dict[str, Any]] = {}
 _status_ring: dict[str, collections.deque] = {}
 _captures_on: bool | None = None
+_capture_seen: dict[tuple[str, str, str], float] = {}
+_capture_tasks: set[asyncio.Task] = set()
 
 
 class ForensicsError(ValueError):
@@ -481,6 +485,7 @@ def reset() -> None:
         _recent.clear()
         _sessions.clear()
         _status_ring.clear()
+        _capture_seen.clear()
         _seq = 0
     _captures_on = None
     try:
@@ -664,6 +669,7 @@ def set_captures_enabled(enabled: bool) -> bool:
     with _lock:
         if not enabled:
             _status_ring.clear()
+            _capture_seen.clear()
     record("forensics", "decision", "diagnostic_captures",
            {"enabled": bool(enabled)})
     return bool(enabled)
@@ -745,54 +751,115 @@ def recent_status(printer_id: str) -> list[dict]:
         return copy.deepcopy(list(ring)) if ring else []
 
 
+def _prepare_capture(probe_id: str, fields: dict | None, *,
+                     printer_id: str | None = None, printer_type: str | None = None,
+                     firmware_version: str | None = None,
+                     print_id: str | None = None) -> tuple[dict, int, float] | None:
+    """Build the allowlisted record on the caller's thread; no disk writes."""
+    if not captures_enabled():
+        return None
+    probe = PROBES.get(str(probe_id))
+    if probe is None:
+        return None
+    now = time.time()
+    pid = str(printer_id) if printer_id else ""
+    rate_key = (probe["id"], pid,
+                str(print_id) if print_id else f"window:{int(now // CAPTURE_RATE_WINDOW_S)}")
+    with _lock:
+        if rate_key in _capture_seen:
+            return None
+        cutoff = now - max(CAPTURE_RATE_WINDOW_S, 86400)
+        for key, stamp in list(_capture_seen.items()):
+            if stamp < cutoff:
+                _capture_seen.pop(key, None)
+        _capture_seen[rate_key] = now
+    clean = {}
+    source = fields if isinstance(fields, dict) else {}
+    try:
+        secrets = _known_secrets()
+    except Exception:
+        secrets = []
+    for key in probe["fields"]:
+        if key in source:
+            clean[key] = _redact_value(source[key], secrets)
+    cid = uuid.uuid4().hex[:12]
+    rec = {
+        "id": cid,
+        "probe": probe["id"],
+        "issue": probe["issue"],
+        "issue_url": probe["issue_url"],
+        "captured_at": _iso(now),
+        "captured_at_ts": round(now, 6),
+        "spooler_version": current_version(),
+        "printer_id": str(printer_id) if printer_id else None,
+        "printer_type": printer_type,
+        "firmware_version": firmware_version,
+        "fields": clean,
+    }
+    raw = json.dumps(rec, sort_keys=True, separators=(",", ":"))
+    cap = min(int(probe.get("max_bytes") or CAPTURE_MAX_BYTES), CAPTURE_MAX_BYTES)
+    if len(raw.encode()) > cap:
+        with _lock:
+            _capture_seen.pop(rate_key, None)
+        return None
+    return rec, len(raw.encode()), now
+
+
+def _write_capture(rec: dict, now: float) -> None:
+    """Blocking write + prune, run off the event loop when one is running."""
+    _session_dir()
+    with _lock:
+        _capture_dir().mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(_capture_dir(), 0o700)
+        except OSError:
+            pass
+        _atomic_write(_capture_path(rec["id"]), json.dumps(rec, indent=2, sort_keys=True), mode=0o600)
+        _prune_captures(now)
+
+
+async def _run_capture_write(rec: dict, now: float) -> None:
+    try:
+        await asyncio.to_thread(_write_capture, rec, now)
+    except Exception as e:                 # a probe must never break a printer path
+        log.debug("[Forensics] capture failed: %s", e)
+
+
+async def flush_captures() -> None:
+    """Wait for capture writes scheduled from the event loop (tests/shutdown)."""
+    while _capture_tasks:
+        tasks = list(_capture_tasks)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        _capture_tasks.difference_update(tasks)
+
+
 def capture(probe_id: str, fields: dict | None, *,
             printer_id: str | None = None, printer_type: str | None = None,
-            firmware_version: str | None = None) -> dict | None:
-    """Record one allowlisted diagnostic capture, or None when captures are off."""
+            firmware_version: str | None = None,
+            print_id: str | None = None) -> dict | None:
+    """Record one allowlisted diagnostic capture, or None when captures are off.
+
+    On a running event loop the record is built here and the write + prune are
+    handed to a worker thread. Off-loop callers (tests, scripts) write directly.
+    """
     try:
-        if not captures_enabled():
+        prepared = _prepare_capture(
+            probe_id, fields, printer_id=printer_id, printer_type=printer_type,
+            firmware_version=firmware_version, print_id=print_id)
+        if prepared is None:
             return None
-        probe = PROBES.get(str(probe_id))
-        if probe is None:
-            return None
-        clean = {}
-        source = fields if isinstance(fields, dict) else {}
+        rec, raw_len, now = prepared
         try:
-            secrets = _known_secrets()
-        except Exception:
-            secrets = []
-        for key in probe["fields"]:
-            if key in source:
-                clean[key] = _redact_value(source[key], secrets)
-        now = time.time()
-        cid = uuid.uuid4().hex[:12]
-        rec = {
-            "id": cid,
-            "probe": probe["id"],
-            "issue": probe["issue"],
-            "issue_url": probe["issue_url"],
-            "captured_at": _iso(now),
-            "captured_at_ts": round(now, 6),
-            "spooler_version": current_version(),
-            "printer_id": str(printer_id) if printer_id else None,
-            "printer_type": printer_type,
-            "firmware_version": firmware_version,
-            "fields": clean,
-        }
-        raw = json.dumps(rec, sort_keys=True, separators=(",", ":"))
-        cap = min(int(probe.get("max_bytes") or CAPTURE_MAX_BYTES), CAPTURE_MAX_BYTES)
-        if len(raw.encode()) > cap:
-            return None
-        _session_dir()
-        with _lock:
-            _capture_dir().mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(_capture_dir(), 0o700)
-            except OSError:
-                pass
-            _atomic_write(_capture_path(cid), json.dumps(rec, indent=2, sort_keys=True), mode=0o600)
-            _prune_captures(now)
-        return _capture_summary(rec, len(raw.encode()))
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            task = loop.create_task(_run_capture_write(rec, now))
+            _capture_tasks.add(task)
+            task.add_done_callback(_capture_tasks.discard)
+        else:
+            _write_capture(rec, now)
+        return _capture_summary(rec, raw_len)
     except Exception as e:                 # a probe must never break a printer path
         log.debug("[Forensics] capture failed: %s", e)
         return None
