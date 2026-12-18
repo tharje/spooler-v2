@@ -3,7 +3,7 @@
 	// leveling (CC1/CC2), and on a CC2 with a Canvas which slot feeds each tool.
 	// Like openPrintOpts() in the previous interface: for a file on the printer
 	// (live.printFile), or for a queue job ready on its printer (live.printJob).
-	import { slotChoices, slotWarnings, type SlotChoice, type SlotTool, type SlotTray } from './slots';
+	import { printChoices, slotWarnings, type SlotChoice, type SlotTool, type SlotTray } from './slots';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
@@ -122,9 +122,9 @@
 		noColours = !list.length;
 		// No colours for this file: still offer one choice, left on Auto, so nothing changes unless you pick a slot.
 		if (noColours) list = [{ t: 0, color: '', name: '' }];
-		choice = noColours || !trays.length
-			? list.map(() => 'auto')
-			: slotChoices(list, trays, keptManual);
+		// Both paths go through the same pick: a file without a colour map offers one
+		// row, and a slot picked on it must survive the rebuild as well.
+		choice = printChoices(list, trays, keptManual, noColours);
 		tools = list;
 	});
 	function pick(i: number, value: string) {

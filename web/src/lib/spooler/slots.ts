@@ -128,3 +128,20 @@ export function slotChoices(tools: SlotTool[], trays: SlotTray[], manual: Record
 	});
 	return out;
 }
+
+/**
+ * The choices the print dialog shows.
+ *
+ * A file with no colour map still gets one row, and a slot picked on it by hand
+ * has to survive the dialog rebuilding its choices as the printer's status
+ * arrives, the same way a pick on a mapped tool does. That row stays on Auto
+ * until then: picking a slot for a colourless file by itself is the Auto
+ * handling left open in #380, not part of this fix. */
+export function printChoices(tools: SlotTool[], trays: SlotTray[], manual: Record<string, string> = {}, noColours = false): string[] {
+	if (!noColours) return slotChoices(tools, trays, manual);
+	const valid = new Set(trays.map((tr) => `${tr.canvas_id}:${tr.tray_id}`));
+	return tools.map((tool) => {
+		const saved = manual[String(tool.t)];
+		return saved && saved !== 'auto' && valid.has(saved) ? saved : 'auto';
+	});
+}

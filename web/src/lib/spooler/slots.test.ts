@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colourDistance, colourName, normColour, slotChoices, slotFit, slotWarnings } from './slots';
+import { colourDistance, colourName, normColour, printChoices, slotChoices, slotFit, slotWarnings } from './slots';
 
 const tray = (tray_id: number, type: string, color: string, canvas_id = 0) => ({ canvas_id, tray_id, type, color });
 const trays = [tray(0, 'PLA', '#2563EB'), tray(1, 'PLA', '#DC2626'), tray(2, 'PETG', '#B91C1C')];
@@ -97,5 +97,24 @@ describe('slotChoices keeps a manual slot mapping across status refreshes', () =
 
 	it('falls back to auto when a saved slot is no longer loaded', () => {
 		expect(slotChoices(tools, [two[0]], { '0': '0:1' })).toEqual(['0:0', '0:0']);
+	});
+});
+
+describe('printChoices for a file without a colour map', () => {
+	const two = [tray(0, 'PLA', '#F6F6F6'), tray(1, 'PLA', '#000000')];
+	const colourless = [{ t: 0, color: '', name: '' }];
+
+	it('keeps the slot picked by hand', () => {
+		// The dialog rebuilds its choices whenever the printer's status arrives again.
+		// Before this, that put the single Filament row back on Auto and the click was lost.
+		expect(printChoices(colourless, two, { '0': '0:1' }, true)).toEqual(['0:1']);
+	});
+
+	it('stays on auto until a slot is picked', () => {
+		expect(printChoices(colourless, two, {}, true)).toEqual(['auto']);
+	});
+
+	it('goes back to auto when the picked slot is no longer loaded', () => {
+		expect(printChoices(colourless, [two[0]], { '0': '0:1' }, true)).toEqual(['auto']);
 	});
 });
