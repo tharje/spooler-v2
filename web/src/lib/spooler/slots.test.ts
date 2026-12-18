@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colourDistance, colourName, normColour, slotChoices, slotFit, slotWarnings } from './slots';
+import { colourDistance, colourName, noColourChoices, normColour, slotChoices, slotFit, slotWarnings } from './slots';
 
 const tray = (tray_id: number, type: string, color: string, canvas_id = 0) => ({ canvas_id, tray_id, type, color });
 const trays = [tray(0, 'PLA', '#2563EB'), tray(1, 'PLA', '#DC2626'), tray(2, 'PETG', '#B91C1C')];
@@ -97,5 +97,25 @@ describe('slotChoices keeps a manual slot mapping across status refreshes', () =
 
 	it('falls back to auto when a saved slot is no longer loaded', () => {
 		expect(slotChoices(tools, [two[0]], { '0': '0:1' })).toEqual(['0:0', '0:0']);
+	});
+});
+
+describe('slot choice for a file with no parsed colours (#381)', () => {
+	const only = [tray(2, 'PETG', '#D3EFFF')];
+	const two = [tray(0, 'PLA', '#F6F6F6'), tray(1, 'PLA', '#000000')];
+
+	it('selects the only loaded tray instead of staying on auto', () => {
+		expect(noColourChoices(only, {})).toEqual(['0:2']);
+	});
+
+	it('keeps a manual pick on the no-colour path across refreshes', () => {
+		expect(noColourChoices(two, { '0': '0:1' })).toEqual(['0:1']);
+		expect(noColourChoices(only, { '0': '0:2' })).toEqual(['0:2']);
+	});
+
+	it('leaves several loaded trays on auto until one is picked', () => {
+		expect(noColourChoices(two, {})).toEqual(['auto']);
+		expect(noColourChoices(two, { '0': 'auto' })).toEqual(['auto']);
+		expect(noColourChoices([], {})).toEqual(['auto']);
 	});
 });

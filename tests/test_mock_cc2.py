@@ -122,7 +122,8 @@ async def test_a_started_print_heats_prints_and_completes(rig):
 async def test_pause_resume_and_stop(rig):
     mock, p, _ = rig
     mock.print_seconds = 30
-    await p.start_print_file("dragon_0.2mm_PLA_6h12m.gcode")
+    await p.start_print_file("dragon_0.2mm_PLA_6h12m.gcode",
+                             {"slot_map": [{"t": 0, "canvas_id": 0, "tray_id": 0}]})
     await _until(lambda: p.to_dict()["state"] == "printing")
     await p.send_cmd(cc2_mod.CMD_PAUSE, {})
     await _until(lambda: p.to_dict()["state"] == "paused")

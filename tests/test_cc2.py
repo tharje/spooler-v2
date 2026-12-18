@@ -701,6 +701,85 @@ def test_start_print_drops_a_doubtful_slot_map(printer, monkeypatch, bad):
     assert "slot_map" not in _start_with(printer, monkeypatch, bad)
 
 
+def _canvas(*trays):
+    return {"canvas_list": [{"canvas_id": 0, "connected": 1, "tray_list": [
+        {"tray_id": tid, "status": status, "filament_type": material, "filament_color": color}
+        for tid, status, material, color in trays]}]}
+
+
+def _auto_start(printer, monkeypatch, meta, trays, filename="plate.gcode", opts=None):
+    import gcode
+    sent = []
+
+    async def fake_send(cmd, data=None):
+        sent.append((cmd, data))
+        return True
+    monkeypatch.setattr(printer, "send_cmd", fake_send)
+    monkeypatch.setattr(gcode, "cached_meta", lambda name: meta if name == filename else {})
+    printer._cc2_state["canvas_info"] = _canvas(*trays)
+    ok = _run(printer.start_print_file(filename, print_opts=opts))
+    return ok, sent
+
+
+def test_start_print_maps_a_single_loaded_canvas_slot_when_no_map_is_sent(printer, monkeypatch):
+    meta = {"filament_colour": "#d3efff", "filament_type": "PETG", "filament_used_g_tools": [52.88]}
+    ok, sent = _auto_start(printer, monkeypatch, meta, [
+        (0, 0, "PLA", "#F6F6F6"), (1, 0, "PLA", "#000000"),
+        (2, 1, "PETG", "#D3EFFF"), (3, 0, "PLA", "#FFFFFF")])
+    assert ok is True
+    assert sent[0][1]["config"]["slot_map"] == [{"t": 0, "canvas_id": 0, "tray_id": 2}]
+    assert printer.start_error == ""
+
+
+def test_start_print_maps_each_tool_to_its_unique_loaded_slot(printer, monkeypatch):
+    meta = {"filament_colour": "#f6f6f6;#000000", "filament_type": "PLA;PLA"}
+    ok, sent = _auto_start(printer, monkeypatch, meta, [
+        (1, 1, "PLA", "#000000"), (2, 1, "PETG", "#D3EFFF"), (0, 1, "PLA", "#F6F6F6")])
+    assert ok is True
+    assert sent[0][1]["config"]["slot_map"] == [
+        {"t": 0, "canvas_id": 0, "tray_id": 0},
+        {"t": 1, "canvas_id": 0, "tray_id": 1}]
+
+
+def test_start_print_refuses_an_ambiguous_canvas_mapping_instead_of_using_no_map(printer, monkeypatch):
+    meta = {"filament_colour": "#000000", "filament_type": "PLA"}
+    ok, sent = _auto_start(printer, monkeypatch, meta, [
+        (0, 1, "PLA", "#000000"), (1, 1, "PLA", "#101010")])
+    assert ok is False and sent == []
+    assert "Canvas slot" in printer.start_error and "Print dialog" in printer.start_error
+
+
+def test_start_print_refuses_when_no_loaded_slot_matches_the_file(printer, monkeypatch):
+    meta = {"filament_colour": "#d3efff", "filament_type": "PETG"}
+    ok, sent = _auto_start(printer, monkeypatch, meta, [
+        (0, 1, "PLA", "#F6F6F6"), (1, 1, "PLA", "#000000")])
+    assert ok is False and sent == []
+    assert "Canvas slot" in printer.start_error
+
+
+def test_start_print_maps_a_file_without_metadata_to_the_only_loaded_slot(printer, monkeypatch):
+    ok, sent = _auto_start(printer, monkeypatch, {}, [(2, 1, "PETG", "#D3EFFF")])
+    assert ok is True
+    assert sent[0][1]["config"]["slot_map"] == [{"t": 0, "canvas_id": 0, "tray_id": 2}]
+
+
+def test_start_print_without_a_loaded_canvas_keeps_no_slot_map(printer, monkeypatch):
+    ok, sent = _auto_start(printer, monkeypatch, {"filament_colour": "#ffffff", "filament_type": "PLA"}, [
+        (0, 0, "PLA", "#F6F6F6"), (1, 0, "PLA", "#000000")])
+    assert ok is True
+    assert "slot_map" not in sent[0][1]["config"]
+
+
+def test_an_explicit_slot_map_still_wins_over_the_default(printer, monkeypatch):
+    meta = {"filament_colour": "#d3efff", "filament_type": "PETG"}
+    explicit = [{"t": 0, "canvas_id": 0, "tray_id": 0}]
+    ok, sent = _auto_start(printer, monkeypatch, meta, [
+        (0, 1, "PLA", "#F6F6F6"), (2, 1, "PETG", "#D3EFFF")],
+        opts={"slot_map": explicit})
+    assert ok is True
+    assert sent[0][1]["config"]["slot_map"] == explicit
+
+
 @pytest.mark.parametrize("leveling", [True, False])
 def test_start_print_leveling_sets_both_firmware_flags(printer, monkeypatch, leveling):
     # Sliced files carry their own BED_MESH_CALIBRATE, which the firmware only
