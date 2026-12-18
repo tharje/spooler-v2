@@ -6,6 +6,7 @@ const sidebars: SidebarsConfig = {
 	guide: [
 		'index',
 		'getting-started',
+		'install-platforms',
 		'printers',
 		'printing',
 		'spools',
