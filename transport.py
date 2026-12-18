@@ -425,7 +425,9 @@ def _native_static(request: Request, raw_path: str) -> Response | None:
     path = bare
 
     if bare == "/new" or bare.startswith("/new/"):
-        target = (bare[len("/new"):] or "/") + (f"?{query}" if query else "")
+        # One leading slash, and no backslash that URL parsing treats as one, so
+        # /new//example.com and /new/\example.com stay here.
+        target = "/" + bare[len("/new"):].lstrip("/\\") + (f"?{query}" if query else "")
         return _redirect(target, 301)
 
     if path in ("/login", "/login.html"):

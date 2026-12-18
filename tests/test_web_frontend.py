@@ -90,6 +90,17 @@ def test_new_redirects_to_the_same_page_at_root(build):
         assert _status(head) == "301" and f"Location: {to}\r" in head + "\r", (path, head)
 
 
+def test_new_never_redirects_to_another_site(build):
+    """Slashes and backslashes after /new/ must not become another-site redirects."""
+    for path, to in (("/new//example.com", "/example.com"),
+                     ("/new//example.com/x?y=1", "/example.com/x?y=1"),
+                     ("/new///example.com", "/example.com"),
+                     (r"/new/\evil.example", "/evil.example"),
+                     (r"/new/\\example.com", "/example.com")):
+        head, _ = _get(path)
+        assert _status(head) == "301" and f"Location: {to}\r" in head + "\r", (path, head)
+
+
 def test_the_old_frontends_addresses_go_to_the_same_page_at_root(build):
     """The previous interface (/old/) is gone; a bookmark to it lands on the page that replaced it."""
     for path, to in (("/old", "/"), ("/old/", "/"), ("/old/index.html", "/"), ("/old/style.css", "/"),
