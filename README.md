@@ -90,7 +90,7 @@ Open **`http://<server-ip>:8080`** in your browser. On first visit you will be p
 - **[Stats & history](#stats--history)** – statistics per period and printer, every print with its end picture and a reference number, CSV export
 - **[Notifications](#notifications)** – browser push, ntfy, Telegram, Discord or a webhook for started, complete, paused, failed, filament runout, offline, hot nozzle, low spool and more, each user with their own choice; Telegram can also answer `/status`
 - **Service logbook** – what you did to each printer (lubrication, nozzle, belt …) and a reminder after a set number of print hours or days; each printer's past errors and a reference list of error codes
-- **[Spaghetti detection](docs/spaghetti-detection.md)** (optional) – watches running prints through the camera with an [Obico](https://github.com/TheSpaghettiDetective/obico-server) detector you run yourself
+- **[Spaghetti detection](guide/docs/camera.md#spaghetti-detection)** (optional) – watches running prints through the camera with an [Obico](https://github.com/TheSpaghettiDetective/obico-server) detector you run yourself
 - **[Picture collection](#picture-collection)** (optional) – saves camera pictures during prints, with labels, for your own failure-detection data
 
 ### Users, access and integrations
