@@ -335,6 +335,60 @@ def test_query_filters_and_order():
         assert [e["id"] for e in persistence.query_history(**kwargs)] == expected, kwargs
 
 
+def test_query_text_escapes_like_wildcards():
+    rows = [
+        ("1" * 32, "100% done.gcode"),
+        ("2" * 32, "1000 done.gcode"),
+        ("3" * 32, "a_b.gcode"),
+        ("4" * 32, "axb.gcode"),
+        ("5" * 32, "back\\slash.gcode"),
+    ]
+    for print_id, filename in rows:
+        persistence.append_history({"id": print_id, "filename": filename,
+                                    "timestamp": "2026-10-05T09:00:00"})
+
+    assert [e["id"] for e in persistence.query_history(text="100%")] == ["1" * 32]
+    assert [e["id"] for e in persistence.query_history(text="a_b")] == ["3" * 32]
+    assert [e["id"] for e in persistence.query_history(text="back\\slash")] == ["5" * 32]
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"from_ts": "banana"},
+    {"to_ts": "banana"},
+    {"ended_after": "banana"},
+])
+def test_query_rejects_unreadable_bounds(kwargs):
+    with pytest.raises(ValueError):
+        persistence.query_history(**kwargs)
+
+
+def test_a_non_object_history_row_is_skipped():
+    persistence.load_history()
+    with sqlite3.connect(persistence.STORE_FILE) as conn:
+        conn.execute("INSERT INTO prints(id, state, data) VALUES ('bad1', 'finished', 'null')")
+        conn.execute("INSERT INTO prints(id, state, data) VALUES ('bad2', 'finished', '[]')")
+
+    assert persistence.load_history() == []
+
+
+def test_query_result_and_stats_agree_on_old_entry_end_states():
+    import stats
+    ts = "2026-10-05T09:00:00"
+    persistence.append_history({"id": "1" * 32, "filename": "ok.gcode",
+                                "timestamp": ts, "completed": True})
+    persistence.append_history({"id": "2" * 32, "filename": "stopped.gcode",
+                                "timestamp": ts, "completed": False})
+    persistence.append_history({"id": "3" * 32, "filename": "failed.gcode",
+                                "timestamp": ts, "end_state": "error", "completed": True})
+
+    rows = persistence.query_history()
+    assert stats.compute_stats(rows)["results"] == {
+        "complete": 1, "cancelled": 1, "error": 1}
+    assert [e["id"] for e in persistence.query_history(result="complete")] == ["1" * 32]
+    assert [e["id"] for e in persistence.query_history(result="cancelled")] == ["2" * 32]
+    assert [e["id"] for e in persistence.query_history(result="error")] == ["3" * 32]
+
+
 def test_query_page_counts_and_slices_in_the_store():
     _query_fixture()
     rows, total = persistence.query_history_page(newest_first=True, limit=1, offset=1)

@@ -166,7 +166,12 @@ class ExternalRoutesMixin(HandlerBase):
 
     def _external_filters(self, owner: dict, **filters) -> dict | None:
         """Add the key's printer visibility; None when it names a printer the
-        key cannot see (which returns nothing even when named explicitly)."""
+        key cannot see (which returns nothing even when named explicitly). Bad
+        bounds are rejected before that shortcut."""
+        stats.parse_bound(filters.get("from_ts"), "from")
+        stats.parse_bound(filters.get("to_ts"), "to", end_of_day=True)
+        if filters.get("ended_after") not in (None, ""):
+            stats.parse_bound(filters["ended_after"], "ended_after")
         visible = self._external_printer_ids(owner)
         if visible is not None:
             printer = filters.get("printer_id")
@@ -419,9 +424,13 @@ class ExternalRoutesMixin(HandlerBase):
                 })
             self._json({"items": items})
         elif path == f"{base}/stats":
-            self._json(stats.compute_stats(
-                self._external_query(owner, from_ts=one("from"), to_ts=one("to"), printer_id=one("printer")),
-                one("from"), one("to"), one("printer")))
+            try:
+                rows = self._external_query(
+                    owner, from_ts=one("from"), to_ts=one("to"), printer_id=one("printer"))
+            except ValueError as e:
+                self._json({"error": str(e)}, 400)
+                return
+            self._json(stats.compute_stats(rows, one("from"), one("to"), one("printer")))
         elif m:
             entry = get_history_entry(m.group(1))
             if entry is None or not self._external_can_see_entry(owner, entry):
@@ -450,12 +459,23 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("statistics")
     def _handle_stats(self):
         lo, hi, printer = self._stats_params()
-        self._json(stats.compute_stats(self._visible_stats_rows(lo, hi, printer), lo, hi, printer))
+        try:
+            data = stats.compute_stats(
+                self._visible_stats_rows(lo, hi, printer), lo, hi, printer)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        self._json(data)
 
     @requires_feature("statistics")
     def _handle_history_csv(self):
         lo, hi, printer = self._stats_params()
-        data = stats.history_csv(self._visible_stats_rows(lo, hi, printer), lo, hi, printer)
+        try:
+            data = stats.history_csv(
+                self._visible_stats_rows(lo, hi, printer), lo, hi, printer)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-history.csv"')
