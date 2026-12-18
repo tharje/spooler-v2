@@ -513,6 +513,12 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, Req
             and not Path(self.path.split("?")[0]).suffix
         ):
             self._proxy_spoolman_ui("GET", "/")
+        elif (
+            # Spoolman's static assets (favicon, logos) when its UI is proxied.
+            proxy_spoolman_enabled()
+            and Path(self.path.lstrip("/").split("?")[0] or "index.html").suffix
+        ):
+            self._proxy_spoolman_ui("GET", self.path.split("?")[0])
         else:
             self._json({"error": "Not found"}, 404)
 

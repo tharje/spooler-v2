@@ -174,6 +174,10 @@ async def test_config_js_keeps_the_contract_and_cert_pem_is_public(client):
     r = await client.get("/config.js")
     assert r.status_code == 200 and "application/javascript" in r.headers["content-type"]
     assert "SPOOLER_WS_PORT" in r.text and "Cache-Control" in r.headers
+    cert = await client.get("/cert.pem")
+    assert cert.status_code == 200
+    assert cert.headers["content-type"] == "application/x-pem-file"
+    assert 'filename="spooler-cert.pem"' in cert.headers["content-disposition"]
 
 
 async def test_public_request_view_and_cors(client, monkeypatch):
@@ -195,6 +199,26 @@ async def test_delegated_path_still_serves_the_old_handler(client, monkeypatch):
     monkeypatch.setattr(auth, "AUTH_ENABLED", False)
     r = await client.get("/api/printers")
     assert r.status_code == 200 and r.json() == []
+
+
+async def test_proxied_spoolman_assets_still_reach_the_spoolman_proxy(client, monkeypatch):
+    monkeypatch.setattr(auth, "AUTH_ENABLED", False)
+    monkeypatch.setattr(http_handler, "proxy_spoolman_enabled", lambda: True)
+    called = []
+
+    def proxy(self, method, path):
+        called.append((method, path))
+        body = b"png"
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    monkeypatch.setattr(http_handler.SPHandler, "_proxy_spoolman_ui", proxy)
+    r = await client.get("/kofi.png")
+    assert r.status_code == 200 and r.content == b"png"
+    assert called == [("GET", "/kofi.png")]
 
 
 async def test_dispatcher_streams_request_body_and_response_chunks(app, monkeypatch):

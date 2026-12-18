@@ -18,7 +18,7 @@ const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 30000];
 // is set for the host, not the port, so logging in on Spooler first is enough.
 // In production it is same-origin at /ws on the page's own port (HTTP or
 // HTTPS), so reverse proxies only need to pass WebSocket upgrades through.
-function wsUrl(): string {
+export function wsUrl(): string {
 	if (import.meta.env.DEV) return import.meta.env.VITE_SPOOLER_WS ?? 'ws://localhost:8080/ws';
 	return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
 }
