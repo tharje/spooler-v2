@@ -744,6 +744,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, Req
             self._handle_forensics_recent()
         elif self.path.split("?")[0] == "/api/forensics/export":
             self._handle_forensics_export()
+        elif self.path.split("?")[0].startswith("/api/forensics/captures/"):
+            self._handle_forensics_capture_get()
         elif self.path == "/api/integrations":
             if self._require("settings.manage"):
                 self._json({
@@ -922,6 +924,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, Req
             push._save_subs()
             self._json({"ok": True})
             return
+        if self.path.startswith("/api/forensics/captures/"):
+            self._handle_forensics_capture_delete()
+            return
         if self.path.startswith("/api/forensics/sessions/"):
             self._handle_forensics_delete()
             return
@@ -1012,6 +1017,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, Req
             self._handle_forensics_start()
         elif self.path.split("?")[0] == "/api/forensics/stop":
             self._handle_forensics_stop()
+        elif self.path.split("?")[0] == "/api/forensics/captures/enabled":
+            self._handle_forensics_captures_enabled()
         elif self.path == "/api/notification-settings":
             # The shared settings (thresholds, photos, shared channels' events).
             if self._require("settings.manage"):
