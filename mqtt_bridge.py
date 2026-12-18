@@ -32,7 +32,7 @@ except ImportError:     # bridge stays off when the optional dep is absent
 import config
 import features
 import state
-from notifiers import webhook_payload
+from notify.notifiers import webhook_payload
 from snapshot import grab_jpeg
 
 log = logging.getLogger(__name__)

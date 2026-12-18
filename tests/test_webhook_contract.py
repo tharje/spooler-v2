@@ -9,10 +9,10 @@ from datetime import datetime, UTC
 
 import pytest
 
-import channels
+from notify import channels
 import config
-import notifiers
-import push
+from notify import notifiers
+from notify import push
 import state
 from notify import Notification, reset_spam_guard
 

@@ -10,7 +10,7 @@ import pytest
 import config
 import features
 import state
-import telegram_commands as tc
+from notify import telegram_commands as tc
 
 
 # ── parsing ──────────────────────────────────────────────────────────────────

@@ -33,7 +33,7 @@ import users
 from backup import list_auto_backups
 from features import describe_all as describe_all_features, is_enabled
 from persistence import DATA_DIR, current_version, load_history
-from push import WEBPUSH_AVAILABLE, get_public_key
+from notify.push import WEBPUSH_AVAILABLE, get_public_key
 from spoolman import get_spoolman_db, get_spoolman_url, spoolman_ui_url
 import http_common
 from http_external import ExternalRoutesMixin
@@ -49,12 +49,12 @@ import auth
 import job_queue
 import me
 import persistence
-import push
-import user_channels
+from notify import push
+from notify import user_channels
 import api_tokens
 import spaghetti
 import update_check
-import notifiers
+from notify import notifiers
 
 log = logging.getLogger(__name__)
 

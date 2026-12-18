@@ -75,6 +75,7 @@ BACKUP_FILES = [
     "push_subscriptions.json",
     "notification_prefs.json",
     "notification_channels.json",
+    "notification_plugins.json",  # plugin notification consent (#144 §8)
     "vapid_keys.json",
     "auth.json",
     "api_tokens.json",

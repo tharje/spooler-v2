@@ -9,7 +9,7 @@ import pytest
 
 import backup
 import buttons
-import channels
+from notify import channels
 import config
 import features
 import gcode
@@ -18,7 +18,7 @@ import control
 import diagnostics
 import persistence
 import prints
-import push
+from notify import push
 import records
 import service
 import spoolman

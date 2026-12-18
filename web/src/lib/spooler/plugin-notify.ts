@@ -19,6 +19,8 @@ export type PluginNotify = {
 	consent: boolean;
 	burst: number;
 	per_hour: number;
+	ceiling: number;
+	over_ceiling: boolean;
 	templates: PluginTemplate[];
 };
 
@@ -35,6 +37,8 @@ export function normalizePluginNotifications(raw: unknown): PluginNotify[] {
 		consent: !!p.consent,
 		burst: Number(p.burst ?? 0),
 		per_hour: Number(p.per_hour ?? 0),
+		ceiling: Number(p.ceiling ?? 0),
+		over_ceiling: !!p.over_ceiling,
 		templates: (Array.isArray(p.templates) ? p.templates.filter(isRecord) : [])
 			.filter((t) => typeof t.id === 'string' && t.id && typeof t.event === 'string' && t.event)
 			.map((t) => ({

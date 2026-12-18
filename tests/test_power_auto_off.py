@@ -200,7 +200,7 @@ async def test_a_reheated_nozzle_goes_back_to_armed():
 
 
 async def test_the_threshold_comes_from_the_nozzle_cooled_setting(monkeypatch):
-    from push import save_notif_settings
+    from notify.push import save_notif_settings
     save_notif_settings({"nozzle_cooled": {"enabled": True, "threshold": 35}})
     b = _button()
     await _end()
@@ -316,7 +316,7 @@ async def test_startup_complete_reads_the_switches(monkeypatch):
     reads = []
     monkeypatch.setattr(power.vendors, "read_state",
                         lambda *a: reads.append(a) or "off")
-    import channels
+    from notify import channels
     channels.wire()
     b = _button()
     state.publish("startup_complete")
@@ -326,7 +326,7 @@ async def test_startup_complete_reads_the_switches(monkeypatch):
 
 
 async def test_the_channel_is_wired_through_the_bus():
-    import channels
+    from notify import channels
     channels.wire()
     b = _button()
     state.publish("print_complete", printer_id=PID, printer=_printer()["printer"], data={})

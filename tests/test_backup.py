@@ -164,6 +164,18 @@ def test_restore_round_trip_produces_identical_content():
     ]
 
 
+def test_plugin_notification_consent_is_backed_up_and_restored():
+    _write("notification_plugins.json", {"example": True})
+    zip_path = persistence.DATA_DIR / "b.zip"
+    backup.create_backup_zip(zip_path, include_secrets=True)
+
+    (persistence.DATA_DIR / "notification_plugins.json").unlink()
+    backup.restore_from_zip(zip_path)
+
+    assert json.loads((persistence.DATA_DIR / "notification_plugins.json").read_text()) == {
+        "example": True}
+
+
 def test_restore_takes_a_safety_backup_first():
     _write("printers.json", [{"id": "old"}])
     zip_path = persistence.DATA_DIR / "b.zip"

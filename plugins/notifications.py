@@ -30,8 +30,8 @@ import diagnostics
 import features
 import notify
 import persistence
-import push
 import state
+from notify import push
 
 from . import manifest as manifest_mod
 
@@ -157,6 +157,7 @@ def describe_plugins(plugins: Any, *, user: str | None = None,
     login is off / no user). Labels and descriptions are the manifest strings.
     """
     settings = push.load_notif_settings()
+    ceiling = notify_ceiling()
     out: list[dict[str, Any]] = []
     ordered = sorted(plugins, key=lambda p: (p.manifest.name.casefold(), p.id))
     for loaded in ordered:
@@ -190,6 +191,8 @@ def describe_plugins(plugins: Any, *, user: str | None = None,
             "consent": is_consented(loaded.id),
             "burst": spec.burst,
             "per_hour": spec.per_hour,
+            "ceiling": ceiling,
+            "over_ceiling": spec.per_hour > ceiling,
             "images": True,
             "templates": templates,
         })

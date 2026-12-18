@@ -58,7 +58,7 @@ import auth
 import state
 from auth import AUTH_ENABLED, BCRYPT_AVAILABLE, session_cleanup_loop
 
-import channels
+from notify import channels
 import diagnostics
 import spaghetti
 import dataset
@@ -67,7 +67,7 @@ import planned
 import print_requests
 import idle_guard
 import spoolman
-import telegram_commands
+from notify import telegram_commands
 import update_check
 import logs
 import uploads
@@ -79,7 +79,7 @@ from persistence import (DATA_DIR, cleanup_orphan_snapshots, load_printers, load
 import printaccount
 import prints
 from printers import PRINTER_TYPES, make_printer
-from push import init_vapid
+from notify.push import init_vapid
 from ws_handler import browser_handler
 
 # Suppress the noisy-but-harmless "did not receive a valid HTTP request"

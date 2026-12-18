@@ -1,4 +1,4 @@
-"""channels.py — the event-bus wiring.
+"""notify/channels.py — the event-bus wiring.
 
 Each channel attachment is tested through publish → observed side effect,
 never by calling the channel's internals — the core publishes, channels
@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-import channels
+from notify import channels
 import dataset
 import features
 import persistence

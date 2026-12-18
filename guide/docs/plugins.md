@@ -463,7 +463,8 @@ key = core.notify.send({
   preferences apply as for any event.
 - Limits: `1 <= burst <= per_hour`; an admin ceiling (default 60 per hour,
   `notify.plugin_per_hour`) refuses a manifest above it at load. If the
-  ceiling is lowered after the plugin loaded, sends return `muted` and a
+  ceiling is lowered after the plugin loaded, sends return `muted`, Settings →
+  Notifications → Plugins marks it as above the limit, and a
   `plugin/notify_ceiling` diagnostics record names the reason. The per-plugin
   bucket refills `per_hour` tokens per hour across all its templates;
   identical intents within 5 minutes collapse to `muted` without consuming a

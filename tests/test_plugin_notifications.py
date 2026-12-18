@@ -16,11 +16,10 @@ import config
 import diagnostics
 import features
 import http_handler
-import notifiers
 import notify
 import persistence
-import push
 import state
+from notify import notifiers, push
 import users
 from plugins import data as data_mod
 from plugins import host as host_mod
@@ -223,9 +222,13 @@ def test_a_lower_ceiling_refuses_load_but_mutes_an_already_loaded_plugin(
     records = [r for r in diagnostics.recent_records() if r["subsystem"] == "plugin"]
     assert any("ceiling" in r["message"] and "6" in r["message"] for r in records)
     assert h3.plugins["example"].state == host_mod.STARTED
+    [meta] = h3.notify_metadata(shared=True)
+    assert meta["ceiling"] == 6 and meta["over_ceiling"] is True
 
     config.set("notify.plugin_per_hour", 10)
     assert c3.notify.send(intent("notice", variables={"value": "different"})) == "accepted"
+    [meta] = h3.notify_metadata(shared=True)
+    assert meta["ceiling"] == 10 and meta["over_ceiling"] is False
 
 
 # ── validation and rendering ────────────────────────────────────────────────
@@ -699,6 +702,7 @@ def test_http_consent_permission_and_metadata(plugins_root, temp_host, login):
     assert status == 200
     plugin_meta = next(p for p in meta["plugin_notifications"] if p["id"] == "example")
     assert plugin_meta["consent"] is True
+    assert plugin_meta["ceiling"] == 60 and plugin_meta["over_ceiling"] is False
     assert plugin_meta["templates"][0]["label"] == "Spool almost empty"
     assert plugin_meta["templates"][0]["description"] == "The spool is running low."
     status, _ = _call("POST", "/api/notification-settings", login["boss"],

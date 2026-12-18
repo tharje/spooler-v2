@@ -1,4 +1,4 @@
-"""channels.py — enumerates the event-bus channels and wires them at startup.
+"""notify/channels.py — enumerates the event-bus channels and wires them at startup.
 
 The inverse of the old base.py call-out list: the core no longer names
 channels, this module does. Registration happens only here, never at import
@@ -21,8 +21,8 @@ from plugins import host as plugins_host
 
 
 def _wire_notify() -> None:
-    import notify
-    notify.wire()
+    from notify import wire as notify_wire
+    notify_wire()
 
 
 def _wire_power() -> None:
