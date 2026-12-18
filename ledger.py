@@ -8,7 +8,8 @@ trying until Spoolman has taken it, or a person decides what to do.
 
 Rules that make it safe:
 * The entry id is "<print id>:<spool id>", so the same print can never produce
-  two entries for the same spool, however often an end-of-print is seen.
+  two entries for the same spool, however often an end-of-print is seen. A
+  part booked while the print runs (#142) is "<print id>:<spool id>:<n>".
 * An entry is never sent twice: Spoolman's /use is not idempotent, so before
   sending an entry is marked "sending". If Spooler stops mid-send, or Spoolman
   goes silent after receiving the request, the outcome is unknown; those
@@ -44,14 +45,19 @@ def entry_id(history_id: str, spool_id) -> str:
 def new_entry(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *,
               job_id: str | None = None, status: str = "pending", reason: str | None = None,
               location: str | None = None, note: str | None = None,
-              now: float | None = None) -> dict:
+              part: int | None = None, now: float | None = None) -> dict:
     """The ledger row for one deduction, without writing it (see `add`).
 
     `job_id` is the queue job that started the print, when there is one; it
-    lets the ledger join the queue without going through the history row."""
+    lets the ledger join the queue without going through the history row.
+
+    `part` marks a partial deduction booked while the print runs (#142): its
+    id is `<print>:<spool>:<part>`, so each part is recorded once and the
+    final entry, which books only the rest, keeps `<print>:<spool>`."""
     now = now if now is not None else time.time()
-    return {
-        "id": entry_id(history_id, spool_id), "history_id": history_id, "job_id": job_id,
+    entry = {
+        "id": entry_id(history_id, spool_id) + (f":{part}" if part is not None else ""),
+        "history_id": history_id, "job_id": job_id,
         "printer_id": printer_id, "spool_id": spool_id,
         "grams": round(float(grams), 2), "mm": round(float(mm), 1),
         "created_at": int(now), "status": status, "attempts": 0,
@@ -59,15 +65,18 @@ def new_entry(history_id: str, printer_id: str, spool_id, grams: float, mm: floa
         "next_try_at": 0 if status == "pending" else None,
         "location": location, "note": note,
     }
+    if part is not None:
+        entry["part"] = part
+    return entry
 
 
 def add(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *, status: str = "pending",
         reason: str | None = None, location: str | None = None, note: str | None = None,
-        job_id: str | None = None, now: float | None = None) -> bool:
+        job_id: str | None = None, part: int | None = None, now: float | None = None) -> bool:
     """Record a deduction. False (and nothing changes) if this print already
     has an entry for that spool."""
     entry = new_entry(history_id, printer_id, spool_id, grams, mm, status=status, reason=reason,
-                      location=location, note=note, job_id=job_id, now=now)
+                      location=location, note=note, job_id=job_id, part=part, now=now)
     return persistence.add_ledger_entry(entry)
 
 
@@ -170,15 +179,84 @@ def discard(eid: str, reason: str) -> bool:
 
 
 def dismiss(eid: str) -> bool:
-    """Hide an already-discarded entry from the list (the user has seen it)."""
+    """Hide an already-discarded entry from the list (the user has seen it),
+    or clear what a sent one asks to check in Spoolman."""
     done = {}
 
     def f(e):
         if e.get("status") == "discarded":
             e["status"] = "dismissed"
             done["ok"] = True
+        elif e.get("check"):
+            e["check"] = None
+            done["ok"] = True
     _update(eid, f)
     return bool(done)
+
+
+def add_parts(history_id: str, printer_id: str, location: str | None, parts: list,
+              job_id: str | None = None) -> int:
+    """Record the parts a running print booked (#142), each [key, n, spool,
+    mm, grams]. Safe to repeat: a part already here (in any state) is
+    refused by its id. Returns how many were new."""
+    new = 0
+    for _key, n, spool, mm, grams in parts:
+        if add(history_id, printer_id, spool, grams, mm, part=n, location=location,
+               job_id=job_id, note="Deducted while the print was running"):
+            new += 1
+            log.info(f"[Ledger] {location}: part {n}, {mm:.0f} mm / {grams} g -> spool {spool}")
+    return new
+
+
+def correct_spool(history_id: str, wrong, right) -> None:
+    """A print's link was corrected: `wrong` was never in the slot (#142).
+    A part Spoolman surely doesn't have moves to `right`: the old entry is
+    discarded (its id stays, so a restart can't add it again) and a new one
+    takes its place. A part Spoolman has, or may have, stays, and asks the
+    person to correct it in Spoolman: sent, sending, and failed without a
+    retry time (Spoolman went silent, or Spooler stopped mid-send), because
+    moving those could deduct twice."""
+    now = int(time.time())
+    with _lock:
+        for e in persistence.all_ledger_entries():
+            if e.get("history_id") != history_id or e.get("spool_id") != wrong or e.get("part") is None:
+                continue
+            unsent = e.get("status") == "pending" or (e.get("status") == "failed" and e.get("next_try_at") is not None)
+            if unsent:
+                moved = {**e, "id": f"{e['id']}>{right}", "spool_id": right, "status": "pending", "moved_to": None,
+                         "attempts": 0, "last_error": None, "sent_at": None, "next_try_at": 0, "created_at": now,
+                         "note": f"Deducted while the print was running; moved from spool #{wrong}"}
+                e.update(status="discarded", next_try_at=None, moved_to=right,
+                         last_error=f"Moved to spool #{right}: the link was corrected")
+                persistence.replace_ledger_entry(e, moved)    # one transaction; moved is never added twice
+            elif e.get("status") in ("sent", "sending", "failed"):
+                e["check"] = (f"{e.get('grams', 0):.1f} g went to spool #{wrong} before its link was "
+                              f"corrected to #{right}. Correct it in Spoolman if needed.")
+                persistence.save_ledger_entry(e)
+
+
+def wire() -> None:
+    """The ledger is a consumer of the printer's events: the printer books,
+    the ledger writes, off the event loop."""
+    import asyncio
+
+    import state
+
+    async def parts(payload: dict) -> None:
+        d = payload.get("data") or {}
+        if d.get("print_id") and await asyncio.to_thread(
+                add_parts, str(d["print_id"]), str(payload.get("printer_id") or ""),
+                d.get("location"), d.get("parts") or [], d.get("job_id")):
+            kick()
+
+    async def corrected(payload: dict) -> None:
+        d = payload.get("data") or {}
+        if d.get("print_id"):
+            await asyncio.to_thread(correct_spool, str(d["print_id"]), d.get("wrong"), d.get("right"))
+            kick()
+
+    state.subscribe("filament_parts_booked", parts)
+    state.subscribe("spool_link_corrected", corrected)
 
 
 def recover_interrupted() -> int:

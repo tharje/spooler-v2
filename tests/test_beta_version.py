@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import backup
+import logs
 import persistence
 import update_check as uc
 
@@ -73,3 +74,34 @@ def test_only_the_beta_workflow_sets_the_marker():
     workflows = ROOT / ".github" / "workflows"
     assert "SPOOLER_VERSION=" in (workflows / "beta.yml").read_text()
     assert "SPOOLER_VERSION" not in (workflows / "docker.yml").read_text()
+
+
+@pytest.mark.parametrize("marker,channel", [
+    ("2.5.0+beta.1c564c2", "beta"),
+    ("2.5.0+dev.1a9d849", "dev"),
+])
+def test_the_marker_names_its_channel(monkeypatch, marker, channel):
+    monkeypatch.setenv("SPOOLER_VERSION", marker)
+    assert persistence.version_channel() == channel
+    assert uc.footer_notices()["channel"] == channel
+
+
+@pytest.mark.parametrize("marker", ["", "2.5.0", "2.5.0+other.abc", "2.5.0+dev"])
+def test_a_release_or_non_channel_marker_has_no_channel(changelog, monkeypatch, marker):
+    monkeypatch.setenv("SPOOLER_VERSION", marker)
+    assert persistence.version_channel() is None
+    assert uc.footer_notices()["channel"] is None
+
+
+def test_startup_logs_the_version_and_an_unreleased_warning(monkeypatch, capsys):
+    logs.log_startup("2.5.0+dev.1a9d849", "dev")
+    out = capsys.readouterr().out
+    assert "[Startup] Spooler 2.5.0+dev.1a9d849" in out
+    assert "Unreleased dev build" in out and "not a release" in out
+
+
+def test_startup_logs_a_release_without_the_unreleased_warning(capsys):
+    logs.log_startup("2.5.0")
+    out = capsys.readouterr().out
+    assert "[Startup] Spooler 2.5.0" in out
+    assert "Unreleased" not in out

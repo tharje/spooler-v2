@@ -240,6 +240,20 @@ def scan_file(path: Path) -> dict:
     return {"pauses": pauses, "time_map": _time_map(minutes, layer_starts, total_s, number)}
 
 
+def filament_tools(meta: dict) -> list[dict]:
+    """The slicer's filament list as one item per tool: t, colour, material and
+    (when the slice reports per-tool use) grams. Entries with neither colour nor
+    material are skipped; an empty filament slot is not a tool."""
+    colours = [c.strip() for c in (meta.get("filament_colour") or "").split(";")]
+    types = [t.strip() for t in (meta.get("filament_type") or "").split(";")]
+    grams = meta.get("filament_used_g_tools") or []
+    per_tool = len(grams) == len(colours) and len(grams) > 1
+    return [{"t": i, "color": c if re.fullmatch(r"#[0-9A-Fa-f]{6}", c) else "",
+             "name": types[i] if i < len(types) else "",
+             **({"g": grams[i]} if per_tool else {})}
+            for i, c in enumerate(colours) if c or (i < len(types) and types[i])]
+
+
 def planned_time_s(meta: dict) -> int | None:
     """The slicer's estimate of the whole print in seconds: its "estimated
     printing time" line, else Cura's ;TIME:. None when the file has neither."""

@@ -144,6 +144,17 @@ async def test_ws_handler_routes_and_reports_errors(monkeypatch):
     assert sent == [{"type": "error", "message": pa.ERR_NOT_CONNECTED}]
 
 
+async def test_start_print_returns_the_drivers_refusal_message():
+    p = FakePrinter("cc2")
+
+    async def refuse(filename, print_opts=None):
+        p.start_error = "Choose a Canvas slot first."
+        return False
+    p.start_print_file = refuse
+    assert await pa.start_print(p, "a.gcode", permissions=PERMS) == "Choose a Canvas slot first."
+    assert p.pending is None          # the handoff was cleared
+
+
 async def test_start_print_hands_the_levelling_choice_to_the_print():
     # #315: the print_started event carries it, so the warm-up knows the kind of start.
     p = FakePrinter()

@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import forensics
 import state
 from persistence import dump_raw_message
 from printers.base import PrinterConnection, classify_offline_reason
@@ -164,7 +165,7 @@ class CC2Connection(PrinterConnection):
     # 02.01.01.13 (a scan, a slot set on the screen, unload and load, a spool
     # pulled out).
     capabilities = frozenset({"temp_nozzle", "temp_bed", "fan_part", "fan_aux", "fan_chamber", "move", "home", "level", "pid", "shaper",
-                              "upload", "light", "layer", "canvas_records"})
+                              "upload", "light", "layer", "canvas_records", "file_info", "read_back"})
     tray_slots = 4
     limits = {"nozzle": {"max": 300, "assumed": True}, "bed": {"max": 100, "assumed": True},
               # Firmware refuses box_fan (error 1009) while printing
@@ -198,6 +199,12 @@ class CC2Connection(PrinterConnection):
                                             # 6000 partials carry current_layer only
         self._last_active_filament_mm = 0.0 # snapshot for cancelled prints
         self._meta_fetch_filename    = ""   # avoid duplicate 1046 fetches
+        # Reading a file back (#156): the printer is busy while it sends one,
+        # so a start waits for a read in progress; a failed read waits too.
+        self._read_lock = asyncio.Lock()
+        self._read_failed: dict[str, float] = {}
+        self._read_after_print = ""        # the file name to read back once idle
+        self.start_error = ""              # why the last start was refused/failed, for the UI
 
     async def connect(self) -> None:
         self._prev_active_tray_id = -2
@@ -284,8 +291,13 @@ class CC2Connection(PrinterConnection):
             payload["params"] = {"brightness": 255 if light_on else 0, "power": 1 if light_on else 0}
         elif method in (1020, 1026, 1027, 1028, 1030, 1031, 1032, 1034, 1044, 1045, 1046, 1047) and data:
             payload["params"] = data
+        text = json.dumps(payload)
         try:
-            await self._mqtt_client.publish(topic, json.dumps(payload))
+            await self._mqtt_client.publish(topic, text)
+            dump_raw_message(self.id, f"cc2_mqtt_out:{topic}", text)
+            forensics.record_wire(self.id, "cc2_mqtt", "tx", text, decoded=payload,
+                                  method=method, correlation_id=str(payload["id"]),
+                                  print_id=self.forensic_print_id())
             self._unanswered += 1
             return True
         except Exception as e:
@@ -401,7 +413,15 @@ class CC2Connection(PrinterConnection):
         try:
             payload = json.loads(message.payload.decode())
         except Exception:
+            if topic.endswith(("/api_status", "/api_response")):
+                forensics.record_wire(self.id, "cc2_mqtt", "rx", message.payload, decoded=None,
+                                      print_id=self.forensic_print_id())
             return
+        if topic.endswith(("/api_status", "/api_response")):
+            forensics.record_wire(self.id, "cc2_mqtt", "rx", message.payload, decoded=payload,
+                                  method=payload.get("method"),
+                                  correlation_id=payload.get("id"),
+                                  print_id=self.forensic_print_id())
 
         if "api_response" in topic:
             self._unanswered = 0
@@ -640,6 +660,19 @@ class CC2Connection(PrinterConnection):
             codes.append(c)
         return codes
 
+    def diagnostic_capture_fields(self, probe_id: str) -> dict:
+        if probe_id != "pause_unknown":
+            return {}
+        ms = self._cc2_state.get("machine_status") or {}
+        ps = self._cc2_state.get("print_status") or {}
+        return {
+            "print_status_state": ps.get("state"),
+            "machine_status_status": ms.get("status"),
+            "machine_status_sub_status": ms.get("sub_status"),
+            "exception_status": ms.get("exception_status"),
+            "error_code": self._cc2_state.get("error_code"),
+        }
+
     def _protocol_reason_hint(self) -> dict | None:
         # Only codes present in printers/error_codes.py have a confirmed
         # category/message; everything else surfaces raw with "unknown"
@@ -688,19 +721,83 @@ class CC2Connection(PrinterConnection):
         from uploads import UploadError, forward_timeout, put_file_chunked
         size = local_path.stat().st_size
         loop = asyncio.get_running_loop()
-        token = self.access_code or "123456"   # the SDK's default when no code is set
+        token = self._token()
 
         def _send():
             return put_file_chunked(self.ip, 80, "/upload", local_path, remote_name, token,
                                     timeout=forward_timeout(size))
         try:
-            reply = await loop.run_in_executor(None, _send)
+            async with self._read_lock:    # one transfer with the printer at a time
+                reply = await loop.run_in_executor(None, _send)
         except OSError as e:
             raise UploadError(f"Could not reach the printer: {e}") from e
         log.info(f"[Printer {self.name}] CC2 upload -> {reply}")
         if start_after and not await self.start_print_file(remote_name):
-            raise UploadError("File uploaded, but the printer didn't accept the start command.")
+            raise UploadError(self.start_error
+                              or "File uploaded, but the printer didn't accept the start command.")
         return True
+
+    def _loaded_canvas_trays(self) -> list[dict]:
+        """Loaded Canvas trays (status 1 or 2), with their material and colour."""
+        from canvas_autolink import norm_color
+        out = []
+        for c in (self._cc2_state.get("canvas_info") or {}).get("canvas_list") or []:
+            if not isinstance(c, dict) or not c.get("connected", 1):
+                continue
+            for t in c.get("tray_list") or []:
+                if not isinstance(t, dict) or not t.get("status"):
+                    continue
+                tid = t.get("tray_id")
+                if not isinstance(tid, int):
+                    continue
+                out.append({
+                    "canvas_id": c.get("canvas_id", 0),
+                    "tray_id": tid,
+                    "material": str(t.get("filament_type") or ""),
+                    "color": norm_color(t.get("filament_color")) or "",
+                })
+        return out
+
+    def default_slot_map(self, filename: str) -> list[dict] | None:
+        """A complete Canvas mapping for a start that did not choose one (#380).
+
+        [] when no Canvas tray is loaded (nothing to map); None when the loaded
+        slots do not map uniquely to the file's tools (the caller must ask the
+        user). The stock firmware keeps the previous Canvas colour table across
+        reboots and applies it when a 1020 start has no slot_map, so starting
+        unmapped on a loaded Canvas routes tools to an old, possibly empty slot."""
+        trays = self._loaded_canvas_trays()
+        if not trays:
+            return []
+        import gcode
+        meta = gcode.cached_meta(filename) or {}
+        tools = gcode.filament_tools(meta)
+        if not tools:
+            if len(trays) == 1:
+                tools = [{"t": 0, "color": "", "name": ""}]
+            else:
+                return None
+        from canvas_autolink import color_distance, material_matches, norm_color
+
+        def matches(tool: dict, tray: dict) -> bool:
+            name, material = str(tool.get("name") or ""), tray["material"]
+            if name and material and not material_matches(material, name):
+                return False
+            want, have = norm_color(tool.get("color")), tray["color"]
+            return not (want and have and color_distance(want, have) > 20.0)
+
+        if len(trays) == 1 and len(tools) == 1:
+            chosen = [trays[0]]
+        else:
+            pools = [[tray for tray in trays if matches(tool, tray)] for tool in tools]
+            if any(len(pool) != 1 for pool in pools):
+                return None
+            chosen = [pool[0] for pool in pools]
+            keys = [(tray["canvas_id"], tray["tray_id"]) for tray in chosen]
+            if len(set(keys)) != len(keys):
+                return None
+        return [{"t": tool["t"], "canvas_id": tray["canvas_id"], "tray_id": tray["tray_id"]}
+                for tool, tray in zip(tools, chosen)]
 
     def _clean_slot_map(self, raw) -> list[dict]:
         """Keep only tool -> Canvas tray pairs that point at a tray that exists.
@@ -825,8 +922,98 @@ class CC2Connection(PrinterConnection):
         # so one request switches both off.
         return await self.send_cmd(1028, {"extruder": 0, "heater_bed": 0})
 
+    READ_RETRY_S = 600
+
+    async def learn_file(self, filename: str) -> bool:
+        """Read a file Spooler never received back from the printer and keep
+        what the slicer wrote in it (pauses, layer times), as for an upload.
+        Only while the printer is idle: it refuses while busy. True when a
+        file was read; False when it was known, the printer busy, or the read
+        failed (then it is not tried again for READ_RETRY_S)."""
+        async with self._read_lock:
+            return await self._learn_file(filename)
+
+    async def _learn_file(self, filename: str) -> bool:
+        import gcode
+        import uploads
+        # Checked under the lock: a start that went first may have made the
+        # printer busy, and a busy printer just stays silent until the timeout.
+        if not filename or not filename.lower().endswith((".gcode", ".gco")):
+            return False
+        if gcode.cached_meta(filename) or not self._idle():
+            return False
+        if time.monotonic() - self._read_failed.get(filename, -1e9) < self.READ_RETRY_S:
+            return False
+        loop = asyncio.get_running_loop()
+        dest = uploads.UPLOAD_DIR / f".read-back-{uuid.uuid4().hex}.gcode"
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            await loop.run_in_executor(None, lambda: uploads.get_file_from_cc2(
+                self.ip, 80, filename, self._token(), dest))
+            meta = await loop.run_in_executor(None, gcode.meta_for_file, dest, filename)
+        except Exception as e:  # a read back is optional: any failure keeps today's behaviour, logged
+            self._read_failed[filename] = time.monotonic()
+            log.info(f"[Printer {self.name}] Could not read {filename} back from the printer: {e!r}")
+            return False
+        finally:
+            dest.unlink(missing_ok=True)
+        self._read_failed.pop(filename, None)
+        self._meta_memo = None                # the minute-long memo still says "unknown"
+        await loop.run_in_executor(None, self._fill_last_estimate, filename, meta)
+        log.info(f"[Printer {self.name}] Read {filename} back from the printer; its pauses and layer times are known now")
+        return True
+
+    def _fill_last_estimate(self, filename: str, meta: dict) -> None:
+        """The print of `filename` that just ended here was saved without the
+        slicer's estimate, which Stats measures it against (#157): add it."""
+        import gcode
+        from persistence import load_history, update_history_entry
+        planned = gcode.planned_time_s(meta)
+        if not planned:
+            return
+        for entry in reversed(load_history()):
+            if entry.get("printer_id") == self.id and entry.get("filename") == filename:
+                if entry.get("estimated_time_s") is None:
+                    update_history_entry(entry["id"], {"estimated_time_s": planned})
+                return
+
+    def _token(self) -> str:
+        return self.access_code or "123456"   # the SDK's default when no code is set
+
+    def _read_back_when_idle(self, state_str: str) -> None:
+        """A file printed here (from the slicer or the screen, so perhaps never
+        seen by Spooler) is read back once the printer is idle again, so the
+        next print of it knows its pauses and layer times."""
+        if state_str in ("printing", "paused") and self._current_filename:
+            self._read_after_print = self._current_filename
+            return
+        name = self._read_after_print
+        if not name or not self._idle():
+            return
+        self._read_after_print = ""
+        try:
+            asyncio.get_running_loop().create_task(self.learn_file(name))
+        except RuntimeError:
+            # No running loop: a status applied outside the event loop (a test,
+            # or a replay). Nothing to read back then; learn_file logs its own
+            # failures, so nothing is lost by skipping it here.
+            pass
+
+    def _idle(self) -> bool:
+        return (self._cc2_state.get("machine_status") or {}).get("status") == 1
+
     async def start_print_file(self, filename: str, print_opts: dict | None = None) -> bool:
+        # The printer is busy while it sends a file, so a start waits for a
+        # read in progress. A file Spooler never saw (sent straight from the
+        # slicer, or queued from the printer's list) is read first, so its
+        # pauses and layer times are known for this print (#156).
+        async with self._read_lock:
+            await self._learn_file(filename)
+            return await self._start_print_file(filename, print_opts)
+
+    async def _start_print_file(self, filename: str, print_opts: dict | None = None) -> bool:
         self._current_filename = filename
+        self.start_error = ""
         opts = print_opts or {}
         leveling = bool(opts.get("leveling"))
         config: dict[str, object] = {
@@ -838,14 +1025,68 @@ class CC2Connection(PrinterConnection):
             "printer_check":  leveling,
             "print_layout":  "B" if opts.get("smooth_plate") else "A",
         }
-        slot_map = self._clean_slot_map(opts.get("slot_map"))
+        requested_slot_map = opts.get("slot_map")
+        slot_map = self._clean_slot_map(requested_slot_map)
+        if not slot_map:
+            auto = self.default_slot_map(filename)
+            if auto is None:
+                self.start_error = ("Choose a Canvas slot for each filament in the Print dialog before "
+                                    "starting; the printer would otherwise use its old Canvas mapping.")
+                log.warning(f"[Printer {self.name}] Start of {filename} refused: {self.start_error}")
+                forensics.record("printer.cc2", "decision", "print_start_result",
+                                 {"filename": filename, "sent": False,
+                                  "error": self.start_error},
+                                 printer_id=self.id, print_id=self.forensic_print_id())
+                return False
+            slot_map = auto
         if slot_map:
             config["slot_map"] = slot_map
-        return await self.send_cmd(1020, {
+        self._forensic_print_decision(filename, opts, requested_slot_map, slot_map, config)
+        ok = await self.send_cmd(1020, {
             "filename":      filename,
             "storage_media": "local",
             "config":        config,
         })
+        if not ok:
+            self.start_error = "The printer did not accept the start command."
+        forensics.record("printer.cc2", "decision", "print_start_result",
+                         {"filename": filename, "sent": bool(ok)},
+                         printer_id=self.id, print_id=self.forensic_print_id())
+        return ok
+
+    def _forensic_print_decision(self, filename: str, opts: dict, requested, cleaned,
+                                 config: dict) -> None:
+        """Record what the dialog asked for and what Spooler actually decided/sent (#160)."""
+        try:
+            import gcode
+            meta = gcode.cached_meta(filename) or {}
+            file_meta = {k: meta.get(k) for k in (
+                "filament_colour", "filament_type", "filament_used_g_tools",
+                "filament_used_g", "layers", "time_s") if meta.get(k) is not None}
+        except Exception:
+            file_meta = {}
+        canvas = self._cc2_state.get("canvas_info") or {}
+        slots = []
+        for c in canvas.get("canvas_list") or []:
+            if not isinstance(c, dict):
+                continue
+            for t in c.get("tray_list") or []:
+                if isinstance(t, dict):
+                    slots.append({"canvas_id": c.get("canvas_id", 0), **{
+                        k: t.get(k) for k in ("tray_id", "status", "filament_type",
+                                              "filament_color", "filament_name", "brand",
+                                              "min_nozzle_temp", "max_nozzle_temp")
+                        if k in t}})
+        forensics.record("printer.cc2", "decision", "print_start_config", {
+            "filename": filename,
+            "print_opts": opts,
+            "requested_slot_map": requested,
+            "cleaned_slot_map": cleaned,
+            "sent_config": config,
+            "file_meta": file_meta,
+            "canvas_slots": slots,
+            "canvas_active_tray": canvas.get("active_tray_id"),
+        }, printer_id=self.id, print_id=self.forensic_print_id())
 
     def _reset_per_print_extrusion(self) -> None:
         """A new print starts at the base level (the accounting is created).
@@ -893,6 +1134,7 @@ class CC2Connection(PrinterConnection):
         if filename_from_ps:
             self._current_filename = filename_from_ps
         sub_status     = ms.get("sub_status", 0)
+        self._read_back_when_idle(state_str)
 
         # external_device.camera -- verified against Elegoo's elegoo-link SDK
         # (externalDeviceStatus.cameraConnected) as the printer's own signal
@@ -1123,8 +1365,13 @@ class CC2Connection(PrinterConnection):
             active_tray = ci.get("active_tray_id", -1)
             if active_tray != self._prev_active_tray_id:
                 from_idle = self._prev_active_tray_id < 0
+                prev_active = self._prev_active_tray_id
                 self._prev_active_tray_id = active_tray
                 spool_id = (state.tray_map.get(self.id) or {}).get(str(active_tray)) if active_tray >= 0 else None
+                forensics.record("printer.cc2", "state", "active_tray_changed",
+                                 {"previous": prev_active, "active_tray": active_tray,
+                                  "spool_id": spool_id, "from_idle": from_idle},
+                                 printer_id=self.id, print_id=self.forensic_print_id())
                 loop = asyncio.get_running_loop()
                 loop.run_in_executor(None, self._update_filament_density)
                 self._on_tray_change(spool_id, from_idle=from_idle)

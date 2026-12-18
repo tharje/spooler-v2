@@ -73,3 +73,43 @@ def test_only_the_tested_canvas_declares_what_its_slot_records_mean():
     """Canvas auto-link trusts a changed slot record; that was tested on a CC2 only."""
     assert "canvas_records" in PRINTER_TYPES["cc2"].capabilities
     assert "canvas_records" not in PRINTER_TYPES["cc1"].capabilities
+
+
+# ── reading files on the printer (#156 review) ───────────────────────────────
+
+class _Reader(PrinterConnection):
+    """Has both methods; whether Spooler calls them is up to its capabilities."""
+
+    def __init__(self, caps):
+        super().__init__("p1", "192.0.2.5", "Bench")
+        self.capabilities = frozenset(caps)
+        self.calls: list[str] = []
+
+    async def fetch_file_info(self, filename):
+        self.calls.append("info")
+
+    async def learn_file(self, filename):
+        self.calls.append("learn")
+        return True
+
+
+async def _file_info(printer):
+    import asyncio
+
+    import printer_actions
+    printer_actions.get_file_info(printer, "part.gcode")
+    await asyncio.sleep(0)
+    return sorted(printer.calls)
+
+
+async def test_a_printer_without_the_file_capabilities_is_not_asked():
+    assert await _file_info(_Reader(set())) == []
+
+
+async def test_a_printer_that_declares_them_reads_the_file():
+    assert await _file_info(_Reader({"file_info", "read_back"})) == ["info", "learn"]
+
+
+def test_the_cc2_declares_reading_files_back():
+    from printers.cc2 import CC2Connection
+    assert {"file_info", "read_back"} <= CC2Connection.capabilities

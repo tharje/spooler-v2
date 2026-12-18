@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Settings: the menu of every settings page.
 	import * as Card from '#lib/components/ui/card/index.js';
-	import { Sun, ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft, Puzzle } from '@lucide/svelte';
+	import { Sun, ChevronRight, KeyRound, Users, Printer, Zap, Bell, Archive, Plug, Code, ToggleLeft, Puzzle, FileSearch } from '@lucide/svelte';
 	import { resolve } from '$app/paths';
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { canOpenSettings } from '#lib/spooler/settings-access.js';
@@ -23,6 +23,7 @@
 			...(canOpenSettings('/settings/integrations', live.perms) ? [{ icon: Plug, label: 'Services and data', href: resolve('/settings/integrations') }] : []),
 			...(canOpenSettings('/settings/plugins', live.perms) ? [{ icon: Puzzle, label: 'Plugins', href: resolve('/settings/plugins') }] : []),
 			...(canOpenSettings('/settings/api', live.perms) ? [{ icon: Code, label: 'API access', href: resolve('/settings/api') }] : []),
+			...(canOpenSettings('/settings/forensics', live.perms) ? [{ icon: FileSearch, label: 'Forensics', href: resolve('/settings/forensics') }] : []),
 			{ icon: ToggleLeft, label: 'Features', href: resolve('/settings/features') }
 		] }
 	]);

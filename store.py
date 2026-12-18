@@ -41,7 +41,7 @@ import ledger_store
 import stats
 import visibility
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _IMPORTED_KEY = "history_imported"
 _IMPORTED_DIGEST_KEY = "history_imported_digest"
@@ -907,6 +907,9 @@ def _connect(db_path: Path) -> sqlite3.Connection:
                 if version == 4:
                     _migrate_v4(conn)
                     version = 5
+                if version == 5:
+                    _migrate_v5(conn)
+                    version = 6
                 if version != SCHEMA_VERSION:
                     raise _schema_version_error(db_path, version)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -1078,6 +1081,13 @@ def _migrate_v4(conn: sqlite3.Connection) -> None:
         if job_id:
             conn.execute("UPDATE ledger SET job_id = ? WHERE id = ?", (job_id, entry_id))
     ledger_store.ensure_job_index(conn)
+
+
+def _migrate_v5(conn: sqlite3.Connection) -> None:
+    """Add the partial-deduction columns to the ledger (schema v5 -> v6, #142)."""
+    if not conn.execute("PRAGMA table_info(ledger)").fetchall():
+        raise RuntimeError("the data store has no ledger table; cannot migrate it to schema 6")
+    ledger_store.add_part_columns(conn)
 
 
 def _import_id(entry: dict) -> str:
