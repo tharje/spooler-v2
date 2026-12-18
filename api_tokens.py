@@ -3,7 +3,8 @@ API keys for other programs that talk to Spooler's external API
 (/api/external/v1/...). They are separate from the browser login: a key can
 only reach that API, never the rest of Spooler, and is stored only as a hash,
 so a copy of the data folder doesn't reveal working keys. The key itself is
-shown exactly once, when it is created.
+shown exactly once, when it is created (or rotated, with the old key expiring
+after a 24-hour overlap).
 
 A key grants scopes, and a scope is a permission key (`users.PERMISSIONS`), the
 same vocabulary a role uses (#185). The four names a key can still be made with
@@ -18,9 +19,11 @@ import logging
 import secrets
 import threading
 import time
+from datetime import datetime
 
 import persistence
 from persistence import _atomic_write
+import visibility
 
 #: The names a key can be created with, and the permission keys each one grants.
 #: `write` keeps `print.request` because the 2.x API promised a write key could
@@ -38,6 +41,7 @@ SCOPES = tuple(ALIASES)
 MAX_TOKENS = 20
 MAX_NAME_LEN = 60
 KEY_PREFIX = "spl_"
+ROTATION_GRACE_S = 24 * 3600
 
 _log = logging.getLogger(__name__)
 
@@ -73,11 +77,74 @@ def _hash(key: str) -> str:
 
 def _printer_scope(value):
     """Normalise the printer set frozen onto a key: "*" or a list of ids."""
-    if value == "*":
-        return "*"
-    if isinstance(value, (list, tuple)):
-        return [str(p) for p in value]
-    raise ValueError('printers must be "*" or a list of printer ids.')
+    if value is None:
+        raise ValueError('printers must be "*" or a list of printer ids.')
+    return visibility.clean_printers(value)
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _iso(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(epoch))
+
+
+def _utc(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def _expired(record: dict) -> bool:
+    """Whether a key has passed its expiry time. A malformed stored expiry
+    fails closed (treated as expired); no expiry means it stays valid. Old
+    records stored a naive local time; that is read in the local zone."""
+    value = record.get("expires_at")
+    if value is None:
+        return False
+    try:
+        ends = datetime.fromisoformat(str(value)).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return True
+    return ends <= _now()
+
+
+def _active(tokens: list) -> list:
+    return [t for t in tokens if not _expired(t)]
+
+
+def _load_active() -> list:
+    """Load the keys and delete any whose expiry has passed (holds `_lock`)."""
+    tokens = _load()
+    active = _active(tokens)
+    if len(active) != len(tokens):
+        _save(active)
+    return active
+
+
+def _clean_name(name) -> str:
+    return " ".join((name or "").split())[:MAX_NAME_LEN]
+
+
+def _check_limit(tokens: list) -> None:
+    if len(tokens) >= MAX_TOKENS:
+        raise ValueError(f"At most {MAX_TOKENS} keys; revoke one you no longer use.")
+
+
+def _new_record(name: str, scopes, printers=None) -> tuple[str, dict]:
+    key = KEY_PREFIX + secrets.token_urlsafe(32)
+    record = {
+        "id": secrets.token_hex(4),
+        "name": name,
+        "scopes": list(scopes),
+        "hash": _hash(key),
+        "hint": key[:len(KEY_PREFIX) + 4] + "…",
+        "created": _iso(_now()),
+        "last_used": None,
+        "expires_at": None,
+    }
+    if printers is not None:
+        record["printers"] = _printer_scope(printers)
+    return key, record
 
 
 def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
@@ -86,30 +153,39 @@ def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
     `printers` is the set of printers the key may see: "*" for all of them, a
     list of ids for a restricted creator, or None to leave the key
     unrestricted (the behaviour of keys made before the field existed)."""
-    name = " ".join((name or "").split())[:MAX_NAME_LEN]
+    name = _clean_name(name)
     if not name:
         raise ValueError("Give the key a name, e.g. the program that will use it.")
     if scope not in ALIASES:
         raise ValueError(f"Scope must be one of: {', '.join(ALIASES)}.")
-    key = KEY_PREFIX + secrets.token_urlsafe(32)
-    record = {
-        "id": secrets.token_hex(4),
-        "name": name,
-        "scopes": list(ALIASES[scope]),
-        "hash": _hash(key),
-        "hint": key[:len(KEY_PREFIX) + 4] + "…",
-        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "last_used": None,
-    }
-    if printers is not None:
-        record["printers"] = _printer_scope(printers)
     with _lock:
-        tokens = _load()
-        if len(tokens) >= MAX_TOKENS:
-            raise ValueError(f"At most {MAX_TOKENS} keys; revoke one you no longer use.")
+        tokens = _load_active()
+        _check_limit(tokens)
+        key, record = _new_record(name, ALIASES[scope], printers=printers)
         tokens.append(record)
         _save(tokens)
     return key, _public(record)
+
+
+def rotate(token_id: str, grace_s: int = ROTATION_GRACE_S) -> tuple[str, dict, dict] | None:
+    """Replace one key. Returns (new key, new public record, old public record)
+    or None when the key is not there. The old key keeps working until its
+    `expires_at` (now + `grace_s`, 24 h by default), so a client can swap.
+    A key that is already expiring is refused rather than given a fresh day."""
+    with _lock:
+        tokens = _load_active()
+        old = next((t for t in tokens if t.get("id") == token_id), None)
+        if old is None:
+            return None
+        if old.get("expires_at") is not None:
+            raise ValueError("This key is already being replaced.")
+        _check_limit(tokens)
+        old["expires_at"] = _utc(_now() + grace_s)
+        name = _clean_name(old.get("name")) or "key"
+        key, record = _new_record(name, scopes_of(old), printers=old.get("printers"))
+        tokens.append(record)
+        _save(tokens)
+    return key, _public(record), _public(old)
 
 
 def scopes_of(record: dict) -> tuple[str, ...]:
@@ -135,10 +211,7 @@ def covers(record: dict, printer_id: str) -> bool:
     """Whether a key may see this printer: its printer set holds it, or the key
     is unrestricted ("*", or made before keys recorded a set). A malformed set
     covers nothing."""
-    scope = record.get("printers")
-    if scope is None or scope == "*":
-        return True
-    return isinstance(scope, (list, tuple)) and printer_id in {str(p) for p in scope}
+    return visibility.PrinterScope.from_stored(record.get("printers")).allows_printer(printer_id)
 
 
 def _scope_name(scopes: tuple[str, ...]) -> str:
@@ -152,20 +225,32 @@ def _scope_name(scopes: tuple[str, ...]) -> str:
 
 def _public(record: dict) -> dict:
     scopes = scopes_of(record)
+    expiry = record.get("expires_at")
     out = {k: record.get(k) for k in
            ("id", "name", "printers", "hint", "created", "last_used")}
     out["scope"] = _scope_name(scopes)
     out["scopes"] = list(scopes)
+    out["expires_at"] = expiry or None
     return out
 
 
 def list_tokens() -> list:
-    return [_public(t) for t in _load()]
+    with _lock:
+        return [_public(t) for t in _load_active()]
+
+
+def get_token(token_id: str) -> dict | None:
+    """The public record of one active key, or None."""
+    with _lock:
+        for token in _load_active():
+            if token.get("id") == token_id:
+                return _public(token)
+    return None
 
 
 def revoke(token_id: str) -> bool:
     with _lock:
-        tokens = _load()
+        tokens = _load_active()
         kept = [t for t in tokens if t.get("id") != token_id]
         if len(kept) == len(tokens):
             return False
@@ -180,10 +265,11 @@ def verify(key: str) -> dict | None:
     if not isinstance(key, str) or not key.startswith(KEY_PREFIX) or len(key) > 200:
         return None
     digest = _hash(key)
-    found = None
-    for t in _load():
-        if hmac.compare_digest(t.get("hash", ""), digest):
-            found = t
+    with _lock:
+        found = None
+        for t in _load_active():
+            if hmac.compare_digest(t.get("hash", ""), digest):
+                found = t
     if found is None:
         return None
     _touch(found["id"])
@@ -199,7 +285,7 @@ def _touch(token_id: str) -> None:
         tokens = _load()
         for t in tokens:
             if t.get("id") == token_id:
-                t["last_used"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                t["last_used"] = _iso(time.time())
         _save(tokens)
 
 

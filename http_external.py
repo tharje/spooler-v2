@@ -22,6 +22,7 @@ import stats
 import users
 import time
 import urllib.error
+import visibility
 import urllib.parse
 import urllib.request
 from auth import has_permission
@@ -78,6 +79,40 @@ class ExternalRoutesMixin(HandlerBase):
             return
         self._ledger_changed()
         self._json({"ok": True})
+
+    def _handle_rotate_api_token(self):
+        self._read_body()
+        path = self.path.split("?")[0]
+        token_id = urllib.parse.unquote(
+            path[len("/api/api-tokens/"):-len("/rotate")])
+        if not token_id or "/" in token_id:
+            self._json({"error": "No such key"}, 404)
+            return
+        record = api_tokens.get_token(token_id)
+        if record is None:
+            self._json({"error": "No such key"}, 404)
+            return
+        if not all(has_permission(self, p) for p in api_tokens.scopes_of(record)):
+            self._json({"error": "You can't make a key that does more than you may do"}, 403)
+            return
+        allowed = self._token_printer_scope()
+        old_printers = record.get("printers")
+        if allowed != users.ALL_PRINTERS and (
+                old_printers in (None, users.ALL_PRINTERS)
+                or not isinstance(old_printers, (list, tuple))
+                or any(str(p) not in allowed for p in old_printers)):
+            self._json({"error": "You can't make a key that does more than you may do"}, 403)
+            return
+        try:
+            result = api_tokens.rotate(token_id)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        if result is None:
+            self._json({"error": "No such key"}, 404)
+            return
+        key, new, old = result
+        self._json({"key": key, "token": new, "previous": old})
 
     def _handle_create_api_token(self):
         try:
@@ -151,18 +186,14 @@ class ExternalRoutesMixin(HandlerBase):
         include = (query.get("include") or [""])[0].split(",")
         return stats.public_entry(entry, spool_index=index, include_raw="raw" in include)
 
-    def _external_printer_ids(self, owner: dict) -> set | None:
-        """The printer ids a key may see, or None when it is unrestricted: a
-        key made before keys recorded a printer set, or by a user who sees
-        every printer (including ones added later)."""
-        scope = owner.get("printers")
-        if scope is None or scope == users.ALL_PRINTERS:
-            return None
-        if not isinstance(scope, (list, tuple)):
+    def _external_scope(self, owner: dict) -> visibility.PrinterScope:
+        """The printers a key may see: unrestricted for a key made before keys
+        recorded a printer set, or for a user who sees every printer."""
+        stored = owner.get("printers")
+        if stored is not None and stored != visibility.ALL_PRINTERS and not isinstance(stored, (list, tuple)):
             log.warning("API key %s has a malformed printer set; it sees no printer",
                         owner.get("id", "?"))
-            return set()
-        return {str(p) for p in scope}
+        return visibility.PrinterScope.from_stored(stored)
 
     def _external_filters(self, owner: dict, **filters) -> dict | None:
         """Add the key's printer visibility; None when it names a printer the
@@ -172,12 +203,12 @@ class ExternalRoutesMixin(HandlerBase):
         stats.parse_bound(filters.get("to_ts"), "to", end_of_day=True)
         if filters.get("ended_after") not in (None, ""):
             stats.parse_bound(filters["ended_after"], "ended_after")
-        visible = self._external_printer_ids(owner)
-        if visible is not None:
+        scope = self._external_scope(owner)
+        if not scope.unrestricted:
             printer = filters.get("printer_id")
-            if printer and printer not in visible:
+            if printer and not scope.allows_printer(printer):
                 return None
-            filters["printer_ids"] = visible
+            filters["printer_ids"] = scope.id_set()
         return filters
 
     def _external_query(self, owner: dict, **filters) -> list:
@@ -199,8 +230,7 @@ class ExternalRoutesMixin(HandlerBase):
         return query_history(**filters)
 
     def _external_can_see_entry(self, owner: dict, entry: dict) -> bool:
-        ids = self._external_printer_ids(owner)
-        return ids is None or not entry.get("printer_id") or entry["printer_id"] in ids
+        return self._external_scope(owner).allows(entry.get("printer_id"))
 
     def _octoprint_auth(self) -> dict | None:
         """The upload key a slicer sent (X-Api-Key, or Authorization: Bearer),
@@ -395,9 +425,9 @@ class ExternalRoutesMixin(HandlerBase):
                         "items": [self._external_entry(e, q) for e in page]})
         elif path == f"{base}/printers":
             items = []
-            visible = self._external_printer_ids(owner)
+            scope = self._external_scope(owner)
             for p in state.printers.values():
-                if visible is not None and p.id not in visible:
+                if not scope.allows_printer(p.id):
                     continue
                 d = p.to_dict()
                 items.append({

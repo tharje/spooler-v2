@@ -97,4 +97,6 @@ A key sees only the printers of the user who created it. You can also make it fo
 
 The key starts with `spl_` and is shown **once**. Spooler stores only a hash of it. Lost it? **Revoke** it and create a new one; revoking takes effect at once. Spooler holds up to 20 keys.
 
+**Rotate** replaces a key without a gap: it shows a new key once, and the old key keeps working for 24 hours so you can update the program, then stops. The list shows when it expires. A key that is already being replaced can't be rotated again.
+
 Give every program its own key, so you can revoke one without breaking the others.
