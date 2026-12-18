@@ -21,7 +21,7 @@ import urllib.request
 import config
 import state
 from features import is_enabled
-from notifiers import _multipart
+from .notifiers import _multipart
 
 log = logging.getLogger(__name__)
 

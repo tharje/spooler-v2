@@ -1,4 +1,4 @@
-"""notify.py, notifiers.py, snapshot.py and the printer-side event hooks."""
+"""notify/ package (notify.py, notifiers.py), snapshot.py and the printer-side event hooks."""
 
 import asyncio
 import json
@@ -9,9 +9,9 @@ import pytest
 
 import config
 import features
-import notifiers
+from notify import notifiers
 import notify
-import push
+from notify import push
 import snapshot
 import state
 from notify import Notification
@@ -858,7 +858,7 @@ def test_print_complete_and_layer_notices_work_for_the_cc1_printing_status():
 
 def test_outgoing_requests_do_not_use_the_default_python_user_agent(monkeypatch):
     """Discord sits behind Cloudflare, which answers 403 to "Python-urllib"."""
-    import notifiers
+    from notify import notifiers
     seen = []
 
     class _Resp:
@@ -940,7 +940,7 @@ def test_registry_covers_every_event_the_channel_knows():
 def wired_and_notifying(monkeypatch):
     """Wire the notify channel; record the Notifications it builds instead
     of delivering them."""
-    import channels
+    from notify import channels
     import state
     monkeypatch.setattr(state, "_subscriptions", {})
     channels.wire()
@@ -1094,7 +1094,7 @@ def test_check_notifications_is_silent_when_the_master_switch_is_off():
 
 @pytest.fixture
 def broken_channel():
-    import notifiers
+    from notify import notifiers
     def broken(n, get=None):
         raise RuntimeError("channel bug")
     notifiers.CHANNELS["broken"] = ("notify_test", (), broken)
@@ -1103,7 +1103,7 @@ def broken_channel():
 
 
 def test_a_notifier_error_is_logged_not_raised(capsys):
-    import notifiers
+    from notify import notifiers
     import notify
     try:
         notifiers.CHANNELS["failing"] = ("notify_test", (),
@@ -1121,7 +1121,7 @@ def test_a_channel_bug_is_isolated_and_logged(broken_channel, capsys):
 
 
 def test_one_failing_channel_does_not_stop_the_next(broken_channel, capsys):
-    import notifiers
+    from notify import notifiers
     import notify
     got = []
     notifiers.CHANNELS["good"] = ("notify_test", (), lambda n, get=None: got.append(n.id) or b"")
@@ -1133,7 +1133,7 @@ def test_one_failing_channel_does_not_stop_the_next(broken_channel, capsys):
 
 
 def test_a_users_own_channel_gets_their_settings_lookup():
-    import notifiers
+    from notify import notifiers
     import notify
     got = []
     notifiers.CHANNELS["good"] = ("notify_test", (), lambda n, get: got.append(get("ntfy.topic")) or b"")

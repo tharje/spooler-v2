@@ -18,7 +18,7 @@ import features
 import state as _state
 from persistence import FILAMENT_DENSITY
 import notify
-from push import load_notif_settings
+from notify.push import load_notif_settings
 from state import broadcast_to_browsers
 
 log = logging.getLogger(__name__)

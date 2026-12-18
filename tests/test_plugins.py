@@ -612,7 +612,7 @@ async def test_stop_refuses_core_calls(plugins_root):
 
 async def test_channels_wire_forwards_events_and_startup_to_the_host(plugins_root, monkeypatch):
     """The assembly: channels.wire() is what connects the bus to the plugins."""
-    import channels
+    from notify import channels
     from plugins import host as host_mod
     entry = """
         seen = []

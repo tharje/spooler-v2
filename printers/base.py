@@ -25,7 +25,7 @@ from persistence import (
 )
 from printers.protocol import decode_printinfo
 import notify as notifylib
-from push import load_notif_settings
+from notify.push import load_notif_settings
 from snapshot import grab_jpeg
 import firmware
 import ledger

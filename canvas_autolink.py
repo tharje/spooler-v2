@@ -1,6 +1,6 @@
 """canvas_autolink.py — link the matching Spoolman spool when a Canvas slot changes.
 
-A channel (wired in channels.py) on status_update. A slot's record only
+A channel (wired in notify/channels.py) on status_update. A slot's record only
 changes when someone scans an RFID tag or sets the slot on the printer, and it
 stays after the spool is pulled (CC2, firmware 02.01.01.07 and 02.01.01.13),
 so a changed record means "this is what's in the slot now". Only printers that

@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-import channels
+from notify import channels
 import gcode
 import job_queue
 import notify

@@ -11,7 +11,7 @@ import time as _time
 import pytest
 
 import auth
-import channels
+from notify import channels
 import http_handler
 import persistence
 import planned

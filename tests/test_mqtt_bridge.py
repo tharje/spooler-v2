@@ -945,7 +945,7 @@ async def test_a_tray_link_change_republishes_state_and_discovery_through_the_bu
 # wiring passed 25 tests): channels.wire() is what production runs.
 
 async def test_the_bridge_starts_through_the_real_startup_path(broker, monkeypatch):
-    import channels
+    from notify import channels
     import features
     config_set("mqtt.url", "")                      # no broker configured yet
     channels.wire()                                 # what server startup runs
@@ -1434,7 +1434,7 @@ async def test_publish_notification_fails_plainly_when_the_connection_is_down(br
 async def test_the_notification_channel_reaches_the_broker_through_notifiers(broker, monkeypatch):
     """Assembly: the real channel wiring (notifiers.CHANNELS -> _mqtt_send ->
     the bridge's connection), not a direct call to the internal helper."""
-    import notifiers
+    from notify import notifiers
     from notify import Notification
     _register_printer(monkeypatch)
     await mqtt_bridge.sync_lifecycle()
@@ -1447,7 +1447,7 @@ async def test_the_notification_channel_reaches_the_broker_through_notifiers(bro
 
 
 async def test_the_notification_channel_reports_failure_when_the_integration_is_off(broker, monkeypatch):
-    import notifiers
+    from notify import notifiers
     from notify import Notification
     config_set("mqtt.url", "")             # integration off: desired None
     with pytest.raises(notifiers.NotifierError):

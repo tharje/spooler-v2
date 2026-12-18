@@ -185,7 +185,7 @@ def test_refresher_runs_in_the_background_and_stops(monkeypatch):
 async def test_tray_map_changed_rebuilds_the_join_through_channels_wire(monkeypatch):
     """The production wiring (channels.wire, called by the server) rebuilds the
     join on the bus event — not a direct call from ws_handler."""
-    import channels
+    from notify import channels
     monkeypatch.setattr(state, "tray_map", {"p1": {"0": 7}})
     monkeypatch.setattr(spoolman, "_spool_snapshot", FAKE_INDEX)
     monkeypatch.setattr(spoolman, "_spool_snapshot_at", 1.0)
