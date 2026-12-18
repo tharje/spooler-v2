@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rotatedTokens, type ApiKey } from './apiKeys';
+import { canRotate, rotatedTokens, type ApiKey } from './apiKeys';
 
 const key = (id: string, expires_at?: string | null): ApiKey => ({
 	id,
@@ -23,5 +23,12 @@ describe('rotatedTokens', () => {
 		expect(result[0].expires_at).toBe('2026-12-18T10:00:00');
 		expect(result[2].expires_at).toBeNull();
 		expect(old.expires_at).toBeUndefined();
+	});
+});
+
+describe('canRotate', () => {
+	it('hides Rotate once a key is in its overlap window', () => {
+		expect(canRotate(key('a', null))).toBe(true);
+		expect(canRotate(key('a', '2026-12-18T10:00:00Z'))).toBe(false);
 	});
 });

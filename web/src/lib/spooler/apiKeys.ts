@@ -14,3 +14,8 @@ export type ApiKey = {
 export function rotatedTokens(tokens: ApiKey[], oldId: string, previous: ApiKey, replacement: ApiKey): ApiKey[] {
 	return [...tokens.map((t) => (t.id === oldId ? previous : t)), replacement];
 }
+
+/** A key already in its 24-hour overlap cannot be rotated again. */
+export function canRotate(token: Pick<ApiKey, 'expires_at'>): boolean {
+	return !token.expires_at;
+}

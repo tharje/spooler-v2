@@ -66,9 +66,25 @@ def test_rotating_replaces_the_key_and_sets_a_24_hour_grace():
     expires = datetime.fromisoformat(old["expires_at"]).timestamp()
     assert before + api_tokens.ROTATION_GRACE_S - 2 <= expires
     assert expires <= time.time() + api_tokens.ROTATION_GRACE_S + 2
+    assert old["expires_at"].endswith("Z")
+    assert datetime.fromisoformat(old["expires_at"]).tzinfo is not None
     assert api_tokens.verify(key)["id"] == rec["id"]
     assert api_tokens.verify(new_key)["id"] == new["id"]
     assert api_tokens.get_token(rec["id"])["expires_at"] == old["expires_at"]
+
+
+def test_rotating_a_key_that_is_already_expiring_is_refused():
+    key, rec = api_tokens.create("Home dashboard", "read")
+    _, new, old = api_tokens.rotate(rec["id"])
+    before = old["expires_at"]
+    count = len(api_tokens.list_tokens())
+
+    with pytest.raises(ValueError, match="already being replaced"):
+        api_tokens.rotate(rec["id"])
+
+    assert api_tokens.get_token(rec["id"])["expires_at"] == before
+    assert len(api_tokens.list_tokens()) == count
+    assert api_tokens.verify(key)["id"] == rec["id"]
 
 
 def test_rotating_an_unknown_key_returns_none():
@@ -152,6 +168,20 @@ def test_the_rotate_route_returns_the_new_key_once(monkeypatch):
     listed = {t["id"]: t for t in _call("GET", "/api/api-tokens")[1]["tokens"]}
     assert listed[rec["id"]]["expires_at"] == data["previous"]["expires_at"]
     assert listed[data["token"]["id"]]["expires_at"] is None
+
+
+def test_rotating_an_already_expiring_key_returns_400(monkeypatch):
+    _login_off(monkeypatch)
+    _, rec = api_tokens.create("Home dashboard", "read")
+    _, first = _call("POST", f"/api/api-tokens/{rec['id']}/rotate")
+    before = first["previous"]["expires_at"]
+    count = len(api_tokens.list_tokens())
+
+    status, data = _call("POST", f"/api/api-tokens/{rec['id']}/rotate")
+
+    assert status == 400 and data == {"error": "This key is already being replaced."}
+    assert api_tokens.get_token(rec["id"])["expires_at"] == before
+    assert len(api_tokens.list_tokens()) == count
 
 
 def test_the_rotate_route_returns_404_for_an_unknown_key(monkeypatch):

@@ -14,7 +14,7 @@
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { ask } from '#lib/spooler/confirm.svelte.js';
 	import { cameraUrls, isMoonrakerKey, printerChoices } from '#lib/spooler/slicerKeys.js';
-	import { rotatedTokens, type ApiKey as Token } from '#lib/spooler/apiKeys.js';
+	import { canRotate, rotatedTokens, type ApiKey as Token } from '#lib/spooler/apiKeys.js';
 	const SCOPES = [
 		['read', 'Read only'],
 		['write', 'Read + change reference numbers'],
@@ -163,7 +163,7 @@
 						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? t.scope} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}{#if t.expires_at}<span class="text-warning">{' · '}expires {when(t.expires_at)}</span>{/if}</div>
 					</div>
 					<div class="flex shrink-0 gap-2">
-						<Button size="sm" variant="secondary" onclick={() => rotate(t)}><RotateCw />Rotate</Button>
+						{#if canRotate(t)}<Button size="sm" variant="secondary" onclick={() => rotate(t)}><RotateCw />Rotate</Button>{/if}
 						<Button size="sm" variant="secondary" onclick={() => revoke(t)}>Revoke</Button>
 					</div>
 				</div>

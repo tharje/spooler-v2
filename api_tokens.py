@@ -91,9 +91,14 @@ def _iso(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(epoch))
 
 
+def _utc(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
 def _expired(record: dict) -> bool:
     """Whether a key has passed its expiry time. A malformed stored expiry
-    fails closed (treated as expired); no expiry means it stays valid."""
+    fails closed (treated as expired); no expiry means it stays valid. Old
+    records stored a naive local time; that is read in the local zone."""
     value = record.get("expires_at")
     if value is None:
         return False
@@ -166,14 +171,17 @@ def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
 def rotate(token_id: str, grace_s: int = ROTATION_GRACE_S) -> tuple[str, dict, dict] | None:
     """Replace one key. Returns (new key, new public record, old public record)
     or None when the key is not there. The old key keeps working until its
-    `expires_at` (now + `grace_s`, 24 h by default), so a client can swap."""
+    `expires_at` (now + `grace_s`, 24 h by default), so a client can swap.
+    A key that is already expiring is refused rather than given a fresh day."""
     with _lock:
         tokens = _load_active()
         old = next((t for t in tokens if t.get("id") == token_id), None)
         if old is None:
             return None
+        if old.get("expires_at") is not None:
+            raise ValueError("This key is already being replaced.")
         _check_limit(tokens)
-        old["expires_at"] = _iso(_now() + grace_s)
+        old["expires_at"] = _utc(_now() + grace_s)
         name = _clean_name(old.get("name")) or "key"
         key, record = _new_record(name, scopes_of(old), printers=old.get("printers"))
         tokens.append(record)
