@@ -33,11 +33,12 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
 import ledger_store
+import stats
 
 SCHEMA_VERSION = 5
 
@@ -64,15 +65,18 @@ _restore_done.set()
 
 
 @contextmanager
-def _locked_store():
+def _locked_store(wait_out_restore: bool = False):
     """Hold the store lock, waiting out a restore rather than failing a write.
 
     A print can finish while an operator restores a backup; its history write
     must land in the store that comes out of the restore, not raise because the
-    file was briefly suspended.
+    file was briefly suspended. Ordinary callers still give up after 60 s with
+    an actionable error; finish writes wait for the restore to finish.
     """
     while True:
-        if not _restore_done.wait(timeout=60):
+        if wait_out_restore:
+            _restore_done.wait()
+        elif not _restore_done.wait(timeout=60):
             raise OSError("the data store is being restored")
         _db_lock.acquire()
         if not _suspended:
@@ -99,59 +103,17 @@ def _epoch(value) -> float | None:
         return None
 
 
-def _result_of(entry: dict) -> str:
-    """The filterable result, with the same old-entry fallback as
-    ``stats.end_state_of``: an entry without a known end state is complete when
-    it says ``completed``, otherwise cancelled."""
-    result = entry.get("end_state")
-    if result in ("complete", "cancelled", "error"):
-        return result
-    return "complete" if entry.get("completed") else "cancelled"
-
-
 def _project(entry: dict) -> tuple:
     """The scalar columns for one print record: ended_at, result, filename,
     reference, material. The JSON stays canonical; these are a projection."""
-    return (_epoch(entry.get("timestamp")), _result_of(entry), entry.get("filename"),
+    return (_epoch(entry.get("timestamp")), stats.end_state_of(entry), entry.get("filename"),
             entry.get("reference"), entry.get("material"))
 
 
-def _query_epoch(value, end_of_day: bool = False) -> float | None:
-    """A query bound (date or date-time) as an epoch; None means no bound.
+def _bound_epoch(value, name: str, end_of_day: bool = False) -> float | None:
+    bound = stats.parse_bound(value, name, end_of_day=end_of_day)
+    return None if bound is None else bound.timestamp()
 
-    An unreadable value is ignored, matching ``stats.filter_entries``; a bare
-    date covers that whole day only for the upper bound."""
-    if value in (None, ""):
-        return None
-    if isinstance(value, datetime):
-        return value.timestamp()
-    if isinstance(value, date):
-        return datetime.combine(value, time.min).timestamp()
-    text = str(value)
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if end_of_day and len(text) <= 10:
-        parsed = parsed.replace(hour=23, minute=59, second=59)
-    return parsed.timestamp()
-
-
-def _ended_after_epoch(value) -> float:
-    """``ended_after`` is inclusive (callers de-duplicate by id); an unreadable
-    value is a bad request."""
-    if isinstance(value, datetime):
-        return value.timestamp()
-    if isinstance(value, date):
-        return datetime.combine(value, time.min).timestamp()
-    parsed = None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        pass
-    if parsed is None:
-        raise ValueError("ended_after must be a date or a date and time")
-    return parsed.timestamp()
 
 
 def _like(text: str) -> str:
@@ -173,12 +135,12 @@ class Store(ledger_store.LedgerOps):
     _opened: bool = field(default=False, init=False, repr=False, compare=False)
 
     @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
+    def connection(self, wait_out_restore: bool = False) -> Iterator[sqlite3.Connection]:
         """The open connection while holding the store lock."""
-        with _locked_store():
+        with _locked_store(wait_out_restore):
             yield _open(self.db_path)
 
-    def open(self) -> None:
+    def open(self, wait_out_restore: bool = False) -> None:
         """Create/migrate the schema and run the one-time 2.x imports.
 
         Idempotent; startup calls it explicitly, and an operation that is the
@@ -186,7 +148,7 @@ class Store(ledger_store.LedgerOps):
         """
         if self._opened:
             return
-        with self.connection() as conn:
+        with self.connection(wait_out_restore) as conn:
             _ensure_imported(conn, self.history_file, self.max_entries)
             _ensure_ledger_imported(conn, self.ledger_file)
         self._opened = True
@@ -270,11 +232,11 @@ class Store(ledger_store.LedgerOps):
                 args.extend(ids)
             else:
                 where.append("(printer_id IS NULL OR printer_id = '')")
-        lo = _query_epoch(from_ts)
+        lo = _bound_epoch(from_ts, "from")
         if lo is not None:
             where.append("ended_at >= ?")
             args.append(lo)
-        hi = _query_epoch(to_ts, end_of_day=True)
+        hi = _bound_epoch(to_ts, "to", end_of_day=True)
         if hi is not None:
             where.append("ended_at <= ?")
             args.append(hi)
@@ -282,7 +244,7 @@ class Store(ledger_store.LedgerOps):
             # Inclusive: a client syncing by the last ended_at must not miss a
             # print written in the same second; it de-duplicates by id.
             where.append("ended_at >= ?")
-            args.append(_ended_after_epoch(ended_after))
+            args.append(_bound_epoch(ended_after, "ended_after"))
         if result:
             where.append("result = ?")
             args.append(result)
@@ -365,8 +327,8 @@ class Store(ledger_store.LedgerOps):
         """
         entry = _with_id(entry)
         entry.setdefault("revision", 0)
-        self.open()
-        with self.connection() as conn:
+        self.open(wait_out_restore=True)
+        with self.connection(wait_out_restore=True) as conn:
             dropped = []
             with conn:
                 # Re-appending an id that is already finished (a retried orphan)
@@ -446,8 +408,8 @@ class Store(ledger_store.LedgerOps):
         """Attach `spools` to a finished print and write its ledger entries in one
         transaction. False if the print is no longer in history; its deductions
         are still recorded so the filament is not lost."""
-        self.open()
-        with self.connection() as conn:
+        self.open(wait_out_restore=True)
+        with self.connection(wait_out_restore=True) as conn:
             with conn:
                 row = conn.execute(
                     "SELECT data FROM prints WHERE id = ? AND state != 'running'",
@@ -528,8 +490,8 @@ class Store(ledger_store.LedgerOps):
     def clear_running(self, printer_id: str, print_id: str) -> None:
         """Drop one print's running row. Scoped by print id, not just printer:
         an older finish must not delete the running row a newer print has."""
-        self.open()
-        with self.connection() as conn, conn:
+        self.open(wait_out_restore=True)
+        with self.connection(wait_out_restore=True) as conn, conn:
             conn.execute(
                 "DELETE FROM prints WHERE printer_id = ? AND id = ? AND state = 'running'",
                 (printer_id, print_id))
@@ -1352,9 +1314,14 @@ def _decode_history(rows) -> list:
     decoded = []
     for (data,) in rows:
         try:
-            decoded.append(json.loads(data))
+            entry = json.loads(data)
         except json.JSONDecodeError:
             _log.warning("[Store] Skipping an unreadable print row")
+            continue
+        if not isinstance(entry, dict):
+            _log.warning("[Store] Skipping a non-object print row")
+            continue
+        decoded.append(entry)
     return decoded
 
 

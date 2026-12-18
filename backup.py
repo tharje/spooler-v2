@@ -250,8 +250,12 @@ def _store_snapshot(dest_dir: Path) -> Path | None:
 
 
 def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_files: bool = False,
-                      include_plugin_secrets: bool = True) -> dict:
+                      include_plugin_secrets: bool = True, version: str | None = None) -> dict:
     """Write a backup zip to dest_path. Returns the manifest dict written.
+
+    ``version`` stamps the manifest's ``spooler_version``; it defaults to the
+    running version. A pre-upgrade backup passes the version it protects, so
+    the old image can restore it as well as the new one.
 
     Streamed to disk via a temp file and zipfile's own chunked I/O rather
     than building the archive in memory, as include_files can add large
@@ -270,13 +274,13 @@ def create_backup_zip(dest_path: Path, include_secrets: bool = False, include_fi
     across their own backup and replace steps.
     """
     with _backup_lock:
-        return _create_backup_zip(dest_path, include_secrets, include_files, include_plugin_secrets)
+        return _create_backup_zip(dest_path, include_secrets, include_files, include_plugin_secrets, version)
 
 
 def _create_backup_zip(dest_path: Path, include_secrets: bool, include_files: bool,
-                       include_plugin_secrets: bool) -> dict:
+                       include_plugin_secrets: bool, version: str | None = None) -> dict:
     manifest: dict[str, Any] = {
-        "spooler_version": current_version(),
+        "spooler_version": version or current_version(),
         "created_at":      time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "includes_secrets": include_secrets,
         "includes_plugin_secrets": include_plugin_secrets,
@@ -678,14 +682,14 @@ def cleanup_old_backups(keep: int) -> None:
             pass
 
 
-def make_automatic_backup(prefix: str) -> Path | None:
+def make_automatic_backup(prefix: str, version: str | None = None) -> Path | None:
     """Create backups/<prefix>-<timestamp>.zip. Returns the path, or None on
     failure (best-effort -- a backup failure must never block startup)."""
     try:
         with _backup_lock:
             ensure_backup_dir()
             dest = BACKUP_DIR / f"{prefix}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.zip"
-            create_backup_zip(dest, include_secrets=True)
+            create_backup_zip(dest, include_secrets=True, version=version)
             return dest
     except Exception as e:
         log.warning(f"[Backup] Automatic backup failed: {e}")
@@ -730,7 +734,7 @@ def check_startup_backup() -> None:
         last = None
     if last is not None and last != current:
         log.info(f"[Backup] Version changed ({last} -> {current}) — backing up before any migration runs.")
-        if make_automatic_backup("pre-upgrade") is None:
+        if make_automatic_backup("pre-upgrade", version=last) is None:
             return              # leave the marker: try again at the next start
         cleanup_old_backups(AUTO_BACKUP_KEEP)
     try:
