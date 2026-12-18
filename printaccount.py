@@ -186,13 +186,17 @@ class PrintAccounting:
 
 # ── the running print, as a row in the store ────────────────────────────────
 
-def save_active(printer_id: str, acct: PrintAccounting) -> None:
+def save_active_data(printer_id: str, data: dict) -> None:
     try:
-        persistence.save_running(printer_id, acct.to_dict())
+        persistence.save_running(printer_id, data)
     except sqlite3.Error as e:
         # The printer loop treats a save failure like a disk error: log and
         # carry on, the print itself is still running.
         raise OSError(f"could not save the running print: {e}") from e
+
+
+def save_active(printer_id: str, acct: PrintAccounting) -> None:
+    save_active_data(printer_id, acct.to_dict())
 
 
 def migrate_active_prints() -> int:

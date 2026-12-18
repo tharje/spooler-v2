@@ -10,6 +10,7 @@ import asyncio
 import errno
 import logging
 import socket
+import sqlite3
 import threading
 import time
 
@@ -33,7 +34,7 @@ import dataset
 import spaghetti
 from printaccount import (
     PrintAccounting, PrintFinishingError, begin_finish, begin_finish_from_store,
-    clear_active, load_active, save_active,
+    clear_active, load_active, save_active_data,
 )
 from spoolman import get_spool_density, last_spool_info
 
@@ -368,7 +369,7 @@ class PrinterConnection:
         self.auto_light: bool = False
         self._offline_task: asyncio.Task | None = None   # delayed "printer offline" notice
         self._offline_notified = False
-        # Set by power.py when it switches the plug off on purpose: the
+        # Set by the power channel when it switches the plug off on purpose: the
         # delayed offline notice is suppressed until this moment.
         self._expected_offline_until: float = 0.0
         self._last_print_status = None
@@ -376,6 +377,9 @@ class PrinterConnection:
         # Filament bookkeeping for the print in progress (None between prints);
         # saved to disk so a Spooler restart mid-print neither loses nor repeats it.
         self._acct: PrintAccounting | None = None
+        # A finished print whose history write failed; retried on the next poll
+        # without repeating the end-of-print side effects.
+        self._pending_finish: dict | None = None
         # (filename, monotonic_at, metadata) — one small cache read per new
         # filename / minute, never one per browser broadcast; the planned
         # grams and the slicer pauses both come out of it.
@@ -386,6 +390,12 @@ class PrinterConnection:
         self._eta_file: str | None = None
         self._acct_saved_at = 0.0
         self._acct_saved_mm = 0.0
+        self._acct_seq_lock = threading.Lock()
+        self._acct_write_lock = threading.Lock()
+        self._acct_save_seq = 0
+        self._acct_written_seq = 0
+        self._acct_pending_snapshot: tuple[int, dict] | None = None
+        self._acct_save_task: asyncio.Task | None = None
         # Per-message outage-log rate limiting (see _plog).
         self._plog_seen: dict[str, float] = {}
         # Highest layer count seen during the print in progress -- some
@@ -652,12 +662,12 @@ class PrinterConnection:
             "labels": dict(acct.labels) if acct is not None else {},
         }
 
-    def save_accounting_now(self) -> None:
+    async def save_accounting_now(self) -> None:
         """Called when Spooler shuts down: write the running print's filament
         figures to disk now, so a restart carries on from here."""
         if self._acct is not None:
             self._observe_extrusion()
-            self._save_accounting(force=True)
+            await self._flush_accounting(force=True)
 
     def stop(self) -> None:
         if self._offline_task is not None:
@@ -957,24 +967,95 @@ class PrinterConnection:
         layer = max(pi.get("CurrentLayer", 0) or 0, self._max_current_layer)
         return self._file_mm(filename) * min(1.0, layer / total)
 
+    def _write_accounting(self, seq: int, snapshot: dict) -> bool:
+        """One running-row write, serialized and ignoring stale snapshots."""
+        with self._acct_write_lock:
+            if seq < self._acct_written_seq:
+                return True
+            try:
+                save_active_data(self.id, snapshot)
+            except OSError as e:
+                log.warning(f"[Printer {self.name}] Could not save print accounting: {e}")
+                return False
+            self._acct_written_seq = seq
+            return True
+
+    async def _drain_accounting_saves(self) -> None:
+        """Write the newest pending running-row snapshot, one at a time."""
+        while self._acct_pending_snapshot is not None:
+            seq, snapshot = self._acct_pending_snapshot
+            self._acct_pending_snapshot = None
+            ok = await asyncio.to_thread(self._write_accounting, seq, snapshot)
+            if not ok and self._acct_pending_snapshot is None:
+                # A failed write must not wait out the 20 s throttle before the
+                # next status frame tries again.
+                self._acct_saved_at = 0.0
+
+    def _next_accounting_seq(self) -> int:
+        with self._acct_seq_lock:
+            self._acct_save_seq += 1
+            return self._acct_save_seq
+
+    def _schedule_accounting_save(self, snapshot: dict) -> bool:
+        seq = self._next_accounting_seq()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            ok = self._write_accounting(seq, snapshot)
+            if not ok:
+                self._acct_saved_at = 0.0
+            return ok
+        self._acct_pending_snapshot = (seq, snapshot)
+        if self._acct_save_task is None or self._acct_save_task.done():
+            self._acct_save_task = loop.create_task(self._drain_accounting_saves())
+        return True
+
+    async def _wait_accounting_saves(self) -> None:
+        while True:
+            if self._acct_pending_snapshot is not None and (
+                    self._acct_save_task is None or self._acct_save_task.done()):
+                self._acct_save_task = asyncio.get_running_loop().create_task(
+                    self._drain_accounting_saves())
+            task = self._acct_save_task
+            if task is None or task.done():
+                return
+            await task
+
+    async def _flush_accounting(self, force: bool = False,
+                                acct: PrintAccounting | None = None) -> bool:
+        ok = self._save_accounting(force=force, acct=acct)
+        await self._wait_accounting_saves()
+        return ok
+
+    def _accounting_due(self, force: bool, acct: PrintAccounting) -> bool:
+        now = time.monotonic()
+        if not force and now - self._acct_saved_at < 20 and abs(acct.total_mm() - self._acct_saved_mm) < 50:
+            return False
+        self._acct_saved_at, self._acct_saved_mm = now, acct.total_mm()
+        return True
+
     def _save_accounting(self, force: bool = False,
                          acct: PrintAccounting | None = None) -> bool:
-        """Write the running print's accounting to the store, when due or
-        forced. Returns whether the row is saved (True also when there is
-        nothing to save or the write is not due yet)."""
+        """Queue the running print's accounting snapshot for the store, when
+        due or forced. On the event loop the write runs in a worker thread and
+        rapid frames coalesce to the newest snapshot; off the loop it is written
+        synchronously (label edits need the result)."""
         a = self._acct if acct is None else acct
-        if a is None:
+        if a is None or not self._accounting_due(force, a):
             return True
-        now = time.monotonic()
-        if not force and now - self._acct_saved_at < 20 and abs(a.total_mm() - self._acct_saved_mm) < 50:
+        return self._schedule_accounting_save(a.to_dict())
+
+    def _save_accounting_sync(self, force: bool = False,
+                              acct: PrintAccounting | None = None) -> bool:
+        """Write the running print's accounting on the calling thread and report
+        whether the store accepted it (label edits need the result)."""
+        a = self._acct if acct is None else acct
+        if a is None or not self._accounting_due(force, a):
             return True
-        self._acct_saved_at, self._acct_saved_mm = now, a.total_mm()
-        try:
-            save_active(self.id, a)
-            return True
-        except OSError as e:
-            log.warning(f"[Printer {self.name}] Could not save print accounting: {e}")
-            return False
+        ok = self._write_accounting(self._next_accounting_seq(), a.to_dict())
+        if not ok:
+            self._acct_saved_at = 0.0
+        return ok
 
     def set_pending_print(self, owner: str | None = None, job_id: str | None = None,
                           labels: dict | None = None, started_by: str | None = None,
@@ -1021,6 +1102,10 @@ class PrinterConnection:
         with state.print_fields_lock:
             if (self._acct is not None and self._acct.job_id == job_id
                     and state.is_print_finishing(self._acct.print_id)):
+                raise PrintFinishingError("This print is finishing; try again in a moment.")
+            pending = self._pending_finish
+            if (pending is not None and pending["entry"].get("queue_job_id") == job_id
+                    and state.is_print_finishing(pending["entry"]["id"])):
                 raise PrintFinishingError("This print is finishing; try again in a moment.")
             if loop is not None and loop.is_running():
                 # The printer's loop is the only writer of its running record;
@@ -1077,7 +1162,7 @@ class PrinterConnection:
                            previous: dict | None) -> None:
         if changed is None:
             return
-        if not self._save_accounting(force=True, acct=changed):
+        if not self._save_accounting_sync(force=True, acct=changed):
             changed.labels = previous or {}
             raise PrintFinishingError("Could not save the print's labels; try again in a moment.")
 
@@ -1118,7 +1203,7 @@ class PrinterConnection:
         info = last_spool_info(self.id)
         if info.get("status") == "found" and self._acct is acct:
             acct.start_spool = info.get("spool_id")
-            self._save_accounting(force=True)
+            await self._flush_accounting(force=True)
 
     async def _queue_print_ended(self, cur_status: int | None,
                                  acct: PrintAccounting | None = None) -> None:
@@ -1136,22 +1221,60 @@ class PrinterConnection:
                                 data={"end_state": end_state, "error": message,
                                       **self._print_ids(acct)})
 
-    async def _write_finished_entry(self, entry: dict, deductions: list) -> None:
+    async def _write_finished_entry(self, entry: dict, deductions: list) -> bool:
         """Persist a finished print and its ledger rows as one write, then
         announce it. The ``print_record_changed`` event names the job that
-        started it, so the queue can link its job to the row that now exists."""
+        started it, so the queue can link its job to the row that now exists.
+        False when the write failed (the caller retries on the next poll)."""
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, append_history, entry, deductions)
+        try:
+            await loop.run_in_executor(None, append_history, entry, deductions)
+            stored = await loop.run_in_executor(None, get_history_entry, entry["id"])
+        except (OSError, sqlite3.Error) as e:
+            log.error(f"[Printer {self.name}] Could not record the finished print: "
+                      f"{type(e).__name__}: {e}")
+            return False
         if any(e.get("status") == "pending" for e in deductions):
             ledger.kick()
-        stored = await loop.run_in_executor(None, get_history_entry, entry["id"])
         if stored is None:
             log.warning(f"[Printer {self.name}] History entry for this print was not kept "
                         "(the history is full with newer prints); its deductions were still recorded")
-            return
-        await state.publish_now("print_record_changed", printer_id=self.id,
-                                data={"print_id": entry["id"], "job_id": entry.get("queue_job_id")})
-        await state.broadcast_to_browsers({"type": "history_entry", "entry": stored})
+            return True
+        try:
+            await state.publish_now("print_record_changed", printer_id=self.id,
+                                    data={"print_id": entry["id"],
+                                          "job_id": entry.get("queue_job_id")})
+            await state.broadcast_to_browsers({"type": "history_entry", "entry": stored})
+        except Exception as e:
+            log.error(f"[Printer {self.name}] Could not announce the finished print: "
+                      f"{type(e).__name__}: {e}")
+        return True
+
+    async def _complete_finished_write(self, pending: dict) -> None:
+        entry = pending["entry"]
+        service.add_print_time(self.id, pending["print_time"])
+        self._announce_service_due()
+        label = {"complete": "Completed", "error": "Error"}.get(pending["end_state"], "Cancelled")
+        log.info(f"[History] {label}: {entry['filename']} – {pending['filament_mm']:.0f}mm / "
+                 f"{pending['filament_g']}g (density {pending['density']} g/cm³)")
+        asyncio.create_task(self._finish_print_extras(entry["id"]))
+        await self._wait_accounting_saves()
+        await asyncio.to_thread(clear_active, self.id, entry["id"])
+        self._pending_finish = None
+        self._acct = None
+        self._current_print_owner = None
+        self._max_total_layer = 0
+        self._max_current_layer = 0
+        await asyncio.to_thread(state.clear_print_finishing, entry["id"])
+
+    async def _retry_pending_finish(self) -> bool:
+        pending = self._pending_finish
+        if pending is None:
+            return True
+        if not await self._write_finished_entry(pending["entry"], pending["deductions"]):
+            return False
+        await self._complete_finished_write(pending)
+        return True
 
     async def _flush_orphaned_accounting(self, saved: PrintAccounting, end_state: str,
                                          print_time: float = 0) -> None:
@@ -1218,7 +1341,8 @@ class PrinterConnection:
                     entry.update(final_labels)
                     if used:
                         entry["spools"] = used
-                    await self._write_finished_entry(entry, deductions)
+                    if not await self._write_finished_entry(entry, deductions):
+                        return
                 elif used or deductions:
                     attached = await loop.run_in_executor(
                         None, attach_deductions, entry["id"], used, deductions)
@@ -1766,6 +1890,8 @@ class PrinterConnection:
                       data={"reason": self.standalone_fault, "priority": "high"})
 
     async def _check_print_transition(self) -> None:
+        if self._pending_finish is not None and not await self._retry_pending_finish():
+            return
         pi = self._decoded_printinfo()
         cur_status = pi.get("Status")
         # A CC1 starting a print with auto-leveling reports "no print" (0) for a
@@ -1833,7 +1959,7 @@ class PrinterConnection:
                 self._acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                              started_at=None)
                 self._print_start_time = None
-                self._save_accounting(force=True)
+                await self._flush_accounting(force=True)
             event = None      # not a new print: no "started" notice, light or history reset
 
         if event == "start":
@@ -1872,7 +1998,7 @@ class PrinterConnection:
                                 # What the start asked for: True/False, or None for a
                                 # print started on the printer or from a slicer.
                                 "leveling": leveling})
-            self._save_accounting(force=True)
+            await self._flush_accounting(force=True)
             asyncio.create_task(self._capture_start_spool(acct))
         elif self._acct is not None and now_active:
             self._observe_extrusion()
@@ -1983,22 +2109,27 @@ class PrinterConnection:
                     used, deductions = await self._deductions(acct, per, density)
                     if used:
                         entry["spools"] = used
-                    await self._write_finished_entry(entry, deductions)
-                    service.add_print_time(self.id, print_time)
-                    self._announce_service_due()
-                    label = {"complete": "Completed", "error": "Error"}.get(end_state, "Cancelled")
-                    log.info(f"[History] {label}: {filename} – {filament_mm:.0f}mm / {filament_g}g"
-                          f" (density {density} g/cm³)")
+                    pending_finish = {
+                        "entry": entry, "deductions": deductions, "print_time": print_time,
+                        "filament_mm": filament_mm, "filament_g": filament_g,
+                        "density": density, "end_state": end_state,
+                    }
+                    if not await self._write_finished_entry(entry, deductions):
+                        self._pending_finish = pending_finish
+                        self._last_print_status = cur_status
+                        return
                     extras_started = True
-                    asyncio.create_task(self._finish_print_extras(entry["id"]))
-                    await asyncio.to_thread(clear_active, self.id, acct.print_id)
+                    await self._complete_finished_write(pending_finish)
+                self._acct = None
                 self._current_print_owner = None
                 self._max_total_layer = 0
                 self._max_current_layer = 0
                 if not extras_started:
+                    await self._wait_accounting_saves()
                     await asyncio.to_thread(clear_active, self.id, acct.print_id)
             finally:
-                await asyncio.to_thread(state.clear_print_finishing, acct.print_id)
+                if self._pending_finish is None:
+                    await asyncio.to_thread(state.clear_print_finishing, acct.print_id)
 
         if event == "end" and not extras_started:
             asyncio.create_task(self._finish_print_extras(None))   # no history entry, still switch the light off
