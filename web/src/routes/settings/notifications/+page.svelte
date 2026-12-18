@@ -18,6 +18,7 @@
 	import SettingsHeader from '#lib/spooler/SettingsHeader.svelte';
 	import { live } from '#lib/spooler/live.svelte.js';
 	import { subscribePush, unsubscribePush } from '#lib/spooler/push.js';
+	import { consentedPluginCount, normalizePluginNotifications, notificationSettingsBody, userNotificationEvents, type PluginNotify } from '#lib/spooler/plugin-notify.js';
 
 	type Param = { name: string; label: string; def: number; min: number; max: number };
 	type Ev = { key: string; label: string; desc: string; image?: boolean; param?: Param; perm?: string };
@@ -81,6 +82,9 @@
 	let loading = $state(true);
 	let saving = $state(false);
 	let s = $state<Record<string, Setting>>({});
+	let pluginNotifications = $state<PluginNotify[]>([]);
+	const consentCount = $derived(consentedPluginCount(pluginNotifications));
+	let ceiling = $state<string | number>('');
 	let fields = $state<Field[]>([]);
 	let tests = $state<Record<string, { ok: boolean; message: string } | null>>({});
 	let draft = $state<Record<string, string | number | boolean>>({}); // shared channel inputs
@@ -108,6 +112,8 @@
 		const d = await r.json();
 		fields = d.fields;
 		tests = d.tests ?? {};
+		const ceilingField = (d.fields as Field[]).find((f) => f.key === 'notify.plugin_per_hour');
+		if (ceilingField && (!keep || ceiling === '')) ceiling = String(ceilingField.value ?? '');
 		const typed = keep ? { ...draft } : {};
 		draft = { ...Object.fromEntries((d.fields as Field[]).filter((f) => CHANNELS.some((c) => c.prefix && f.key.startsWith(c.prefix))).map((f) => [f.key, f.type === 'secret' ? '' : (f.value ?? (f.type === 'bool' ? false : ''))])), ...typed };
 	}
@@ -121,6 +127,26 @@
 		myDraft = Object.fromEntries(Object.entries(ch).map(([k, c]) => [k, Object.fromEntries(c.fields.map((f) => [f.key, f.secret ? '' : f.value || '']))]));
 	}
 
+	function setPluginNotifications(raw: unknown) {
+		pluginNotifications = normalizePluginNotifications(raw);
+	}
+
+	async function refreshNotificationData() {
+		const r = await fetch(admin ? '/api/notification-settings' : '/api/my-notifications').catch(() => null);
+		const d = r?.ok ? await r.json().catch(() => ({})) : {};
+		setPluginNotifications(d.plugin_notifications);
+	}
+
+	async function setConsent(p: PluginNotify, enabled: boolean) {
+		const r = await fetch(`/api/plugins/${encodeURIComponent(p.id)}/notify`, {
+			method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled })
+		}).catch(() => null);
+		const d = await r?.json().catch(() => ({}));
+		if (!r?.ok) return toast.error(d?.error || 'Could not update plugin notifications');
+		await refreshNotificationData();
+		toast(enabled ? `${p.name} notifications enabled` : `${p.name} notifications disabled`);
+	}
+
 	onMount(async () => {
 		// Wait for the permissions: they decide which form this is.
 		for (let i = 0; i < 50 && !live.perms.length; i++) await new Promise((r) => setTimeout(r, 100));
@@ -128,6 +154,7 @@
 		if (ownChannels) await loadMine();
 		const r = await fetch(admin ? '/api/notification-settings' : '/api/my-notifications').catch(() => null);
 		const d = r?.ok ? await r.json().catch(() => ({})) : {};
+		setPluginNotifications(d.plugin_notifications);
 		// Shape a user's own on/off choices like the shared settings, so one form fills both.
 		fill(admin ? d : Object.fromEntries(Object.entries(d.events ?? {}).map(([k, on]) => [k, { enabled: !!on }])));
 		loading = false;
@@ -238,14 +265,23 @@
 				} else await unsubscribePush();
 			}
 			if (ownChannels) for (const k of Object.keys(myChans)) if (!(await saveMine(k))) return;
+			if (admin && ceiling !== '') {
+				const cr = await fetch('/api/integrations', {
+					method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ values: { 'notify.plugin_per_hour': Number(ceiling) } })
+				}).catch(() => null);
+				const cd = await cr?.json().catch(() => ({}));
+				if (!cr?.ok) return toast.error(cd?.error || 'Could not save the plugin notification limit');
+			}
 			let r: Response | null;
 			if (admin) {
 				for (const c of CHANNELS) if (!(await saveChannelFields(c.prefix))) return;
-				r = await fetch('/api/notification-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(s) }).catch(() => null);
+				r = await fetch('/api/notification-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(notificationSettingsBody(s, pluginNotifications)) }).catch(() => null);
 				// An admin's own devices follow the shared setup.
 				if (r?.ok) await fetch('/api/my-notifications', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events: null }) }).catch(() => {});
 			} else {
-				const events = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, !!v.enabled]));
+				const coreEvents = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, !!v.enabled]));
+				const events = userNotificationEvents(coreEvents, pluginNotifications);
 				r = await fetch('/api/my-notifications', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events }) }).catch(() => null);
 			}
 			if (r?.ok) {
@@ -348,6 +384,54 @@
 									<Button size="sm" variant="secondary" disabled={testing === 'my-' + key} onclick={() => testMine(key)}>{testing === 'my-' + key ? 'Sending…' : 'Send test'}</Button>
 								</div>
 							</details>
+						{/each}
+					</div>
+				</details>
+			</Card.Root>
+		{/if}
+
+		{#if pluginNotifications.length}
+			<Card.Root class="gap-0 py-0">
+				<details class="group/g" open>
+					<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
+						<div class="flex-1"><div class="font-medium">Plugins</div><div class="text-muted-foreground text-xs">{admin ? 'Plugin notifications, consent and their events' : 'Events from installed plugins'}</div></div>
+						<Badge variant="secondary">{consentCount ? `${consentCount} on` : 'none on'}</Badge>
+						<ChevronRight class="text-muted-foreground size-4 transition-transform group-open/g:rotate-90" />
+					</summary>
+					<div class="divide-y border-t">
+						{#if admin}
+							<div class="space-y-2 px-4 py-3">
+								<p class="text-muted-foreground text-xs">Plugins ask Spooler to notify people; consent is off by default. Enabling a plugin seeds its templates as events (on), which you can switch off below or people can change for their own devices. Plugin notifications may include a camera picture or an attached image.</p>
+								<div class="flex flex-wrap items-center gap-2">
+									<Label for="plugin-ceiling" class="text-xs font-normal">Maximum per plugin per hour</Label>
+									<Input id="plugin-ceiling" type="number" min={1} class="h-8 w-24" value={ceiling} oninput={(e) => (ceiling = e.currentTarget.value)} />
+									<span class="text-muted-foreground text-xs">default 60</span>
+								</div>
+							</div>
+						{/if}
+						{#each pluginNotifications as p (p.id)}
+							<div class="space-y-3 px-4 py-3">
+								<div class="flex flex-wrap items-center gap-3">
+									<div class="min-w-0 flex-1">
+										<div class="text-sm font-medium break-words">{p.name} <span class="text-muted-foreground text-xs font-normal">{p.version}</span></div>
+										<div class="text-muted-foreground text-xs">At most {p.burst} at once, {p.per_hour} per hour · pictures may be attached</div>
+									</div>
+									{#if admin}
+										<Switch checked={p.consent} aria-label="{p.name} notifications on" onCheckedChange={(v) => setConsent(p, v)} />
+									{:else if !p.consent}
+										<Badge variant="secondary">Not enabled by an admin</Badge>
+									{/if}
+								</div>
+								{#each p.templates as t (t.event)}
+									<div class="flex items-start gap-4 pl-1">
+										<div class="min-w-0 flex-1">
+											<div class="text-sm">{t.label}</div>
+											{#if t.description}<div class="text-muted-foreground text-xs">{t.description}</div>{/if}
+										</div>
+										<Switch bind:checked={t.enabled} aria-label={t.label} />
+									</div>
+								{/each}
+							</div>
 						{/each}
 					</div>
 				</details>

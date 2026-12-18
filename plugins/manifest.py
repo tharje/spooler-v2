@@ -32,9 +32,7 @@ ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,38}[a-z0-9]")
 MAX_NAME_LEN = 80
 
 REQUIRED_KEYS = ("id", "name", "version", "api_version")
-KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires", "settings", "ui", "check"})
-#: Declared in the draft but accepted only in later rounds (reviewed separately).
-ROUND_TWO_KEYS = {"notify": "notification templates"}
+KNOWN_KEYS = frozenset({*REQUIRED_KEYS, "entry", "requires", "settings", "ui", "check", "notify"})
 
 SETTINGS_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 SETTINGS_TYPES = frozenset({"string", "url", "int", "float", "bool", "choice", "password"})
@@ -48,6 +46,30 @@ MAX_SECRET_FIELDS = 32
 MAX_SECRET_LEN = 4096
 MIN_SECRET_LEN = 6
 _UNSET = object()
+
+#: [notify] (the draft's §8): templates and this plugin's own rate limits.
+NOTIFY_TEMPLATE_ID_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+NOTIFY_VARIABLE_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+NOTIFY_PLACEHOLDER_RE = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
+NOTIFY_PRIORITIES = frozenset({"low", "default", "high", "urgent"})
+RESERVED_PLACEHOLDERS = frozenset({"printer", "plugin"})
+DEFAULT_NOTIFY_BURST = 3
+DEFAULT_NOTIFY_PER_HOUR = 10
+DEFAULT_NOTIFY_CEILING = 60
+MAX_NOTIFY_TEMPLATES = 32
+MAX_NOTIFY_LABEL = 60
+MAX_NOTIFY_DESCRIPTION = 300
+MAX_NOTIFY_TITLE = 120
+MAX_NOTIFY_BODY = 500
+MAX_NOTIFY_VARIABLES = 20
+MAX_NOTIFY_VARIABLE_STR = 200
+MAX_NOTIFY_IMAGE_BYTES = 2 * 1024 * 1024
+_UNSAFE_LINK_RE = re.compile(r"(?i)\b(?:javascript|data)\s*:")
+_URL_SCHEME_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*):(?=\S)")
+_PROTOCOL_RELATIVE_RE = re.compile(r"(?<![:/])//[^\s]+")
+_HTML_TAG_RE = re.compile(
+    r"(?is)<\s*/?\s*[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>|<!--.*?-->")
+_HTML_ENTITY_RE = re.compile(r"&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);", re.I)
 
 
 @dataclass(frozen=True)
@@ -110,6 +132,29 @@ class CheckSpec:
 
 
 @dataclass(frozen=True)
+class NotifyTemplate:
+    id: str
+    label: str
+    description: str
+    title: str
+    body: str
+    priority: str = "default"
+    #: Non-reserved placeholders the intent must supply, in declaration order.
+    variables: tuple[str, ...] = ()
+    uses_printer: bool = False
+
+
+@dataclass(frozen=True)
+class NotifySpec:
+    burst: int = DEFAULT_NOTIFY_BURST
+    per_hour: int = DEFAULT_NOTIFY_PER_HOUR
+    templates: tuple[NotifyTemplate, ...] = ()
+
+    def template(self, template_id: str) -> NotifyTemplate | None:
+        return next((t for t in self.templates if t.id == template_id), None)
+
+
+@dataclass(frozen=True)
 class SettingsSpec:
     schema: int
     groups: tuple[SettingsGroup, ...] = ()
@@ -141,6 +186,7 @@ class Manifest:
     settings: SettingsSpec | None = None
     ui: ui_mod.UISpec = field(default_factory=ui_mod.UISpec)
     checks: tuple[CheckSpec, ...] = ()
+    notify: NotifySpec | None = None
 
     @property
     def entry_path(self) -> Path:
@@ -160,7 +206,7 @@ class Manifest:
         return next((c for c in self.checks if c.name == name), None)
 
 
-def load(directory: Path) -> Manifest:
+def load(directory: Path, *, notify_ceiling: int | None = None) -> Manifest:
     """Read and validate ``<directory>/plugin.toml``."""
     directory = Path(directory)
     path = directory / MANIFEST_NAME
@@ -170,10 +216,10 @@ def load(directory: Path) -> Manifest:
         raw = path.read_bytes()
     except OSError as e:
         raise PluginError(f"could not read {path}: {e}") from e
-    return parse(raw, directory)
+    return parse(raw, directory, notify_ceiling=notify_ceiling)
 
 
-def parse(raw: bytes, directory: Path) -> Manifest:
+def parse(raw: bytes, directory: Path, *, notify_ceiling: int | None = None) -> Manifest:
     """Validate manifest bytes for a plugin that lives in `directory`."""
     try:
         data = tomllib.loads(raw.decode("utf-8"))
@@ -218,20 +264,18 @@ def parse(raw: bytes, directory: Path) -> Manifest:
         ui = ui_mod.parse_manifest_ui(data.get("ui", []), settings_actions, directory)
     except ui_mod.UIError as e:
         raise PluginError(str(e)) from e
+    notify = (_notify(data["notify"], directory, notify_ceiling)
+              if "notify" in data else None)
 
     return Manifest(id=plugin_id, name=name, version=version, api_version=api_version,
                     entry=entry, requires=requires, directory=directory, settings=settings,
-                    ui=ui, checks=checks)
+                    ui=ui, checks=checks, notify=notify)
 
 
 def _refuse_unknown_keys(data: dict, directory: Path) -> None:
     for key in data:
         if key in KNOWN_KEYS:
             continue
-        if key in ROUND_TWO_KEYS:
-            raise PluginError(
-                f"{directory / MANIFEST_NAME}: the [{key}] block ({ROUND_TWO_KEYS[key]}) is "
-                f"reviewed in round two and is not part of api_version 1 yet")
         raise PluginError(f"{directory / MANIFEST_NAME}: unknown key {key!r}")
 
 
@@ -550,6 +594,129 @@ def _visible_if(raw, where: str) -> tuple[VisibilityCondition, ...]:
         else:
             out.append(VisibilityCondition(target, equals=item["equals"]))
     return tuple(out)
+
+
+# ── [notify] ────────────────────────────────────────────────────────────────
+
+def _notify(raw, directory: Path, ceiling: int | None) -> NotifySpec:
+    where = f"{directory / MANIFEST_NAME} [notify]"
+    if not isinstance(raw, dict):
+        raise PluginError(f"{where} must be a table")
+    _only_keys(raw, {"burst", "per_hour", "templates"}, where)
+    burst = _notify_int(raw.get("burst", DEFAULT_NOTIFY_BURST), f"{where}.burst")
+    per_hour = _notify_int(raw.get("per_hour", DEFAULT_NOTIFY_PER_HOUR), f"{where}.per_hour")
+    if burst < 1:
+        raise PluginError(f"{where}.burst must be at least 1")
+    if per_hour < 1:
+        raise PluginError(f"{where}.per_hour must be at least 1")
+    if burst > per_hour:
+        raise PluginError(f"{where}: burst must not be greater than per_hour")
+    limit = DEFAULT_NOTIFY_CEILING if ceiling is None else ceiling
+    if per_hour > limit:
+        raise PluginError(
+            f"{where}: per_hour {per_hour} is above the admin ceiling of {limit} per hour")
+
+    templates_raw = raw.get("templates")
+    if templates_raw is None:
+        raise PluginError(f"{where}: templates is required")
+    if not isinstance(templates_raw, list):
+        raise PluginError(f"{where}.templates must be a list of tables")
+    if not 1 <= len(templates_raw) <= MAX_NOTIFY_TEMPLATES:
+        raise PluginError(f"{where}.templates must declare 1-{MAX_NOTIFY_TEMPLATES} templates")
+
+    templates: list[NotifyTemplate] = []
+    seen: set[str] = set()
+    for item in templates_raw:
+        if not isinstance(item, dict):
+            raise PluginError(f"{where}.templates must contain tables")
+        tid = item.get("id")
+        if not isinstance(tid, str) or not NOTIFY_TEMPLATE_ID_RE.fullmatch(tid):
+            raise PluginError(
+                f"{where}.templates.id must match [a-z][a-z0-9_]{{0,39}} (got {tid!r})")
+        if tid in seen:
+            raise PluginError(f"{where}.templates: duplicate template id {tid!r}")
+        seen.add(tid)
+        twhere = f"{where}.templates.{tid}"
+        _only_keys(item, {"id", "label", "description", "title", "body", "priority"}, twhere)
+        label = _bounded_text(item.get("label"), f"{twhere}.label", MAX_NOTIFY_LABEL)
+        description = _optional_text(item.get("description"), f"{twhere}.description",
+                                     MAX_NOTIFY_DESCRIPTION)
+        title = _bounded_text(item.get("title"), f"{twhere}.title", MAX_NOTIFY_TITLE)
+        body = _bounded_text(item.get("body"), f"{twhere}.body", MAX_NOTIFY_BODY)
+        priority = item.get("priority", "default")
+        if not isinstance(priority, str) or priority not in NOTIFY_PRIORITIES:
+            raise PluginError(
+                f"{twhere}.priority must be one of {', '.join(sorted(NOTIFY_PRIORITIES))}")
+        title_names = parse_notify_placeholders(title, f"{twhere}.title")
+        body_names = parse_notify_placeholders(body, f"{twhere}.body")
+        for field_name, text in (("title", title), ("body", body)):
+            problem = notify_text_problem(text)
+            if problem is not None:
+                raise PluginError(f"{twhere}.{field_name}: {problem}")
+        names = tuple(dict.fromkeys((*title_names, *body_names)))
+        variables = tuple(n for n in names if n not in RESERVED_PLACEHOLDERS)
+        if len(variables) > MAX_NOTIFY_VARIABLES:
+            raise PluginError(
+                f"{twhere}: at most {MAX_NOTIFY_VARIABLES} placeholder variables")
+        templates.append(NotifyTemplate(
+            id=tid, label=label, description=description, title=title, body=body,
+            priority=priority, variables=variables, uses_printer="printer" in names))
+
+    return NotifySpec(burst=burst, per_hour=per_hour, templates=tuple(templates))
+
+
+def _notify_int(value, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise PluginError(f"{where} must be a whole number")
+    return value
+
+
+def parse_notify_placeholders(text: str, where: str) -> tuple[str, ...]:
+    """Validate a template string's `{name}` placeholders and return their names."""
+    names: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "{":
+            end = text.find("}", i + 1)
+            if end == -1:
+                raise PluginError(f"{where}: unclosed '{{' in template")
+            inner = text[i + 1:end]
+            if not NOTIFY_VARIABLE_RE.fullmatch(inner):
+                raise PluginError(
+                    f"{where}: invalid placeholder {{{inner}}}; use {{name}} with lowercase "
+                    "letters, digits and _ only (no formatting or attribute access)")
+            if inner not in names:
+                names.append(inner)
+            i = end + 1
+        elif ch == "}":
+            raise PluginError(f"{where}: unmatched '}}' in template")
+        else:
+            i += 1
+    return tuple(names)
+
+
+def notify_text_problem(text: str) -> str | None:
+    """Why `text` is not allowed as notification prose, or None when it is.
+
+    Notification text is plain text (no HTML), and a link in it must be
+    `https://`."""
+    if _HTML_TAG_RE.search(text) or _HTML_ENTITY_RE.search(text):
+        return "HTML is not allowed in notification text"
+    if _UNSAFE_LINK_RE.search(text):
+        return "links must be https:// (javascript: and data: are not allowed)"
+    for match in _URL_SCHEME_RE.finditer(text):
+        scheme = match.group(1).lower()
+        if scheme != "https" or not text[match.end():].startswith("//"):
+            return f"links must be https:// (got {match.group(0)})"
+    if _PROTOCOL_RELATIVE_RE.search(text):
+        return "links must be https://"
+    return None
+
+
+def render_notify_text(template: str, fields: dict) -> str:
+    """Replace validated `{name}` placeholders with their field values."""
+    return NOTIFY_PLACEHOLDER_RE.sub(lambda match: str(fields[match.group(1)]), template)
 
 
 def validate_value(field: SettingField, value):

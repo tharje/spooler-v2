@@ -142,6 +142,12 @@ export type PluginView = {
 	groups: { key: string; label: string; description: string }[];
 	fields: SettingsField[];
 	actions: { key: string; label: string; fields: string[] }[];
+	notify?: {
+		enabled: boolean;
+		burst: number;
+		per_hour: number;
+		templates: { id: string; event: string; label: string; description: string; priority: string }[];
+	} | null;
 };
 
 export type RefusedPlugin = { directory: string; state: string; error: string };

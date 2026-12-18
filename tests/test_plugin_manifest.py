@@ -133,9 +133,9 @@ fields = ["url", "token"]
     assert spec.action("test").fields == ("url", "token")
 
 
-def test_a_later_round_block_says_so_instead_of_being_ignored(tmp_path):
+def test_a_notify_block_with_bad_shape_is_refused(tmp_path):
     body = _toml() + b'\n[[notify]]\nkey = "thing"\n'
-    with pytest.raises(manifest.PluginError, match="round two"):
+    with pytest.raises(manifest.PluginError, match=r"\[notify\] must be a table"):
         manifest.parse(body, _dir(tmp_path))
 
 
@@ -386,3 +386,183 @@ def test_unknown_or_unqualified_names_are_refused(name):
 def test_the_registry_does_not_carry_the_frame_stream():
     # `status_update` is a frame stream, not an occurrence: plugins follow state.
     assert "status_update" not in signals.EVENTS
+
+
+# ── [notify] (#144 §8) ──────────────────────────────────────────────────────
+
+NOTIFY_BLOCK = """
+[notify]
+burst = 2
+per_hour = 5
+
+[[notify.templates]]
+id = "spool_low"
+label = "Spool almost empty"
+description = "The spool is running low."
+title = "{printer}: spool low"
+body = "Only {remaining} g left on {spool} by {plugin}."
+priority = "high"
+"""
+
+
+def test_a_notify_manifest_is_parsed_with_limits_templates_and_placeholders(tmp_path):
+    m = manifest.parse(_toml() + NOTIFY_BLOCK.encode(), _dir(tmp_path))
+    spec = m.notify
+    assert spec is not None
+    assert (spec.burst, spec.per_hour) == (2, 5)
+    assert len(spec.templates) == 1
+    template = spec.templates[0]
+    assert (template.id, template.label, template.description, template.priority) == (
+        "spool_low", "Spool almost empty", "The spool is running low.", "high")
+    assert template.title == "{printer}: spool low"
+    assert template.variables == ("remaining", "spool")
+    assert template.uses_printer is True
+    assert spec.template("spool_low") is template and spec.template("other") is None
+
+
+def test_notify_defaults_priority_and_limits(tmp_path):
+    body = _toml() + b"""
+[notify]
+
+[[notify.templates]]
+id = "one"
+label = "One"
+title = "T"
+body = "B"
+"""
+    spec = manifest.parse(body, _dir(tmp_path)).notify
+    assert spec is not None
+    assert (spec.burst, spec.per_hour) == (3, 10)
+    assert spec.templates[0].priority == "default"
+    assert spec.templates[0].variables == () and not spec.templates[0].uses_printer
+
+
+def _notify_body(toml_block: str) -> bytes:
+    return _toml() + ("\n" + toml_block).encode()
+
+
+@pytest.mark.parametrize("block, message, ceiling", [
+    ("[notify]\nburst = 1\nunknown = 2", "unknown key", None),
+    ("[notify]\nburst = 1", "templates is required", None),
+    ("[notify]\ntemplates = []", "1-32 templates", None),
+    ("[notify]\nburst = 0\n[[notify.templates]]\nid='a'\nlabel='L'\ntitle='T'\nbody='B'",
+     "burst must be at least 1", None),
+    ("[notify]\nper_hour = 0\n[[notify.templates]]\nid='a'\nlabel='L'\ntitle='T'\nbody='B'",
+     "per_hour must be at least 1", None),
+    ("[notify]\nburst = 6\nper_hour = 5\n[[notify.templates]]\nid='a'\nlabel='L'\ntitle='T'\nbody='B'",
+     "burst must not be greater", None),
+    ("[notify]\nburst = true\n[[notify.templates]]\nid='a'\nlabel='L'\ntitle='T'\nbody='B'",
+     "burst must be a whole number", None),
+    ("[notify]\nper_hour = 61\n[[notify.templates]]\nid='a'\nlabel='L'\ntitle='T'\nbody='B'",
+     "per_hour 61 is above the admin ceiling", None),
+    ("[notify]\nper_hour = 5\n[[notify.templates]]\nid='a'\nlabel='L'\ntitle='T'\nbody='B'",
+     "above the admin ceiling of 4", 4),
+])
+def test_bad_notify_tables_are_refused(tmp_path, block, message, ceiling):
+    with pytest.raises(manifest.PluginError, match=message):
+        manifest.parse(_notify_body(block), _dir(tmp_path), notify_ceiling=ceiling)
+
+
+@pytest.mark.parametrize("fields, message", [
+    ('id = "Bad"\nlabel = "L"\ntitle = "T"\nbody = "B"', "templates.id"),
+    ('id = "a"\nlabel = "L"\ntitle = "T"\nbody = "B"\nextra = 1', "unknown key"),
+    ('id = "a"\ntitle = "T"\nbody = "B"', "label"),
+    ('id = "a"\nlabel = "L"\nbody = "B"', "title"),
+    ('id = "a"\nlabel = "L"\ntitle = "T"', "body"),
+    ('id = "a"\nlabel = "L"\npriority = "bogus"\ntitle = "T"\nbody = "B"', "priority"),
+    ('id = "a"\nlabel = "L"\ntitle = "' + "x" * 121 + '"\nbody = "B"', "longer than 120"),
+    ('id = "a"\nlabel = "L"\ntitle = "T"\nbody = "' + "x" * 501 + '"', "longer than 500"),
+    ('id = "a"\nlabel = "' + "x" * 61 + '"\ntitle = "T"\nbody = "B"', "longer than 60"),
+    ('id = "a"\nlabel = "L"\ndescription = "' + "x" * 301 + '"\ntitle = "T"\nbody = "B"',
+     "longer than 300"),
+])
+def test_bad_notify_templates_are_refused(tmp_path, fields, message):
+    block = "[notify]\n[[notify.templates]]\n" + fields
+    with pytest.raises(manifest.PluginError, match=message):
+        manifest.parse(_notify_body(block), _dir(tmp_path))
+
+
+def test_duplicate_notify_template_ids_are_refused(tmp_path):
+    block = """
+[notify]
+
+[[notify.templates]]
+id = "a"
+label = "One"
+title = "T"
+body = "B"
+
+[[notify.templates]]
+id = "a"
+label = "Two"
+title = "T"
+body = "B"
+"""
+    with pytest.raises(manifest.PluginError, match="duplicate template id"):
+        manifest.parse(_notify_body(block), _dir(tmp_path))
+
+
+@pytest.mark.parametrize("text", [
+    "{x.__class__}", "{x:>10}", "{x[0]}", "{{x}}", "{}", "{0}", "{x", "x}",
+    "{X}", "{x-y}", "{ x }",
+])
+def test_bad_notify_placeholders_are_refused(tmp_path, text):
+    block = ("[notify]\n[[notify.templates]]\nid='a'\nlabel='L'\n"
+             f"title='{text}'\nbody='B'")
+    with pytest.raises(manifest.PluginError, match=r"placeholder|unclosed|unmatched"):
+        manifest.parse(_notify_body(block), _dir(tmp_path))
+
+
+@pytest.mark.parametrize("text", [
+    "javascript:alert(1)", "data:text/plain,x", "http://example.com/x",
+    "ftp://example.com/x", "file:/etc/passwd", "mailto:x@example.com",
+    "vbscript:msgbox(1)", "//evil.example/x", "https:no-slashes",
+])
+def test_notify_links_must_be_https(tmp_path, text):
+    block = ("[notify]\n[[notify.templates]]\nid='a'\nlabel='L'\n"
+             f"title='See {text}'\nbody='B'")
+    with pytest.raises(manifest.PluginError, match="https://"):
+        manifest.parse(_notify_body(block), _dir(tmp_path))
+    ok = manifest.parse(_notify_body(block.replace(text, "https://example.com/x")),
+                        _dir(tmp_path))
+    assert ok.notify is not None
+
+
+@pytest.mark.parametrize("text", ["<b>bold</b>", "<script>alert(1)</script>",
+                                  "<!-- comment -->", "&amp;", "&#x6a;"])
+def test_notify_html_is_refused(tmp_path, text):
+    block = ("[notify]\n[[notify.templates]]\nid='a'\nlabel='L'\n"
+             f"title='T'\nbody='{text}'")
+    with pytest.raises(manifest.PluginError, match="HTML"):
+        manifest.parse(_notify_body(block), _dir(tmp_path))
+
+
+def test_more_than_20_placeholder_variables_are_refused(tmp_path):
+    placeholders = " ".join(f"{{v{i}}}" for i in range(21))
+    block = ("[notify]\n[[notify.templates]]\nid='a'\nlabel='L'\n"
+             f"title='T'\nbody='{placeholders}'")
+    with pytest.raises(manifest.PluginError, match="at most 20"):
+        manifest.parse(_notify_body(block), _dir(tmp_path))
+
+
+def test_more_than_32_notify_templates_are_refused(tmp_path):
+    parts = ["[notify]"]
+    for i in range(33):
+        parts.append(f"[[notify.templates]]\nid='t{i}'\nlabel='L'\ntitle='T'\nbody='B'")
+    with pytest.raises(manifest.PluginError, match="1-32 templates"):
+        manifest.parse(_notify_body("\n".join(parts)), _dir(tmp_path))
+
+
+def test_reserved_and_variable_placeholders_are_kept_apart(tmp_path):
+    block = """
+[notify]
+
+[[notify.templates]]
+id = "a"
+label = "L"
+title = "{plugin} on {printer}"
+body = "Value {value}"
+"""
+    template = manifest.parse(_notify_body(block), _dir(tmp_path)).notify.templates[0]  # type: ignore[union-attr]
+    assert template.uses_printer is True
+    assert template.variables == ("value",)

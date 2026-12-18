@@ -24,6 +24,7 @@ from pathlib import Path
 import capabilities
 
 from . import checks as checks_mod
+from . import notifications as notifications_mod
 from . import signals
 from . import ui as ui_mod
 
@@ -32,7 +33,9 @@ class FakeHost:
     """The core object a plugin sees, backed by dictionaries."""
 
     def __init__(self, printers: list[dict] | None = None, prints: list[dict] | None = None,
-                 *, checks: dict[str, str] | None = None):
+                 *, checks: dict[str, str] | None = None,
+                 notify_result: object = "accepted",
+                 notify_results: list[str] | object = None):
         self.plugin_id = "fake"
         self.prints = Prints(prints or [])
         self.printers = Printers(printers or [])
@@ -40,6 +43,7 @@ class FakeHost:
         self.settings = Settings()
         self.storage = Storage()
         self.ui = UI()
+        self.notify = Notify(notify_results if notify_results is not None else notify_result)
         self._checks = dict(checks or {})
         self._handlers: dict[str, list] = {}
         self._closed = False
@@ -264,9 +268,46 @@ class UI:
         self._items.pop((slot, key), None)
 
 
+class Notify:
+    """In-memory `core.notify`: records intents and returns configured results.
+
+    ``result`` may be one of "accepted", "muted", "rate_limited", a callable
+    taking the intent, or a list consumed in order. Each call validates the
+    intent's basic contract shape (unknown keys, flat variables, priority,
+    image kind) and records a deep copy in ``sent`` (also aliased as
+    ``intents``)."""
+
+    RESULTS = frozenset({"accepted", "muted", "rate_limited"})
+
+    def __init__(self, result: object = "accepted"):
+        if result is None:
+            result = "accepted"
+        self.result = result
+        self.sent: list[dict] = []
+
+    @property
+    def intents(self) -> list[dict]:
+        return self.sent
+
+    def send(self, intent: dict) -> str:
+        # Same shape validation as the real host; templates/printers are not
+        # checked because FakeHost has no manifest or registry.
+        notifications_mod.validate_intent_basics(intent)
+        configured = self.result
+        if callable(configured):
+            outcome = configured(copy.deepcopy(intent))
+        elif isinstance(configured, list):
+            outcome = configured.pop(0) if configured else "accepted"
+        else:
+            outcome = configured
+        if outcome not in self.RESULTS:
+            raise ValueError(f"configured notification result {outcome!r} is not valid")
+        self.sent.append(copy.deepcopy(intent))
+        return str(outcome)
+
+
 class Storage:
     """In-memory KV and a temporary files folder for `core.storage`."""
-
     def __init__(self):
         self._values: dict = {}
         self._root = Path(tempfile.mkdtemp(prefix="spooler-fake-plugin-"))

@@ -6,11 +6,11 @@ sidebar_label: Plugins
 # Writing a plugin
 
 > The plugin contract (issue #144). Settings, secrets and plugin storage (§7),
-> UI slots (§6, contract 1) and the print-start check (its own contract 1) are
-> in `api_version` 1. Notifications (`[notify]`) are reviewed separately; HTTP
-> routes belong to the transport work (#184), so `core.http` is not here
-> either. A manifest declaring `[[ui]]` entries the core does not know, or
-> `[notify]`, is refused with that reason rather than loaded half-way.
+> UI slots (§6, contract 1), the print-start check (its own contract 1) and
+> notifications (§8) are in `api_version` 1. HTTP routes belong to the
+> transport work (#184), so `core.http` is not here. A manifest declaring
+> `[[ui]]` entries the core does not know is refused with that reason rather
+> than loaded half-way.
 
 A plugin is a directory under `DATA_DIR/plugins/<id>/` with a `plugin.toml` and a
 Python entry module. Spooler validates the manifest, orders plugins by what they
@@ -407,6 +407,85 @@ def setup(core):
   as `plugin/check_skipped`.
 - `GET /api/ui` and the UI slots are unrelated: blocking a start is enforced
   server-side on every path, so a dialog or action only displays the answer.
+
+## Notifications (#144 §8)
+
+A plugin can ask the core to notify people through the channels already set
+up in Settings → Notifications. Declare its templates and own rate limits:
+
+```toml
+[notify]
+burst = 3          # optional, default 3
+per_hour = 10      # optional, default 10; must be <= the admin ceiling
+
+[[notify.templates]]
+id = "spool_low"                 # [a-z][a-z0-9_]{0,39}, unique in the plugin
+label = "Spool almost empty"     # required, <= 60 characters
+description = "The spool is low."  # optional, <= 300
+title = "{printer}: spool low"   # <= 120 characters raw and rendered
+body = "Only {remaining} g left on {spool}."   # <= 500 characters
+priority = "default"             # optional: low | default | high | urgent
+```
+
+```python
+key = core.notify.send({
+    "template": "spool_low",
+    "printer_id": "p1",          # optional; must be a known printer
+    "variables": {"remaining": 5, "spool": "PLA"},
+    # "priority": "high",        # optional override
+    # "image": "camera",         # or PNG/JPEG bytes, up to 2 MiB
+})
+# "accepted" | "muted" | "rate_limited"
+```
+
+- `send()` is synchronous for sync and async handlers and never waits for a
+  channel. It validates the intent, checks consent, preferences, duplicates
+  and the rate bucket, then enqueues the accepted notification for delivery.
+- `NotifyError` (a `ValueError`) names the offending key: unknown intent keys,
+  unknown template/printer, missing or extra variables, bad variable types,
+  bad priority or image, or a rendered title/body over its limit. Variables
+  are flat (`str` <= 200 characters, `int`, finite `float` or `bool`; at most
+  20 keys). Placeholders are only `{name}` with lowercase letters, digits and
+  `_`; `{printer}` and `{plugin}` are supplied by the core, and every other
+  placeholder must be supplied in `variables`. Notification text is plain
+  text and links must be `https://`.
+- The core appends `via <plugin name>` to the body, sets the event to
+  `plugin.<plugin_id>.<template_id>`, adds `plugin_id`/`template` to the
+  notification (and `plugin_id` plus `details` to the webhook/MQTT payload),
+  and renders camera or byte pictures like any other notification.
+- **Consent is off by default.** An admin with `settings.manage` enables the
+  plugin under Settings → Notifications → Plugins (`PATCH
+  /api/plugins/<id>/notify` with `{"enabled": true}`). On the first enabling,
+  each template gets a shared notification setting
+  `plugin.<plugin_id>.<template_id>` with `enabled = true`; new templates from
+  a later upgrade start off until an admin turns them on. Users can pick the
+  same keys in their own notification choices, and shared channels and
+  preferences apply as for any event.
+- Limits: `1 <= burst <= per_hour`; an admin ceiling (default 60 per hour,
+  `notify.plugin_per_hour`) refuses a manifest above it at load. If the
+  ceiling is lowered after the plugin loaded, sends return `muted` and a
+  `plugin/notify_ceiling` diagnostics record names the reason. The per-plugin
+  bucket refills `per_hour` tokens per hour across all its templates;
+  identical intents within 5 minutes collapse to `muted` without consuming a
+  token. Rate-limited intents are logged by plugin and template id only,
+  never with variable values.
+- `muted` covers notifications switched off, consent off, a template switched
+  off for everyone, no matching recipient/channel, and duplicates. A call from
+  a suspended/stopped plugin raises `PluginSuspended` and queues nothing. A
+  manifest without `[notify]` makes `core.notify.send` raise `NotifyError`.
+- Channel failures are logged and never disable the plugin; delivery is best
+  effort and has no retries. Consent lives in
+  `DATA_DIR/notification_plugins.json` (core-owned, outside the plugin's data
+  namespace); rate and duplicate state are memory-only and reset on disable or
+  uninstall.
+
+`FakeHost` records intents in `host.notify.sent` (also `host.notify.intents`)
+and returns a configured result:
+
+```python
+host = FakeHost(notify_result="accepted")
+# or host.notify.result = ["muted", "accepted"], or a callable(intent) -> str
+```
 
 ## Installing from a zip (#324)
 

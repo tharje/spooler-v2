@@ -33,7 +33,7 @@ import users
 from backup import list_auto_backups
 from features import describe_all as describe_all_features, is_enabled
 from persistence import DATA_DIR, current_version, load_history
-from push import WEBPUSH_AVAILABLE, get_public_key, load_notif_settings
+from push import WEBPUSH_AVAILABLE, get_public_key
 from spoolman import get_spoolman_db, get_spoolman_url, spoolman_ui_url
 import http_common
 from http_external import ExternalRoutesMixin
@@ -653,10 +653,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         if self.path == "/api/notification-settings":
             if not self._check_auth():
                 return
-            if not is_enabled("notifications"):
-                self._json({"error": "feature_disabled", "feature": "notifications"}, 403)
-                return
-            self._json(load_notif_settings())
+            self._handle_notification_settings_get()
             return
 
         bare, _, query = self.path.partition("?")
@@ -895,6 +892,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
                 self._handle_patch_features()
             return
         plugin_settings = self.path.split("?")[0]
+        if (plugin_settings.startswith("/api/plugins/")
+                and plugin_settings.endswith("/notify")):
+            if self._require("settings.manage"):
+                rest = plugin_settings[len("/api/plugins/"):-len("/notify")]
+                if "/" in rest or not rest:
+                    self._json({"error": "Not found"}, 404)
+                else:
+                    self._handle_plugin_notify_patch(urllib.parse.unquote(rest))
+            return
         if (plugin_settings.startswith("/api/plugins/")
                 and plugin_settings.endswith("/settings")):
             if self._require("settings.manage"):
