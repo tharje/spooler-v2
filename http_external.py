@@ -26,7 +26,9 @@ import urllib.parse
 import urllib.request
 from auth import has_permission
 from features import is_enabled, requires_feature
-from persistence import get_history_entry, load_history, query_history, snapshot_path
+from persistence import (
+    get_history_entry, load_history, query_history, query_history_page, snapshot_path,
+)
 from spoolman import get_spool_index
 
 log = logging.getLogger(__name__)
@@ -162,14 +164,37 @@ class ExternalRoutesMixin(HandlerBase):
             return set()
         return {str(p) for p in scope}
 
-    def _external_query(self, owner: dict, **filters) -> list:
-        """query_history limited to the printers a key may see. A printer that
-        the key cannot see returns nothing, even when named explicitly."""
+    def _external_filters(self, owner: dict, **filters) -> dict | None:
+        """Add the key's printer visibility; None when it names a printer the
+        key cannot see (which returns nothing even when named explicitly). Bad
+        bounds are rejected before that shortcut."""
+        stats.parse_bound(filters.get("from_ts"), "from")
+        stats.parse_bound(filters.get("to_ts"), "to", end_of_day=True)
+        if filters.get("ended_after") not in (None, ""):
+            stats.parse_bound(filters["ended_after"], "ended_after")
         visible = self._external_printer_ids(owner)
         if visible is not None:
             printer = filters.get("printer_id")
             if printer and printer not in visible:
+                return None
+            filters["printer_ids"] = visible
+        return filters
+
+    def _external_query(self, owner: dict, **filters) -> list:
+        """query_history limited to the printers a key may see."""
+        scoped = self._external_filters(owner, **filters)
+        return [] if scoped is None else query_history(**scoped)
+
+    def _visible_stats_rows(self, lo, hi, printer) -> list:
+        """The rows behind the browser's stats/CSV routes, filtered in SQL by
+        period and this session's printer visibility."""
+        filters: dict = {"from_ts": lo, "to_ts": hi}
+        visible = self._visible_history_printer_ids()
+        if printer:
+            if visible is not None and printer not in visible:
                 return []
+            filters["printer_id"] = printer
+        elif visible is not None:
             filters["printer_ids"] = visible
         return query_history(**filters)
 
@@ -353,15 +378,20 @@ class ExternalRoutesMixin(HandlerBase):
                 self._json({"error": "order must be asc or desc"}, 400)
                 return
             try:
-                rows = self._external_query(
+                filters = self._external_filters(
                     owner, from_ts=one("from"), to_ts=one("to"), printer_id=one("printer"),
                     text=one("q"), reference=one("reference"), result=result,
                     ended_after=one("ended_after"), newest_first=(order != "asc"))
+                if filters is None:
+                    page: list = []
+                    total = 0
+                else:
+                    page, total = query_history_page(
+                        limit=limit, offset=offset, **filters)
             except ValueError as e:
                 self._json({"error": str(e)}, 400)
                 return
-            page = rows[offset:offset + limit]
-            self._json({"total": len(rows), "limit": limit, "offset": offset,
+            self._json({"total": total, "limit": limit, "offset": offset,
                         "items": [self._external_entry(e, q) for e in page]})
         elif path == f"{base}/printers":
             items = []
@@ -394,9 +424,13 @@ class ExternalRoutesMixin(HandlerBase):
                 })
             self._json({"items": items})
         elif path == f"{base}/stats":
-            self._json(stats.compute_stats(
-                self._external_query(owner, from_ts=one("from"), to_ts=one("to"), printer_id=one("printer")),
-                one("from"), one("to"), one("printer")))
+            try:
+                rows = self._external_query(
+                    owner, from_ts=one("from"), to_ts=one("to"), printer_id=one("printer"))
+            except ValueError as e:
+                self._json({"error": str(e)}, 400)
+                return
+            self._json(stats.compute_stats(rows, one("from"), one("to"), one("printer")))
         elif m:
             entry = get_history_entry(m.group(1))
             if entry is None or not self._external_can_see_entry(owner, entry):
@@ -425,12 +459,23 @@ class ExternalRoutesMixin(HandlerBase):
     @requires_feature("statistics")
     def _handle_stats(self):
         lo, hi, printer = self._stats_params()
-        self._json(stats.compute_stats(self._visible_history(load_history()), lo, hi, printer))
+        try:
+            data = stats.compute_stats(
+                self._visible_stats_rows(lo, hi, printer), lo, hi, printer)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        self._json(data)
 
     @requires_feature("statistics")
     def _handle_history_csv(self):
         lo, hi, printer = self._stats_params()
-        data = stats.history_csv(self._visible_history(load_history()), lo, hi, printer)
+        try:
+            data = stats.history_csv(
+                self._visible_stats_rows(lo, hi, printer), lo, hi, printer)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="spooler-history.csv"')
@@ -442,7 +487,8 @@ class ExternalRoutesMixin(HandlerBase):
     def _handle_history_export(self):
         """The history as the 2.x history.json (the documented downgrade path),
         limited to the printers this session may see."""
-        data = export.history_json(self._visible_history(load_history())).encode()
+        history = load_history(printer_ids=self._visible_history_printer_ids())
+        data = export.history_json(history).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="history.json"')

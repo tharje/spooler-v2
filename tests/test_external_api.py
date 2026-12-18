@@ -141,8 +141,9 @@ def test_history_export_is_the_old_history_file(history, monkeypatch):
     assert hdrs["content-type"] == "application/json; charset=utf-8"
     assert hdrs["content-disposition"] == 'attachment; filename="history.json"'
     exported = json.loads(payload)
-    assert [e["id"] for e in exported] == [A, B]          # oldest first, like the file
-    assert exported[0]["filename"] == "benchy.gcode" and exported[0]["end_state"] == "complete"
+    assert [e["id"] for e in exported] == [B, A]          # oldest first by print time
+    assert exported[0]["filename"] == "cube.gcode" and exported[0]["end_state"] == "error"
+    assert exported[1]["filename"] == "benchy.gcode" and exported[1]["end_state"] == "complete"
     assert "seq" not in exported[0] and "state" not in exported[0]
 
 
@@ -203,7 +204,7 @@ def test_read_key_cannot_change_but_write_key_can(history):
     rk, _ = api_tokens.create("reader", "read")
     wk, _ = api_tokens.create("writer", "write")
     assert jcall("PATCH", f"/api/external/v1/history/{A}", rk, {"reference": "9"})[0] == 403
-    assert persistence.load_history()[0]["reference"] == "042"
+    assert next(e for e in persistence.load_history() if e["id"] == A)["reference"] == "042"
     s, d = jcall("PATCH", f"/api/external/v1/history/{A}", wk, {"reference": " 7-B "})
     assert s == 200 and d["reference"] == "7-B"
     assert jcall("GET", f"/api/external/v1/history/{A}", rk)[1]["reference"] == "7-B"
@@ -217,7 +218,7 @@ def test_write_key_can_only_change_the_reference(history):
     assert jcall("PATCH", f"/api/external/v1/history/{A}", wk, {"reference": "x" * 41})[0] == 400
     assert jcall("PATCH", f"/api/external/v1/history/{C}", wk, {"reference": "1"})[0] == 404
     assert jcall("PATCH", "/api/external/v1/stats", wk, {"reference": "1"})[0] == 404
-    assert persistence.load_history()[0]["filename"] == "benchy.gcode"
+    assert next(e for e in persistence.load_history() if e["id"] == A)["filename"] == "benchy.gcode"
 
 
 def test_picture_cannot_be_edited_or_deleted(history):
@@ -303,12 +304,56 @@ def test_new_since_last_sync_oldest_first(history):
     enable()
     key, _ = api_tokens.create("x", "read")
     d = jcall("GET", "/api/external/v1/history?ended_after=2026-10-05T10:00:00&order=asc", key)[1]
-    assert [i["id"] for i in d["items"]] == [A]                    # B ended exactly at the cutoff: not "after"
+    assert [i["id"] for i in d["items"]] == [B, A]                 # inclusive: same-second prints are not skipped
     d = jcall("GET", "/api/external/v1/history?order=asc", key)[1]
     assert [i["id"] for i in d["items"]] == [B, A]
     assert jcall("GET", "/api/external/v1/history?ended_after=2026-10-06", key)[1]["total"] == 1
     assert jcall("GET", "/api/external/v1/history?ended_after=banana", key)[0] == 400
     assert jcall("GET", "/api/external/v1/history?order=sideways", key)[0] == 400
+
+
+def test_restricted_key_rejects_bad_bounds_even_for_a_hidden_printer(history):
+    enable()
+    key, _ = api_tokens.create("x", "read", printers=["p1"])
+    assert jcall("GET", "/api/external/v1/history?printer=p2&from=banana", key)[0] == 400
+    assert jcall("GET", "/api/external/v1/stats?printer=p2&from=banana", key)[0] == 400
+
+
+def test_unreadable_from_and_to_bounds_are_rejected(history, monkeypatch):
+    enable()
+    key, _ = api_tokens.create("x", "read")
+    assert jcall("GET", "/api/external/v1/history?from=banana", key)[0] == 400
+    assert jcall("GET", "/api/external/v1/history?to=banana", key)[0] == 400
+    assert jcall("GET", "/api/external/v1/stats?from=banana", key)[0] == 400
+    monkeypatch.setattr("auth.AUTH_ENABLED", False)
+    assert call("GET", "/api/stats?from=banana")[0] == 400
+    assert call("GET", "/api/history.csv?to=banana")[0] == 400
+
+
+def test_two_prints_ending_in_the_same_second_are_both_returned(history):
+    enable()
+    persistence.append_history({"id": C, "timestamp": "2026-10-05T10:00:00", "printer_id": "p1",
+                                "filename": "same-second.gcode", "end_state": "complete"})
+    key, _ = api_tokens.create("x", "read")
+    d = jcall("GET", "/api/external/v1/history?ended_after=2026-10-05T10:00:00&order=asc", key)[1]
+    assert [i["id"] for i in d["items"]] == [B, C, A]              # tie-break is the stable print id
+
+
+def test_history_page_decodes_only_the_requested_page(history, monkeypatch):
+    import store
+    seen = []
+    real = store._decode_history
+
+    def spy(rows):
+        seen.append(len(rows))
+        return real(rows)
+
+    monkeypatch.setattr(store, "_decode_history", spy)
+    enable()
+    key, _ = api_tokens.create("x", "read")
+    s, d = jcall("GET", "/api/external/v1/history?limit=1&offset=1", key)
+    assert s == 200 and d["total"] == 2 and [i["id"] for i in d["items"]] == [B]
+    assert seen == [1]
 
 
 def test_printers_list_has_no_secrets(history, monkeypatch):

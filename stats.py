@@ -11,7 +11,7 @@ completed counts as "cancelled" because it can't be told apart from an error.
 import csv
 import io
 import statistics
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 UNKNOWN_MATERIAL = "Unknown"
 ESTIMATE_FILES = 5           # files shown under "estimate vs actual" (#157)
@@ -24,20 +24,25 @@ def _parse_ts(ts):
         return None
 
 
-def _parse_day(value, end_of_day=False):
+def parse_bound(value, name: str = "from", end_of_day: bool = False) -> datetime | None:
+    """One parser for a date/time query bound; an unreadable bound is a bad
+    request (ValueError). A bare date through `end_of_day` covers that day."""
     if value in (None, ""):
         return None
     if isinstance(value, datetime):
         return value
     if isinstance(value, date):
-        value = value.isoformat()
+        if end_of_day:
+            return datetime.combine(value, time.min).replace(hour=23, minute=59, second=59)
+        return datetime.combine(value, time.min)
+    text = str(value)
     try:
-        d = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    if end_of_day and len(str(value)) <= 10:     # a bare date means "through that day"
-        d = d.replace(hour=23, minute=59, second=59)
-    return d
+        parsed = datetime.fromisoformat(text)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{name} must be a date or a date and time") from e
+    if end_of_day and len(text) <= 10:
+        parsed = parsed.replace(hour=23, minute=59, second=59)
+    return parsed
 
 
 def end_state_of(entry: dict) -> str:
@@ -50,8 +55,9 @@ def end_state_of(entry: dict) -> str:
 def filter_entries(history: list, from_ts=None, to_ts=None, printer_id=None) -> list:
     """Entries ending within [from_ts, to_ts] (inclusive; bare dates cover the
     whole day) for one printer if given, oldest first. Entries without a
-    readable timestamp are left out."""
-    lo, hi = _parse_day(from_ts), _parse_day(to_ts, end_of_day=True)
+    readable timestamp are left out; an unreadable bound raises ValueError."""
+    lo = parse_bound(from_ts, "from")
+    hi = parse_bound(to_ts, "to", end_of_day=True)
     out = []
     for e in history:
         t = _parse_ts(e.get("timestamp"))
@@ -181,8 +187,8 @@ def compute_stats(history: list, from_ts=None, to_ts=None, printer_id=None) -> d
                 reason = "Cause not known"
             reasons[reason] = reasons.get(reason, 0) + 1
 
-    lo = _parse_day(from_ts) or (times[0] if times else None)
-    hi = _parse_day(to_ts, end_of_day=True) or (times[-1] if times else None)
+    lo = parse_bound(from_ts, "from") or (times[0] if times else None)
+    hi = parse_bound(to_ts, "to", end_of_day=True) or (times[-1] if times else None)
     series = []
     if lo and hi and lo <= hi:
         kind = _bucket_kind(lo, hi)
