@@ -27,6 +27,8 @@ This starts two containers: Spooler and [Spoolman](https://github.com/Donkie/Spo
 
 Open `http://<server-ip>:8080` in a browser.
 
+On a Raspberry Pi, a Synology or Unraid NAS, or in Portainer, see [Raspberry Pi, NAS and Portainer](install-platforms.md) for what's different there.
+
 :::note[Linux only]
 The compose file uses `network_mode: host`, so Spooler can find printers on your network. Docker's host networking only works on Linux. On macOS or Windows, install with Python instead.
 :::
