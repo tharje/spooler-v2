@@ -177,10 +177,20 @@ def test_create_refuses_a_printer_set_it_cannot_read():
 def test_a_print_without_a_printer_id_stays_visible(two_printers, history):
     persistence.append_history({"id": C, "timestamp": "2026-10-04T10:00:00", "printer_name": "Old",
                                 "filename": "old.gcode", "end_state": "complete"})
+    persistence.append_history({"id": "d" * 32, "timestamp": "2026-10-04T11:00:00",
+                                "printer_id": "", "filename": "empty-id.gcode", "end_state": "complete"})
     key = _key_for(["p1"])
 
     data = _call("GET", "/api/external/v1/history", key)[1]
-    assert [i["id"] for i in data["items"]] == [A, C]
+    assert [i["id"] for i in data["items"]] == [A, "d" * 32, C]
+
+
+def test_a_malformed_key_printer_set_covers_no_named_printer():
+    assert api_tokens.covers({"printers": "p1"}, "p1") is False
+    assert api_tokens.covers({"printers": ["p1"]}, "p1") is True
+    assert api_tokens.covers({"printers": None}, "anything") is True
+    with pytest.raises(ValueError):
+        api_tokens._printer_scope(None)
 
 
 # ── what creation records ───────────────────────────────────────────────────

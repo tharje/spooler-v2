@@ -71,6 +71,7 @@ ROOT_MODULES = {
     "uploads.py",
     "user_channels.py",
     "users.py",
+    "visibility.py",
     "warmup.py",
     "ws_handler.py",
 }

@@ -17,7 +17,7 @@ You can switch the whole integration off under **Settings → Features → Spool
 **Spools** in the side menu shows your filament in Spoolman: what is left on each spool, and which printer it's on.
 
 - Spools are **stacked** by brand, material and colour, with the total that's left.
-- **Search** by brand, colour or printer, and filter by material, or show only spools **In stock** or **Empty**.
+- **Search** by brand, colour or printer, and filter by material. **Low / empty** shows only spools with under 10 % left or none at all.
 - **Add spool** adds one: brand, material, colour and colour name, weight, density and diameter. A barcode (EAN) can be scanned with the phone's camera or typed in, and fills in what it knows.
 - The **Spoolman** button opens Spoolman's own interface for everything else.
 
