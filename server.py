@@ -174,12 +174,13 @@ async def main() -> None:
         log.info(f"[Auth] Authentication enabled ({n} user{'s' if n != 1 else ''})")
 
     init_vapid()
-    # Startup migrations and the pre-upgrade snapshot touch the store; keep
-    # them off the loop like every other blocking store call. Opening the store
-    # is the one-time step that creates/migrates the schema and imports the 2.x
-    # JSON files.
-    await asyncio.to_thread(open_store)
+    # The pre-upgrade snapshot is taken before the first store access, so it
+    # copies the store as it was (without migrating it). Then the startup
+    # migrations touch the store; keep them all off the loop like every other
+    # blocking store call. Opening the store is the one-time step that
+    # creates/migrates the schema and imports the 2.x JSON files.
     await asyncio.to_thread(check_startup_backup)
+    await asyncio.to_thread(open_store)
     await asyncio.to_thread(migrate_history_ids)
     # One-time: fill labels older prints lack from the job that started them
     # (#240 step 3). Backs the store up first; no-op once it has run.
@@ -354,7 +355,7 @@ async def main() -> None:
         # Save the running prints' filament figures so the next start carries on from here.
         for p in list(state.printers.values()):
             try:
-                p.save_accounting_now()
+                await p.save_accounting_now()
             except Exception as e:
                 log.warning(f"[Shutdown] Could not save accounting for {p.name}: {e}")
         log.info("Shutting down.")

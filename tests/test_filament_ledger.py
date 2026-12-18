@@ -240,7 +240,7 @@ def test_accounting_round_trips_through_the_state_file():
     b = printaccount.load_active("p1")
     assert (b.print_id, b.current_spool, b.start_spool, b.filename) == (a.print_id, 3, 9, "x.gcode")
     assert b.total_mm() == a.total_mm() and b.per_spool == {None: 100.0}
-    printaccount.clear_active("p1")
+    printaccount.clear_active("p1", b.print_id)
     assert printaccount.load_active("p1") is None and printaccount.load_active("nobody") is None
 
 
@@ -492,6 +492,7 @@ async def test_restart_mid_print_neither_loses_nor_repeats_filament(make_printer
     status(p, 13, 100, tray=1); p._on_tray_change(2)              # a swap, 100 mm on spool 1
     status(p, 13, 150, tray=1); await p._check_print_transition()
     p._save_accounting(force=True)
+    await p._wait_accounting_saves()
     print_id = p._acct.print_id
 
     q = make_printer()                                            # --- Spooler restarts ---
@@ -511,6 +512,7 @@ async def test_the_light_goes_off_when_a_print_ends_even_if_spooler_restarted_du
     p = make_printer()
     status(p, 13, 150, tray=0); await p._check_print_transition()
     p._save_accounting(force=True)
+    await p._wait_accounting_saves()
     q = make_printer()                                            # --- Spooler restarts ---
     status(q, 13, 150, tray=0); await q._check_print_transition()
     status(q, 9, 300, tray=0); await q._check_print_transition()
@@ -659,7 +661,7 @@ async def test_shutdown_saves_the_running_prints_figures(make_printer):
     status(p, 13, 0, tray=0); await p._check_print_transition()
     status(p, 13, 30, tray=0); await p._check_print_transition()   # too little for a throttled save
     status(p, 13, 45, tray=0)
-    p.save_accounting_now()
+    await p.save_accounting_now()
     assert printaccount.load_active("pid1").total_mm() == 45
 
 

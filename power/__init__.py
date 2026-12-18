@@ -1,4 +1,4 @@
-"""power.py — switch the plug off after a print, once the nozzle has cooled.
+"""power/ — switch the plug off after a print, once the nozzle has cooled.
 
 A channel (wired in channels.py): it subscribes to the bus and keeps one small
 state machine per auto-off power button. The printer core knows nothing about
@@ -17,9 +17,10 @@ import time
 
 import buttons
 import features
-import power_vendors
 import state
 from push import load_notif_settings
+
+from . import vendors
 
 log = logging.getLogger(__name__)
 
@@ -110,9 +111,9 @@ async def refresh_states() -> None:
         creds = buttons.credentials_for(button)
         try:
             current = await loop.run_in_executor(
-                None, power_vendors.read_state, vendor, button.get("base_url"),
+                None, vendors.read_state, vendor, button.get("base_url"),
                 str(button.get("target") or ""), creds)
-        except power_vendors.VendorError as e:
+        except vendors.VendorError as e:
             log.debug("[Power] %s: could not read the switch state (%s)",
                       button.get("label"), e)
             continue
@@ -225,8 +226,8 @@ async def _fire(key: tuple[str, str], button: dict, nozzle: float) -> None:
     creds = buttons.credentials_for(button)
     try:
         await asyncio.get_running_loop().run_in_executor(
-            None, lambda: power_vendors.turn_off(vendor, base_url, target, creds))
-    except power_vendors.VendorError as e:
+            None, lambda: vendors.turn_off(vendor, base_url, target, creds))
+    except vendors.VendorError as e:
         error = str(e)
     except Exception as e:                    # never let one button take the channel down
         error = f"{type(e).__name__}: {e}"
