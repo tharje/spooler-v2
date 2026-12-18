@@ -194,14 +194,15 @@ def dismiss(eid: str) -> bool:
     return bool(done)
 
 
-def add_parts(history_id: str, printer_id: str, location: str | None, parts: list) -> int:
+def add_parts(history_id: str, printer_id: str, location: str | None, parts: list,
+              job_id: str | None = None) -> int:
     """Record the parts a running print booked (#142), each [key, n, spool,
     mm, grams]. Safe to repeat: a part already here (in any state) is
     refused by its id. Returns how many were new."""
     new = 0
     for _key, n, spool, mm, grams in parts:
         if add(history_id, printer_id, spool, grams, mm, part=n, location=location,
-               note="Deducted while the print was running"):
+               job_id=job_id, note="Deducted while the print was running"):
             new += 1
             log.info(f"[Ledger] {location}: part {n}, {mm:.0f} mm / {grams} g -> spool {spool}")
     return new
@@ -245,7 +246,7 @@ def wire() -> None:
         d = payload.get("data") or {}
         if d.get("print_id") and await asyncio.to_thread(
                 add_parts, str(d["print_id"]), str(payload.get("printer_id") or ""),
-                d.get("location"), d.get("parts") or []):
+                d.get("location"), d.get("parts") or [], d.get("job_id")):
             kick()
 
     async def corrected(payload: dict) -> None:

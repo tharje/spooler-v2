@@ -848,6 +848,43 @@ async def test_correcting_a_link_moves_a_part_spoolman_does_not_have_yet(make_pr
 
 
 @pytest.mark.asyncio
+async def test_a_part_booked_during_a_queue_print_keeps_its_job(make_printer):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    p._acct.job_id = "job1"
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
+    [part] = ledger.for_job("job1")
+    assert part["part"] == 1 and part["job_id"] == "job1"
+
+
+@pytest.mark.asyncio
+async def test_a_correction_reaches_the_ledger_only_after_the_running_row_has_it(make_printer, monkeypatch):
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
+    events = []
+    real_save = base.save_active_data
+    real_publish = state.publish
+
+    def save(pid, snapshot):
+        events.append(("saved", [1, 2] in (snapshot.get("corrected") or [])))
+        return real_save(pid, snapshot)
+
+    def publish(event, **kw):
+        if event == "spool_link_corrected":
+            events.append(("corrected", None))
+        return real_publish(event, **kw)
+    monkeypatch.setattr(base, "save_active_data", save)
+    monkeypatch.setattr(state, "publish", publish)
+    state.tray_map["pid1"]["0"] = 2
+    p._tray_link_changed(0, 2, previous=1, mode="correct"); await settle()
+    first = events.index(("corrected", None))
+    assert ("saved", True) in events[:first]                      # the move is on disk first
+
+
+@pytest.mark.asyncio
 async def test_the_ledger_is_written_off_the_event_loop(make_printer, monkeypatch):
     import threading
     where = []

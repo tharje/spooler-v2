@@ -783,11 +783,32 @@ class PrinterConnection:
             self._acct.reassign_spool(previous, spool_id)
             if had_parts:
                 # Parts already booked to the wrong spool are the ledger's:
-                # it moves what Spoolman doesn't have and flags what it has.
-                state.publish("spool_link_corrected", printer_id=self.id,
-                              data={"print_id": self._acct.print_id, "wrong": previous, "right": spool_id})
+                # it moves what Spoolman doesn't have and flags what it has,
+                # once the running record holds the correction.
+                self._save_then_publish_correction(self._acct, previous, spool_id)
+                self._book_parts()
+                return
         self._save_accounting(force=True)
         self._book_parts()
+
+    def _save_then_publish_correction(self, a: PrintAccounting, wrong, right) -> None:
+        def publish(saved: bool) -> None:
+            if saved:
+                state.publish("spool_link_corrected", printer_id=self.id,
+                              data={"print_id": a.print_id, "wrong": wrong, "right": right})
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
+            publish(self._save_accounting_sync(force=True, acct=a))
+            return
+
+        async def saved_then_publish() -> None:
+            publish(await self._save_accounting_confirmed(a))
+        task = loop.create_task(saved_then_publish(), name=f"book-parts:{self.id}")
+        self._book_tasks.add(task)
+        task.add_done_callback(self._book_tasks.discard)
 
     # ── Per-print filament accounting (T22) ────────────────────────────────────
 
@@ -884,7 +905,7 @@ class PrinterConnection:
         are refused by their id, so this is safe to repeat after a restart."""
         if a.parts:
             state.publish("filament_parts_booked", printer_id=self.id,
-                          data={"print_id": a.print_id, "location": self.name,
+                          data={"print_id": a.print_id, "job_id": a.job_id, "location": self.name,
                                 "parts": [list(p) for p in a.parts]})
 
     def _reset_per_print_extrusion(self) -> None:
