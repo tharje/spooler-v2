@@ -2,11 +2,15 @@
 
 import io
 import json
+import re
 import threading
 import time
 import zipfile
+from datetime import UTC, datetime
 
 import forensics
+
+FIXED_NOW = datetime(2026, 12, 18, 20, 30, 0, tzinfo=UTC).timestamp()
 
 
 def _bundle(data):
@@ -85,6 +89,38 @@ def test_a_large_capture_is_refused_and_old_or_expired_ones_are_pruned(monkeypat
                              printer_id="p1", print_id="pr-kept")
     assert kept is not None
     assert len(forensics.list_captures()) <= 1
+
+
+def test_capture_download_name_carries_probe_name_timestamp_and_id():
+    forensics.set_captures_enabled(True)
+    rec = forensics.capture("eta_jump", {"remaining_s": 500}, printer_id="p1")
+    name, data = forensics.export_capture_bundle_with_name(rec["id"], now=FIXED_NOW)
+    assert name == f"spooler-diagnostic-capture-eta-jump-20261218-203000-{rec['id']}.zip"
+    assert _bundle(data)["manifest.json"]
+
+
+def test_http_capture_download_name_carries_the_probe(monkeypatch):
+    import http_handler
+    import http_forensics
+
+    forensics.set_captures_enabled(True)
+    rec = forensics.capture("pause_unknown", {"print_status_state": "paused"}, printer_id="p1")
+    monkeypatch.setattr(http_handler.SPHandler, "_check_auth", lambda self: True)
+    monkeypatch.setattr(http_handler.SPHandler, "_visible_printer_ids", lambda self: {"p1"})
+    monkeypatch.setattr(http_forensics, "has_permission", lambda self, perm: perm == "maintenance")
+    h = object.__new__(http_handler.SPHandler)
+    h.command, h.path = "GET", f"/api/forensics/captures/{rec['id']}/download"
+    h.headers = {}
+    h.rfile, h.wfile = io.BytesIO(b""), io.BytesIO()
+    headers = {}
+    h.send_response = lambda code: setattr(h, "status", code)
+    h.send_header = lambda name, value: headers.__setitem__(name.lower(), value)
+    h.end_headers = lambda: None
+    h.do_GET()
+    assert h.status == 200 and _bundle(h.wfile.getvalue())["manifest.json"]
+    assert re.fullmatch(
+        rf'attachment; filename="spooler-diagnostic-capture-pause-unknown-\d{{8}}-\d{{6}}-{rec["id"]}\.zip"',
+        headers["content-disposition"])
 
 
 def test_contribution_bundle_has_issue_probe_metadata_and_no_identifiers():

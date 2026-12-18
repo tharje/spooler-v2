@@ -24,6 +24,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import uuid
 import zipfile
 from datetime import UTC, datetime
@@ -117,6 +118,23 @@ class ForensicsError(ValueError):
 def _iso(ts: float | None = None) -> str:
     return datetime.fromtimestamp(time.time() if ts is None else ts, UTC).isoformat(
         timespec="milliseconds").replace("+00:00", "Z")
+
+
+_FILENAME_LABEL_MAX = 48
+
+
+def _filename_label(text: object) -> str:
+    """A filename-safe piece of a capture's label, or '' when there is none."""
+    raw = str(text or "")
+    ascii_text = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+    label = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
+    if len(label) > _FILENAME_LABEL_MAX:
+        label = label[:_FILENAME_LABEL_MAX].rstrip("-")
+    return label
+
+
+def _download_stamp(now: float | None = None) -> str:
+    return datetime.fromtimestamp(time.time() if now is None else now, UTC).strftime("%Y%m%d-%H%M%S")
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -523,6 +541,14 @@ def _filter_records(records: list[dict], printer_ids: set[str] | None) -> list[d
 def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
                   printer_ids: set[str] | None = None) -> bytes:
     """Build the zip evidence bundle for a session, or the recent timeline if None."""
+    return export_bundle_with_name(session_id, include_raw=include_raw,
+                                   printer_ids=printer_ids)[1]
+
+
+def export_bundle_with_name(session_id: str | None = None, *, include_raw: bool = False,
+                            printer_ids: set[str] | None = None,
+                            now: float | None = None) -> tuple[str, bytes]:
+    """Build the zip evidence bundle and its download filename."""
     meta: dict[str, Any]
     records: list[dict]
     if session_id is None:
@@ -615,7 +641,17 @@ def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
         z.writestr("notes.md", "\n".join(notes))
         if has_raw:
             z.writestr("raw.ndjson", raw_bytes)
-    return buf.getvalue()
+    stamp = _download_stamp(now)
+    if session_id is None:
+        name = f"spooler-forensics-timeline-{stamp}.zip"
+    else:
+        mode = "full" if include_raw else "share"
+        note_for_name = str(meta.get("note") or "")
+        if name_secrets:
+            note_for_name = diagnostics.redact(note_for_name, name_secrets)
+        parts = ["spooler-forensics", mode, stamp, _filename_label(note_for_name), session_id]
+        name = "-".join(p for p in parts if p) + ".zip"
+    return name, buf.getvalue()
 
 
 # ── Diagnostic captures (#371) ───────────────────────────────────────────────
@@ -920,6 +956,12 @@ def delete_capture(cid: str, printer_ids: set[str] | None = None) -> bool:
 
 def export_capture_bundle(cid: str, printer_ids: set[str] | None = None) -> bytes:
     """Build the redacted contribution zip for one diagnostic capture."""
+    return export_capture_bundle_with_name(cid, printer_ids=printer_ids)[1]
+
+
+def export_capture_bundle_with_name(cid: str, printer_ids: set[str] | None = None, *,
+                                    now: float | None = None) -> tuple[str, bytes]:
+    """Build the redacted contribution zip and its download filename."""
     rec = _read_capture(cid, printer_ids)
     probe = PROBES.get(str(rec.get("probe"))) or {}
     manifest = {
@@ -949,7 +991,9 @@ def export_capture_bundle(cid: str, printer_ids: set[str] | None = None) -> byte
             "probe": rec.get("probe"), "captured_at": rec.get("captured_at"),
             "fields": rec.get("fields") or {},
         }, indent=2, sort_keys=True))
-    return buf.getvalue()
+    probe_name = _filename_label(rec.get("probe")) or "capture"
+    name = f"spooler-diagnostic-capture-{probe_name}-{_download_stamp(now)}-{cid}.zip"
+    return name, buf.getvalue()
 
 
 # ── Bus wiring ────────────────────────────────────────────────────────────────

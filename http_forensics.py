@@ -166,12 +166,11 @@ class ForensicsMixin(HandlerBase):
         sid = (q.get("id") or [""])[0].strip() or None
         include_raw = (q.get("raw") or ["0"])[0] in ("1", "true", "yes")
         try:
-            data = forensics.export_bundle(sid, include_raw=include_raw,
-                                           printer_ids=self._forensics_visible())
+            name, data = forensics.export_bundle_with_name(
+                sid, include_raw=include_raw, printer_ids=self._forensics_visible())
         except forensics.ForensicsError as e:
             self._json({"error": str(e)}, 404)
             return
-        name = f"spooler-forensics-{sid or 'recent'}.zip"
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Disposition", f'attachment; filename="{name}"')
@@ -212,11 +211,10 @@ class ForensicsMixin(HandlerBase):
         visible = self._forensics_visible()
         if download:
             try:
-                data = forensics.export_capture_bundle(cid, printer_ids=visible)
+                name, data = forensics.export_capture_bundle_with_name(cid, printer_ids=visible)
             except forensics.ForensicsError:
                 self._json({"error": "No such capture"}, 404)
                 return
-            name = f"spooler-diagnostic-capture-{cid}.zip"
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Disposition", f'attachment; filename="{name}"')
