@@ -136,7 +136,7 @@
 	const onCount = (g: (typeof GROUPS)[number]) => {
 		const evs = g.events.filter(allowed);
 		const on = evs.filter((e) => s[e.key]?.enabled).length;
-		return on ? `${on} of ${evs.length} on` : 'none on';
+		return on ? `${on} of ${evs.length} on` : 'None on';
 	};
 
 	// ── Shared channels (admin) ──
@@ -270,7 +270,7 @@
 				<details class="group/g">
 					<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
 						<div class="flex-1"><div class="font-medium">Shared channels</div><div class="text-muted-foreground text-xs">Browser push, ntfy, Telegram, Discord, webhook, MQTT</div></div>
-						<Badge variant="secondary">{on ? `${on} on` : 'none on'}</Badge>
+						<Badge variant="secondary">{on ? `${on} on` : 'None on'}</Badge>
 						<ChevronRight class="text-muted-foreground size-4 transition-transform group-open/g:rotate-90" />
 					</summary>
 					<div class="divide-y border-t">
@@ -321,7 +321,7 @@
 				<details class="group/g">
 					<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
 						<div class="flex-1"><div class="font-medium">My channels</div><div class="text-muted-foreground text-xs">Your own ntfy, Telegram, Discord or webhook</div></div>
-						<Badge variant="secondary">{on ? `${on} on` : 'none on'}</Badge>
+						<Badge variant="secondary">{on ? `${on} on` : 'None on'}</Badge>
 						<ChevronRight class="text-muted-foreground size-4 transition-transform group-open/g:rotate-90" />
 					</summary>
 					<div class="divide-y border-t">
