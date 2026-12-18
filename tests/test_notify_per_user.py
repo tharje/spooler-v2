@@ -7,9 +7,9 @@ import pytest
 
 import auth
 import http_handler
-import notifiers
+from notify import notifiers
 import notify
-import push
+from notify import push
 import users
 from notify import Notification
 from test_rbac_http import _call, _session
@@ -154,7 +154,7 @@ def test_deleting_user_forgets_devices_and_choices():
 
 # ── step B: users' own channels ──────────────────────────────────────────────
 
-import user_channels
+from notify import user_channels
 
 
 def _capture(monkeypatch):

@@ -136,7 +136,7 @@ async def test_prusa_reads_firmware_and_survives_a_failure(tested):
 def quiet(monkeypatch):
     """Record the Notifications the notify channel builds (the bus path)."""
     import notify
-    import push as push_mod
+    from notify import push as push_mod
     push_mod.save_notif_settings({"firmware": {"enabled": True}})
     import features as features_mod
     features_mod.set_enabled("notifications", True)

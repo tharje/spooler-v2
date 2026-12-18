@@ -25,6 +25,7 @@ COPY *.py ./
 COPY printers/ printers/
 COPY plugins/ plugins/
 COPY power/ power/
+COPY notify/ notify/
 COPY changelog.json ./
 COPY --from=web /web/build web/build/
 

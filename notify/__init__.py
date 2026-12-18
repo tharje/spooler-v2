@@ -17,11 +17,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, UTC
 from typing import TypedDict
 
-import notifiers
-import push
+from . import notifiers, push
 import state
 from features import is_enabled
-from push import load_notif_settings
+from .push import load_notif_settings
 
 log = logging.getLogger(__name__)
 
@@ -283,7 +282,7 @@ def _deliver(n: Notification, channels: list) -> None:
 def _user_channels(n: Notification) -> list:
     """Users' own channels that should get `n`: the user wants this event,
     may see the printer and is still allowed to have own channels."""
-    import user_channels
+    from . import user_channels
     import users
     key = EVENT_SETTING.get(n.event)
     shared = load_notif_settings()
@@ -322,7 +321,7 @@ def notify_user(user: str, n: Notification) -> bool:
     """Send `n` to one user only: their own devices and own channels, whatever
     the shared event settings say (they asked for it, e.g. on a print request).
     Still nothing when notifications are switched off altogether."""
-    import user_channels
+    from . import user_channels
     import users
     if not is_enabled("notifications") or not user:
         return False

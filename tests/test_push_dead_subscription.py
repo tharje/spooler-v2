@@ -2,7 +2,7 @@
 
 import pytest
 
-import push
+from notify import push
 
 
 class _Resp:

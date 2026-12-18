@@ -16,7 +16,7 @@ import printer_actions
 import json
 import math
 import re
-import notifiers
+from notify import notifiers
 import notify
 import prints
 import service
@@ -30,7 +30,7 @@ import threading
 import time
 import uploads
 import slicer_upload
-import user_channels
+from notify import user_channels
 import users
 import urllib.error
 import urllib.parse
@@ -47,8 +47,8 @@ import plugins.checks as plugin_checks
 from plugins import host as plugin_host
 from plugins import install as plugin_install
 import me
-import push
-from push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_subscription, save_notif_settings, send_push_all
+from notify import push
+from notify.push import WEBPUSH_AVAILABLE, add_subscription, has_subscriptions, remove_subscription, save_notif_settings, send_push_all
 from snapshot import grab_jpeg
 from spoolman import get_spoolman_db, get_spoolman_url, test_spoolman_connection
 
