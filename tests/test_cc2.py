@@ -5,7 +5,7 @@ import json
 import pytest
 
 import features
-import push
+from notify import push
 from printers.cc2 import CC2Connection
 
 

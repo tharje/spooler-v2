@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import canvas_autolink
-import channels
+from notify import channels
 import features
 import spoolman
 import state

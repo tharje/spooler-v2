@@ -1,6 +1,6 @@
 """power/ — switch the plug off after a print, once the nozzle has cooled.
 
-A channel (wired in channels.py): it subscribes to the bus and keeps one small
+A channel (wired in notify/channels.py): it subscribes to the bus and keeps one small
 state machine per auto-off power button. The printer core knows nothing about
 it; the only coupling is the events it reads and the vendor adapter it calls.
 
@@ -18,7 +18,7 @@ import time
 import buttons
 import features
 import state
-from push import load_notif_settings
+from notify.push import load_notif_settings
 
 from . import vendors
 

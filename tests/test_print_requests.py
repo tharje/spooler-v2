@@ -12,7 +12,7 @@ import http_handler
 import job_queue
 import notify
 import print_requests
-import push
+from notify import push
 import users
 
 

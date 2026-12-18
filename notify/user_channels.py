@@ -10,7 +10,7 @@ set up under Settings -> Notifications by an admin.
 import json
 import threading
 
-import notifiers
+from . import notifiers
 import persistence
 from persistence import _atomic_write
 
