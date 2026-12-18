@@ -64,15 +64,18 @@ _restore_done.set()
 
 
 @contextmanager
-def _locked_store():
+def _locked_store(wait_out_restore: bool = False):
     """Hold the store lock, waiting out a restore rather than failing a write.
 
     A print can finish while an operator restores a backup; its history write
     must land in the store that comes out of the restore, not raise because the
-    file was briefly suspended.
+    file was briefly suspended. Ordinary callers still give up after 60 s with
+    an actionable error; finish writes wait for the restore to finish.
     """
     while True:
-        if not _restore_done.wait(timeout=60):
+        if wait_out_restore:
+            _restore_done.wait()
+        elif not _restore_done.wait(timeout=60):
             raise OSError("the data store is being restored")
         _db_lock.acquire()
         if not _suspended:
@@ -173,12 +176,12 @@ class Store(ledger_store.LedgerOps):
     _opened: bool = field(default=False, init=False, repr=False, compare=False)
 
     @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
+    def connection(self, wait_out_restore: bool = False) -> Iterator[sqlite3.Connection]:
         """The open connection while holding the store lock."""
-        with _locked_store():
+        with _locked_store(wait_out_restore):
             yield _open(self.db_path)
 
-    def open(self) -> None:
+    def open(self, wait_out_restore: bool = False) -> None:
         """Create/migrate the schema and run the one-time 2.x imports.
 
         Idempotent; startup calls it explicitly, and an operation that is the
@@ -186,7 +189,7 @@ class Store(ledger_store.LedgerOps):
         """
         if self._opened:
             return
-        with self.connection() as conn:
+        with self.connection(wait_out_restore) as conn:
             _ensure_imported(conn, self.history_file, self.max_entries)
             _ensure_ledger_imported(conn, self.ledger_file)
         self._opened = True
@@ -365,8 +368,8 @@ class Store(ledger_store.LedgerOps):
         """
         entry = _with_id(entry)
         entry.setdefault("revision", 0)
-        self.open()
-        with self.connection() as conn:
+        self.open(wait_out_restore=True)
+        with self.connection(wait_out_restore=True) as conn:
             dropped = []
             with conn:
                 # Re-appending an id that is already finished (a retried orphan)
@@ -446,8 +449,8 @@ class Store(ledger_store.LedgerOps):
         """Attach `spools` to a finished print and write its ledger entries in one
         transaction. False if the print is no longer in history; its deductions
         are still recorded so the filament is not lost."""
-        self.open()
-        with self.connection() as conn:
+        self.open(wait_out_restore=True)
+        with self.connection(wait_out_restore=True) as conn:
             with conn:
                 row = conn.execute(
                     "SELECT data FROM prints WHERE id = ? AND state != 'running'",
@@ -528,8 +531,8 @@ class Store(ledger_store.LedgerOps):
     def clear_running(self, printer_id: str, print_id: str) -> None:
         """Drop one print's running row. Scoped by print id, not just printer:
         an older finish must not delete the running row a newer print has."""
-        self.open()
-        with self.connection() as conn, conn:
+        self.open(wait_out_restore=True)
+        with self.connection(wait_out_restore=True) as conn, conn:
             conn.execute(
                 "DELETE FROM prints WHERE printer_id = ? AND id = ? AND state = 'running'",
                 (printer_id, print_id))

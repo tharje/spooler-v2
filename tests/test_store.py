@@ -445,6 +445,34 @@ def _save_running(printer_id, data):
     persistence.get_store().save_running(printer_id, data)
 
 
+def test_a_write_waits_for_a_restore_without_a_timeout(monkeypatch):
+    import threading
+
+    waits = []
+    real_wait = store._restore_done.wait
+
+    def spy(timeout=None):
+        waits.append(timeout)
+        return real_wait(timeout=0.01)     # quick tick for the test; _locked_store asked for no timeout
+
+    monkeypatch.setattr(store._restore_done, "wait", spy)
+    store.suspend()
+    result = []
+
+    def write():
+        persistence.append_history({"id": "a" * 32, "filename": "restored.gcode"})
+        result.append("written")
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    thread.join(timeout=0.05)
+    assert thread.is_alive() and result == []
+    store.resume()
+    thread.join(timeout=5)
+    assert not thread.is_alive() and result == ["written"]
+    assert waits and all(timeout is None for timeout in waits)
+
+
 def test_a_write_waits_for_a_restore_to_finish():
     import threading
 
