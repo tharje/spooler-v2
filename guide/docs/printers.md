@@ -17,7 +17,7 @@ The printers Spooler supports, what each printer's card shows, and what you can 
 
 **Experimental** means status, the file list and the basic controls work, but they haven't been tested on many real printers, and some features are missing. [Getting started](getting-started.md#add-your-printers) shows how to add each type.
 
-Not every printer can do everything. Each printer type tells Spooler what it supports, and a button only shows when the printer can do what it does. For example, the speed control and the advanced control only show for the Centauri Carbon printers, and the calibration tools only for the CC2.
+Not every printer can do everything. Each printer type tells Spooler what it supports, and most controls only show when the printer can use them: the advanced control only shows for the Centauri Carbon printers, and the calibration tools only for the CC2. The speed control shows on every printer card while a print runs, but only the Centauri Carbon printers act on it.
 
 ## The printer card
 
