@@ -137,17 +137,21 @@ async def start_print(printer, filename, print_opts=None) -> str | None:
                      {"filename": filename, "print_opts": print_opts or {}},
                      printer_id=printer.id)
     ok = False
+    error = None
     try:
         ok = await printer.start_print_file(filename, print_opts=print_opts)
+        if not ok:
+            error = getattr(printer, "start_error", "") or "Could not start print"
     finally:
         if not ok:      # refused or raised: the next print must not be taken for this one
             printer._pending_owner = None
             printer._pending_started_by = None
             printer._pending_leveling = None
+            error = error or "Could not start print"
         forensics.record(f"printer.{printer.printer_type}", "decision", "start_print_result",
-                         {"ok": bool(ok), "error": None if ok else "Could not start print"},
+                         {"ok": bool(ok), "error": error},
                          printer_id=printer.id)
-    return None if ok else "Could not start print"
+    return None if ok else error
 
 
 async def delete_files(printer, files) -> str | None:

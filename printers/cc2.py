@@ -204,6 +204,7 @@ class CC2Connection(PrinterConnection):
         self._read_lock = asyncio.Lock()
         self._read_failed: dict[str, float] = {}
         self._read_after_print = ""        # the file name to read back once idle
+        self.start_error = ""              # why the last start was refused/failed, for the UI
 
     async def connect(self) -> None:
         self._prev_active_tray_id = -2
@@ -732,8 +733,71 @@ class CC2Connection(PrinterConnection):
             raise UploadError(f"Could not reach the printer: {e}") from e
         log.info(f"[Printer {self.name}] CC2 upload -> {reply}")
         if start_after and not await self.start_print_file(remote_name):
-            raise UploadError("File uploaded, but the printer didn't accept the start command.")
+            raise UploadError(self.start_error
+                              or "File uploaded, but the printer didn't accept the start command.")
         return True
+
+    def _loaded_canvas_trays(self) -> list[dict]:
+        """Loaded Canvas trays (status 1 or 2), with their material and colour."""
+        from canvas_autolink import norm_color
+        out = []
+        for c in (self._cc2_state.get("canvas_info") or {}).get("canvas_list") or []:
+            if not isinstance(c, dict) or not c.get("connected", 1):
+                continue
+            for t in c.get("tray_list") or []:
+                if not isinstance(t, dict) or not t.get("status"):
+                    continue
+                tid = t.get("tray_id")
+                if not isinstance(tid, int):
+                    continue
+                out.append({
+                    "canvas_id": c.get("canvas_id", 0),
+                    "tray_id": tid,
+                    "material": str(t.get("filament_type") or ""),
+                    "color": norm_color(t.get("filament_color")) or "",
+                })
+        return out
+
+    def default_slot_map(self, filename: str) -> list[dict] | None:
+        """A complete Canvas mapping for a start that did not choose one (#380).
+
+        [] when no Canvas tray is loaded (nothing to map); None when the loaded
+        slots do not map uniquely to the file's tools (the caller must ask the
+        user). The stock firmware keeps the previous Canvas colour table across
+        reboots and applies it when a 1020 start has no slot_map, so starting
+        unmapped on a loaded Canvas routes tools to an old, possibly empty slot."""
+        trays = self._loaded_canvas_trays()
+        if not trays:
+            return []
+        import gcode
+        meta = gcode.cached_meta(filename) or {}
+        tools = gcode.filament_tools(meta)
+        if not tools:
+            if len(trays) == 1:
+                tools = [{"t": 0, "color": "", "name": ""}]
+            else:
+                return None
+        from canvas_autolink import color_distance, material_matches, norm_color
+
+        def matches(tool: dict, tray: dict) -> bool:
+            name, material = str(tool.get("name") or ""), tray["material"]
+            if name and material and not material_matches(material, name):
+                return False
+            want, have = norm_color(tool.get("color")), tray["color"]
+            return not (want and have and color_distance(want, have) > 20.0)
+
+        if len(trays) == 1 and len(tools) == 1:
+            chosen = [trays[0]]
+        else:
+            pools = [[tray for tray in trays if matches(tool, tray)] for tool in tools]
+            if any(len(pool) != 1 for pool in pools):
+                return None
+            chosen = [pool[0] for pool in pools]
+            keys = [(tray["canvas_id"], tray["tray_id"]) for tray in chosen]
+            if len(set(keys)) != len(keys):
+                return None
+        return [{"t": tool["t"], "canvas_id": tray["canvas_id"], "tray_id": tray["tray_id"]}
+                for tool, tray in zip(tools, chosen)]
 
     def _clean_slot_map(self, raw) -> list[dict]:
         """Keep only tool -> Canvas tray pairs that point at a tray that exists.
@@ -949,6 +1013,7 @@ class CC2Connection(PrinterConnection):
 
     async def _start_print_file(self, filename: str, print_opts: dict | None = None) -> bool:
         self._current_filename = filename
+        self.start_error = ""
         opts = print_opts or {}
         leveling = bool(opts.get("leveling"))
         config: dict[str, object] = {
@@ -962,6 +1027,18 @@ class CC2Connection(PrinterConnection):
         }
         requested_slot_map = opts.get("slot_map")
         slot_map = self._clean_slot_map(requested_slot_map)
+        if not slot_map:
+            auto = self.default_slot_map(filename)
+            if auto is None:
+                self.start_error = ("Choose a Canvas slot for each filament in the Print dialog before "
+                                    "starting; the printer would otherwise use its old Canvas mapping.")
+                log.warning(f"[Printer {self.name}] Start of {filename} refused: {self.start_error}")
+                forensics.record("printer.cc2", "decision", "print_start_result",
+                                 {"filename": filename, "sent": False,
+                                  "error": self.start_error},
+                                 printer_id=self.id, print_id=self.forensic_print_id())
+                return False
+            slot_map = auto
         if slot_map:
             config["slot_map"] = slot_map
         self._forensic_print_decision(filename, opts, requested_slot_map, slot_map, config)
@@ -970,6 +1047,8 @@ class CC2Connection(PrinterConnection):
             "storage_media": "local",
             "config":        config,
         })
+        if not ok:
+            self.start_error = "The printer did not accept the start command."
         forensics.record("printer.cc2", "decision", "print_start_result",
                          {"filename": filename, "sent": bool(ok)},
                          printer_id=self.id, print_id=self.forensic_print_id())

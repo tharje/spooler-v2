@@ -102,6 +102,19 @@ export function slotWarnings(tools: SlotTool[], map: SlotChoice[], trays: SlotTr
 	return msgs;
 }
 
+/** The slot choice for a file with no parsed filament list (one unknown tool).
+ * A manual pick always wins and survives a status/file_info refresh. With
+ * exactly one loaded tray it picks that tray; with several it stays on auto
+ * until the user picks one or the server resolves the file's mapping. */
+export function noColourChoices(trays: SlotTray[], manual: Record<string, string> = {}): string[] {
+	const valid = new Set(trays.map((tr) => `${tr.canvas_id}:${tr.tray_id}`));
+	const saved = manual['0'];
+	if (saved === 'auto') return ['auto'];
+	if (saved && valid.has(saved)) return [saved];
+	if (trays.length === 1) return [`${trays[0].canvas_id}:${trays[0].tray_id}`];
+	return ['auto'];
+}
+
 /** Pick a Canvas slot string ("canvas:tray" or "auto") per tool.
  *
  * `manual` holds the user's explicit picks by tool number ("auto" included);

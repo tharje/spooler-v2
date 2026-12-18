@@ -3,7 +3,7 @@
 	// leveling (CC1/CC2), and on a CC2 with a Canvas which slot feeds each tool.
 	// Like openPrintOpts() in the previous interface: for a file on the printer
 	// (live.printFile), or for a queue job ready on its printer (live.printJob).
-	import { slotChoices, slotWarnings, type SlotChoice, type SlotTool, type SlotTray } from './slots';
+	import { noColourChoices, slotChoices, slotWarnings, type SlotChoice, type SlotTool, type SlotTray } from './slots';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
@@ -120,11 +120,13 @@
 		}
 		let list: SlotTool[] = map.filter((e) => e && Number.isInteger(e.t)).sort((a, b) => a.t - b.t).map((e) => ({ t: e.t, color: e.color ?? '', name: e.name ?? '' }));
 		noColours = !list.length;
-		// No colours for this file: still offer one choice, left on Auto, so nothing changes unless you pick a slot.
+		// No colours for this file: still offer one choice; a manual pick must stick.
 		if (noColours) list = [{ t: 0, color: '', name: '' }];
-		choice = noColours || !trays.length
+		choice = !trays.length
 			? list.map(() => 'auto')
-			: slotChoices(list, trays, keptManual);
+			: noColours
+				? noColourChoices(trays, keptManual)
+				: slotChoices(list, trays, keptManual);
 		tools = list;
 	});
 	function pick(i: number, value: string) {
@@ -251,7 +253,7 @@
 									<span class="swatch swatch-ink grid size-4 place-items-center text-3xs" style:--swatch={tr.color || null} style:--swatch-ink={swatchInk(tr.color)}>{tr.tray_id + 1}</span>{tr.type || '?'}{wrong ? ' !' : ''}
 								</Button>
 							{/each}
-							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} aria-pressed={choice[i] === 'auto'} title="Auto (printer decides)" onclick={() => pick(i, 'auto')}>Auto</Button>
+							<Button size="sm" variant={choice[i] === 'auto' ? 'default' : 'secondary'} aria-pressed={choice[i] === 'auto'} title="Auto (match the file's filament)" onclick={() => pick(i, 'auto')}>Auto</Button>
 						</div>
 					</div>
 				{/each}

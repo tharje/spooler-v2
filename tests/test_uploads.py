@@ -274,6 +274,21 @@ async def test_cc2_upload_uses_port_80_and_default_token_without_access_code(tmp
     assert seen["token"] == "98765"
 
 
+@pytest.mark.asyncio
+async def test_cc2_upload_start_reports_why_the_start_was_refused(tmp_path, monkeypatch):
+    from printers.cc2 import CC2Connection
+    monkeypatch.setattr(uploads, "put_file_chunked", lambda *a, **kw: {"error_code": 0})
+    p = CC2Connection("pid", "10.0.0.9", "CC2")
+
+    async def refuse(name, print_opts=None):
+        p.start_error = "Choose a Canvas slot for each filament in the Print dialog before starting."
+        return False
+    monkeypatch.setattr(p, "start_print_file", refuse)
+    f = tmp_path / "a.gcode"; f.write_bytes(b"G28\n")
+    with pytest.raises(uploads.UploadError, match="Choose a Canvas slot"):
+        await p.upload_file(f, "a.gcode", start_after=True)
+
+
 def test_an_uploaded_file_leaves_its_metadata_for_the_planned_sensor(tmp_path):
     """The planned-filament sensor reads the slicer's total back by filename
     once the print starts; a file forwarded straight to the printer is never
