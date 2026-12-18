@@ -653,7 +653,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, Req
         # The new frontend was at /new/ while it was being built: same page, at /.
         if bare == "/new" or bare.startswith("/new/"):
             self.send_response(301)
-            self.send_header("Location", (bare[len("/new"):] or "/") + (f"?{query}" if query else ""))
+            # One leading slash, so /new//example.com stays here and doesn't become //example.com.
+            self.send_header("Location", "/" + bare[len("/new"):].lstrip("/") + (f"?{query}" if query else ""))
             self.end_headers()
             return
 
