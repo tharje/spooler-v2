@@ -297,6 +297,10 @@ def save_ledger_entry(entry: dict) -> None:
     get_store().save_ledger_entry(entry)
 
 
+def replace_ledger_entry(old: dict, new: dict) -> None:
+    get_store().replace_ledger_entry(old, new)
+
+
 def get_ledger_entry(entry_id: str) -> dict | None:
     return get_store().get_ledger(entry_id)
 

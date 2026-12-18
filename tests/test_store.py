@@ -1120,6 +1120,25 @@ def test_a_v5_ledger_gains_the_partial_deduction_columns(tmp_path):
         assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION == 6
 
 
+def test_a_moved_part_is_written_together_with_the_part_it_replaces(monkeypatch):
+    import ledger_store
+    old = {"id": "h1:7:1", "history_id": "h1", "spool_id": 7, "grams": 10.0, "mm": 330.0,
+           "status": "pending", "part": 1, "next_try_at": 0}
+    assert ledger.add("h1", "p1", 7, 10.0, 330.0, part=1)
+    moved = {**old, "id": "h1:7:1>8", "spool_id": 8}
+    discarded = {**ledger.get("h1:7:1"), "status": "discarded", "next_try_at": None, "moved_to": 8}
+
+    def fail(conn, entry):
+        raise sqlite3.OperationalError("disk I/O error")         # Spooler stops between the two
+    monkeypatch.setattr(ledger_store, "insert", fail)
+    with pytest.raises(sqlite3.OperationalError):
+        persistence.replace_ledger_entry(discarded, moved)
+    assert ledger.get("h1:7:1")["status"] == "pending"           # the old part is not lost
+    monkeypatch.undo()
+    persistence.replace_ledger_entry(discarded, moved)
+    assert ledger.get("h1:7:1")["status"] == "discarded" and ledger.get("h1:7:1>8")["spool_id"] == 8
+
+
 def test_legacy_ledger_json_is_imported_once_and_left_alone():
     old = {"id": "h" * 32 + ":7", "history_id": "h" * 32, "printer_id": "p1", "spool_id": 7,
            "grams": 12.5, "mm": 400.0, "created_at": 1000, "status": "pending", "attempts": 0,

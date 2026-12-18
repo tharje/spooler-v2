@@ -397,6 +397,7 @@ class PrinterConnection:
         self._acct_written_seq = 0
         self._acct_pending_snapshot: tuple[int, dict] | None = None
         self._acct_save_task: asyncio.Task | None = None
+        self._book_tasks: set[asyncio.Task] = set()     # parts waiting for their write (#142)
         # Per-message outage-log rate limiting (see _plog).
         self._plog_seen: dict[str, float] = {}
         # Highest layer count seen during the print in progress -- some
@@ -832,13 +833,42 @@ class PrinterConnection:
             booked.append(a.book_part(key, spool, mm, grams))
         if not booked:
             return
-        # Written here, not queued: the part must be in the running record
-        # before the ledger hears of it. Rare (a spool change, every N grams).
-        if not self._save_accounting_sync(force=True):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:                       # off the loop: write here
+            self._settle_parts(a, booked, self._save_accounting_sync(force=True, acct=a))
+            return
+        # On the loop the write goes to a worker thread (#266); the ledger
+        # hears of the parts only once the running record holds them.
+        task = loop.create_task(self._book_parts_saved(a, booked), name=f"book-parts:{self.id}")
+        self._book_tasks.add(task)             # a strong reference until it is done
+        task.add_done_callback(self._book_tasks.discard)
+
+    async def _book_parts_saved(self, a: PrintAccounting, booked: list) -> None:
+        self._settle_parts(a, booked, await self._save_accounting_confirmed(a))
+
+    def _settle_parts(self, a: PrintAccounting, booked: list, saved: bool) -> None:
+        """Send saved parts to the ledger; a part that could not be saved is
+        dropped and booked again later."""
+        if not saved:
             for part in booked:
                 a.drop_part(part)
             return
         self._publish_parts(a)
+
+    async def _save_accounting_confirmed(self, a: PrintAccounting) -> bool:
+        """Write the running record off the loop, now, and report whether this
+        snapshot (or a newer one) reached the store."""
+        self._accounting_due(True, a)
+        seq = self._next_accounting_seq()
+        self._acct_pending_snapshot = (seq, a.to_dict())
+        await self._wait_accounting_saves()
+        if self._acct_written_seq >= seq:
+            return True
+        self._acct_saved_at = 0.0              # the next frame tries again
+        return False
 
     def _single_spool(self, a: PrintAccounting):
         """Where a printer without slots deducts: the spool Spoolman has at

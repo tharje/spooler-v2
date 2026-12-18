@@ -227,8 +227,7 @@ def correct_spool(history_id: str, wrong, right) -> None:
                          "note": f"Deducted while the print was running; moved from spool #{wrong}"}
                 e.update(status="discarded", next_try_at=None, moved_to=right,
                          last_error=f"Moved to spool #{right}: the link was corrected")
-                persistence.save_ledger_entry(e)
-                persistence.add_ledger_entry(moved)    # refused if it is already there
+                persistence.replace_ledger_entry(e, moved)    # one transaction; moved is never added twice
             elif e.get("status") in ("sent", "sending", "failed"):
                 e["check"] = (f"{e.get('grams', 0):.1f} g went to spool #{wrong} before its link was "
                               f"corrected to #{right}. Correct it in Spoolman if needed.")

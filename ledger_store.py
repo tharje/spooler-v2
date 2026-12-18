@@ -144,6 +144,15 @@ class LedgerOps:
         with self.connection() as conn, conn:
             conn.execute(_UPSERT, _values(entry))
 
+    def replace_ledger_entry(self, old: dict, new: dict) -> None:
+        """Save `old` and add `new` (unless its id is there) in one
+        transaction, so a part moved to another spool is never lost between
+        the two writes (#142)."""
+        self.open()
+        with self.connection() as conn, conn:
+            conn.execute(_UPSERT, _values(old))
+            insert(conn, new)
+
     def get_ledger(self, entry_id: str) -> dict | None:
         self.open()
         with self.connection() as conn:

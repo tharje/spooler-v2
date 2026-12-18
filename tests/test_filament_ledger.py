@@ -780,7 +780,9 @@ def booked_mm_by_spool():
 async def settle():
     """Let the bus deliver: the ledger is a consumer of the printer's events."""
     loop = asyncio.get_running_loop()
-    while pending := [t for t in state._dispatched if t.get_loop() is loop and not t.done()]:
+    while pending := [t for t in (*state._dispatched, *asyncio.all_tasks(loop))
+                      if t.get_loop() is loop and not t.done()
+                      and (t in state._dispatched or t.get_name().startswith("book-parts:"))]:
         await asyncio.gather(*pending)
 
 
@@ -883,6 +885,25 @@ async def test_a_part_whose_state_could_not_be_saved_is_not_sent_yet(make_printe
     monkeypatch.setattr(base, "save_active_data", real_save)
     status(p, 13, 21000, tray=0); await p._check_print_transition(); await settle()
     assert booked_mm_by_spool() == {1: 21000}
+
+
+@pytest.mark.asyncio
+async def test_booking_a_part_never_writes_the_store_on_the_event_loop(make_printer, monkeypatch):
+    import threading
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition(); await settle()
+    loop_thread = threading.get_ident()
+    real_save = base.save_active_data
+    writes = []
+
+    def save(*a):
+        writes.append(threading.get_ident())
+        return real_save(*a)
+    monkeypatch.setattr(base, "save_active_data", save)
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
+    assert writes and loop_thread not in writes                   # written in a worker thread
+    assert booked_mm_by_spool() == {1: 20000}                     # and the ledger still heard of it
 
 
 @pytest.mark.asyncio
