@@ -16,6 +16,9 @@
 	import { spoolName } from '#lib/spooler/spools.js';
 	import { categoryLabel, duration, initiatorLabel } from '#lib/spooler/view.js';
 	import ResultBadge from '#lib/spooler/ResultBadge.svelte';
+	import PluginItem from '#lib/spooler/PluginItem.svelte';
+	import { kvRows } from '#lib/spooler/plugin-ui.js';
+	import { pluginUi } from '#lib/spooler/plugin-ui.svelte.js';
 	import { endStateOf, estimateText, layerText, num, people, stopCause } from '#lib/spooler/stats.js';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -86,6 +89,8 @@
 		return f;
 	});
 	const cause = $derived(e ? stopCause(e) : null);
+	const pluginFacts = $derived(kvRows(pluginUi.of('print.page.facts', id)));
+	const pluginSections = $derived(pluginUi.of('print.page.section', id));
 </script>
 
 <svelte:head><title>{e?.filename || 'Print'} · Stats · Spooler</title></svelte:head>
@@ -133,9 +138,21 @@
 								{#if endStateOf(e) === 'error'}<TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />{/if}{cause}
 							</dd>
 						{/if}
+						{#each pluginFacts as row, i (i)}
+							<dt class="text-muted-foreground break-words">{row.label}</dt>
+							<dd class="break-words whitespace-pre-line">{row.value}</dd>
+						{/each}
 					</dl>
 				</Card.Content>
 			</Card.Root>
+
+			{#each pluginSections as item (item.plugin_id)}
+				<Card.Root class="gap-2 py-4">
+					<Card.Content class="px-4">
+						<PluginItem {item} />
+					</Card.Content>
+				</Card.Root>
+			{/each}
 
 			{#if e.pauses?.length}
 				<Card.Root class="gap-2 py-4">
