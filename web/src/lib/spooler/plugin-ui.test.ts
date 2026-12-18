@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionBody, actionValues, fieldVisible, isExternal, itemsFor, parseSnapshot, settingsPatch } from './plugin-ui';
+import { actionBody, actionValues, fieldVisible, isExternal, itemsFor, kvRows, parseSnapshot, settingsPatch } from './plugin-ui';
 import type { SettingsField } from './plugin-ui';
 
 const status = { slot: 'printer.card.status', plugin_id: 'dryer', key: 'p1', permission: 'view', components: [{ component: 'text', data: { text: 'Drying', tone: 'info' } }] };
@@ -37,6 +37,28 @@ describe('the /api/ui snapshot (contract 1)', () => {
 		const items = parseSnapshot({ contract: 1, slots: [status, { ...status, key: 'p2' }, nav] });
 		expect(itemsFor(items, 'printer.card.status', 'p1').map((i) => i.key)).toEqual(['p1']);
 		expect(itemsFor(items, 'nav.page').map((i) => i.plugin_id)).toEqual(['energy']);
+	});
+});
+
+describe('extra print facts from a plugin', () => {
+	it('collects the kv rows of the items for that print in order', () => {
+		const fact = (plugin_id: string, key: string, rows: { label: string; value: string }[]) => ({
+			slot: 'print.page.facts', plugin_id, key, permission: 'view',
+			components: [{ component: 'kv', data: { rows } }]
+		});
+		const items = parseSnapshot({
+			contract: 1,
+			slots: [
+				fact('energy', 'a1b2', [{ label: 'Energy', value: '0.42 kWh' }, { label: 'Cost', value: '€0.12' }]),
+				fact('energy', 'other', [{ label: 'Energy', value: '9 kWh' }]),
+				fact('water', 'a1b2', [{ label: 'Water', value: '1.2 L' }])
+			]
+		});
+		expect(kvRows(itemsFor(items, 'print.page.facts', 'a1b2'))).toEqual([
+			{ label: 'Energy', value: '0.42 kWh' },
+			{ label: 'Cost', value: '€0.12' },
+			{ label: 'Water', value: '1.2 L' }
+		]);
 	});
 });
 

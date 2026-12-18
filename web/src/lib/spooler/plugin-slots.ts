@@ -19,7 +19,6 @@ const none = () => ({});
 export const SLOTS = {
 	'settings.plugin': { components: ['kv', 'table', 'button'], shown: 'Settings → Plugins, under the plugin (PluginSettings)', context: none },
 	'nav.page': { components: ['kv', 'table', 'button', 'progress', 'text'], shown: 'a menu entry, and its page at /plugin?id=<plugin>', context: none },
-	// Drawn once the printer card and print page are on v3 (after the next dev→v3 merge, #182).
 	'printer.card.actions': { components: ['button'], shown: 'the printer card, next to its buttons', context: (key) => ({ printer_id: key }) },
 	'printer.card.status': { components: ['badge', 'text'], shown: 'the printer card, under the status', context: (key) => ({ printer_id: key }) },
 	'print.page.facts': { components: ['kv'], shown: "a print's page, with its facts", context: (key) => ({ print_id: key }) },

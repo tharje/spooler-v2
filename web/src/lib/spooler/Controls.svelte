@@ -1,13 +1,27 @@
 <script lang="ts">
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
 	import { Button, buttonVariants } from '#lib/components/ui/button/index.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import { Slider } from '#lib/components/ui/slider/index.js';
-	import { Pause, Play, Square, Lightbulb, Power, Timer, SlidersHorizontal } from '@lucide/svelte';
+	import { Pause, Play, Square, Lightbulb, Power, Timer, SlidersHorizontal, Ellipsis } from '@lucide/svelte';
 	import { live } from './live.svelte';
+	import { pluginUi } from './plugin-ui.svelte';
+	import { pluginIcon } from './plugin-icons';
+	import type { UIComponent, UIItem } from './plugin-ui';
 	import type { Printer } from './types';
 	import { SPEED_MODES, effectiveSpeed, isPaused, isPrinting, speed, speedPicked } from './view';
 
+	type CardAction = { item: UIItem; data: Extract<UIComponent, { component: 'button' }>['data'] };
+
 	let { p }: { p: Printer } = $props();
+
+	const pluginActions = $derived(
+		pluginUi.of('printer.card.actions', p.id).flatMap((item) =>
+			item.components
+				.filter((c): c is Extract<UIComponent, { component: 'button' }> => c.component === 'button')
+				.map((c) => ({ item, data: c.data }))
+		)
+	);
 
 	const printing = $derived(isPrinting(p));
 	const paused = $derived(isPaused(p));
@@ -69,6 +83,15 @@
 	// bits-ui's Action button doesn't close the dialog by itself.
 	let confirmStop = $state(false);
 </script>
+
+{#snippet actionButton(a: CardAction)}
+	{@const Icon = pluginIcon(a.data.icon)}
+	{@const id = `${a.item.plugin_id}/${a.data.action}/${a.item.key}`}
+	<Button variant="secondary" size="sm" class="rounded-sm" disabled={pluginUi.busy[id]}
+		onclick={() => pluginUi.press(a.item, a.data.action, a.data.label, a.data.confirm)}>
+		{#if Icon}<Icon aria-hidden="true" />{/if}{a.data.label}
+	</Button>
+{/snippet}
 
 <div class="flex flex-wrap items-center gap-2">
 	{#if power}
@@ -135,6 +158,37 @@
 	{/if}
 </div>
 
+{#if pluginActions.length}
+	<div class="mt-2">
+		<div class="plugin-actions-wide flex flex-wrap items-center gap-1.5">
+			{#each pluginActions as a (a.item.plugin_id + '/' + a.data.action)}
+				{@render actionButton(a)}
+			{/each}
+		</div>
+		<div class="plugin-actions-compact">
+			{@render actionButton(pluginActions[0])}
+			{#if pluginActions.length > 1}
+				<DropdownMenu.Root>
+					<DropdownMenu.Trigger>
+						{#snippet child({ props })}
+							<Button {...props} variant="ghost" size="icon" class="size-8 rounded-sm" aria-label="More actions" title="More actions"><Ellipsis class="size-4" /></Button>
+						{/snippet}
+					</DropdownMenu.Trigger>
+					<DropdownMenu.Content align="end">
+						{#each pluginActions.slice(1) as a (a.item.plugin_id + '/' + a.data.action)}
+							{@const Icon = pluginIcon(a.data.icon)}
+							{@const id = `${a.item.plugin_id}/${a.data.action}/${a.item.key}`}
+							<DropdownMenu.Item disabled={pluginUi.busy[id]} onSelect={() => pluginUi.press(a.item, a.data.action, a.data.label, a.data.confirm)}>
+								{#if Icon}<Icon aria-hidden="true" />{/if}{a.data.label}
+							</DropdownMenu.Item>
+						{/each}
+					</DropdownMenu.Content>
+				</DropdownMenu.Root>
+			{/if}
+		</div>
+	</div>
+{/if}
+
 {#if webhooks.length}
 	<div class="mt-2 flex flex-wrap gap-1.5">
 		{#each webhooks as b (b.id)}
@@ -170,3 +224,22 @@
 		</div>
 	</div>
 {/if}
+
+<style>
+	.plugin-actions-compact {
+		display: none;
+		align-items: center;
+		gap: 0.375rem;
+	}
+
+	/* On a phone card, one plugin action stays out and the rest sit in the "⋯" menu. */
+	@container (max-width: 419px) {
+		.plugin-actions-wide {
+			display: none;
+		}
+
+		.plugin-actions-compact {
+			display: flex;
+		}
+	}
+</style>
