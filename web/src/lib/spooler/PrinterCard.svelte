@@ -4,6 +4,8 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
+	import PluginItem from './PluginItem.svelte';
+	import { pluginUi } from './plugin-ui.svelte';
 	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock, Bug } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
@@ -64,6 +66,7 @@
 	const reason = $derived(p.state_reason ? reasonText(p.state_reason) : null);
 	const stale = $derived(isStale(p, live.serverNow()));
 	const capturing = $derived(live.forensicsActive.some((s) => s.printer_id === null || s.printer_id === p.id));
+	const pluginStatus = $derived(pluginUi.of('printer.card.status', p.id));
 	// The camera stream dropped: say so, with the CC2's known fix.
 	let camFailed = $state(false);
 	$effect(() => {
@@ -86,6 +89,16 @@
 	// The printer's error code panel on the Service page, opened at this code.
 	const codeHref = (code: string | number) => `${resolve('/service/printer')}?id=${encodeURIComponent(p.id)}&code=${encodeURIComponent(String(code))}`;
 </script>
+
+{#snippet pluginStatusLine()}
+	{#if pluginStatus.length}
+		<div class="space-y-1.5">
+			{#each pluginStatus as item (item.plugin_id)}
+				<PluginItem {item} />
+			{/each}
+		</div>
+	{/if}
+{/snippet}
 
 <!-- The running and idle cards share these three slots, so nothing jumps when a print starts
      or ends: elapsed, layer, and the time that matters then (left while printing, finished
@@ -240,6 +253,7 @@
 							<Button size="xs" variant="secondary" onclick={() => live.markPicture(p.id, 'failed')}>Failing now</Button>
 						</div>
 					{/if}
+					{@render pluginStatusLine()}
 				</Card.Content>
 			{:else}
 				<!-- Idle: the last finished print, in the same three rows as a running one,
@@ -268,6 +282,7 @@
 						<div class="h-1.5" aria-hidden="true"></div>
 						{@render statsRow('—', '—', Clock, '—')}
 					{/if}
+					{@render pluginStatusLine()}
 				</Card.Content>
 			{/if}
 			{#if planned}

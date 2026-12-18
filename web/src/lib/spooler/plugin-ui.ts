@@ -99,6 +99,13 @@ export function itemsFor(items: UIItem[], slot: Slot, key?: string): UIItem[] {
 	return items.filter((i) => i.slot === slot && (key === undefined || i.key === key));
 }
 
+/** The rows of every kv component in the items, in order (print facts). */
+export function kvRows(items: UIItem[]): { label: string; value: string }[] {
+	return items.flatMap((item) =>
+		item.components.flatMap((c) => (c.component === 'kv' ? c.data.rows : []))
+	);
+}
+
 /** A link a plugin gives: http(s) opens outside Spooler, a /path inside it. */
 export function isExternal(href: string): boolean {
 	return /^https?:\/\//i.test(href);

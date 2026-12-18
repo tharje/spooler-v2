@@ -42,6 +42,75 @@ for (const user of ['boss', 'emma']) {
 	});
 }
 
+// The app registers its service worker on every page; blocking it for this test lets
+// page.route mock /api/ui and the plugin actions without the worker's own fetch in the way.
+test.describe('plugin slots', () => {
+	test.use({ serviceWorkers: 'block' });
+
+	test('draw on the printer card and the print page, and press with their context', async ({ page }) => {
+		await signIn(page, 'boss');
+		const history = (await (await page.request.get('/api/history')).json()) as { id: string }[];
+		const printId = history[0].id;
+		const slots = [
+			{
+				slot: 'printer.card.actions', plugin_id: 'dryer', key: 'mock-cc1', permission: 'printer.control',
+				components: [{ component: 'button', data: { label: 'Power off', action: 'power_off', icon: 'power' } }]
+			},
+			{
+				slot: 'printer.card.actions', plugin_id: 'dryer', key: 'mock-cc1', permission: 'printer.control',
+				components: [{ component: 'button', data: { label: 'Dry 4 h', action: 'dry_now' } }]
+			},
+			{
+				slot: 'printer.card.status', plugin_id: 'dryer', key: 'mock-cc1', permission: 'view',
+				components: [{ component: 'text', data: { text: 'Drying, 2 h left', tone: 'info', icon: 'thermometer' } }]
+			},
+			{
+				slot: 'print.page.facts', plugin_id: 'energy', key: printId, permission: 'view',
+				components: [{ component: 'kv', data: { rows: [{ label: 'Energy', value: '0.42 kWh' }] } }]
+			},
+			{
+				slot: 'print.page.section', plugin_id: 'energy', key: printId, permission: 'view',
+				components: [
+					{ component: 'text', data: { text: 'Monthly total' } },
+					{ component: 'button', data: { label: 'Refresh', action: 'refresh_energy', icon: 'refresh-cw' } }
+				]
+			}
+		];
+		await page.route('**/api/ui', (route) => route.fulfill({ json: { contract: 1, slots } }));
+		let cardPressed: unknown = null;
+		await page.route('**/api/plugins/dryer/actions/power_off', async (route) => {
+			cardPressed = route.request().postDataJSON();
+			await route.fulfill({ json: { ok: true, message: 'Powered off' } });
+		});
+		let pressed: unknown = null;
+		await page.route('**/api/plugins/energy/actions/refresh_energy', async (route) => {
+			pressed = route.request().postDataJSON();
+			await route.fulfill({ json: { ok: true, message: 'Refreshed' } });
+		});
+
+		await page.goto('/');
+		await expect(page.getByText('Drying, 2 h left')).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Power off' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Dry 4 h' })).toBeVisible();
+		await page.getByRole('button', { name: 'Power off' }).click();
+		await expect.poll(() => cardPressed).toEqual({ printer_id: 'mock-cc1' });
+
+		// At 360 px one card action stays visible; the rest are in the "⋯" menu.
+		await page.setViewportSize({ width: 360, height: 800 });
+		await expect(page.getByRole('button', { name: 'Power off' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Dry 4 h' })).toHaveCount(0);
+		await page.getByRole('button', { name: 'More actions' }).click();
+		await expect(page.getByRole('menuitem', { name: 'Dry 4 h' })).toBeVisible();
+		await page.keyboard.press('Escape');
+
+		await page.goto(`/stats/print?id=${printId}`);
+		await expect(page.getByText('0.42 kWh')).toBeVisible();
+		await expect(page.getByText('Monthly total')).toBeVisible();
+		await page.getByRole('button', { name: 'Refresh' }).click();
+		await expect.poll(() => pressed).toEqual({ print_id: printId });
+	});
+});
+
 test('a user without the permission gets "no access" on admin pages and does not see them in Settings', async ({ page }) => {
 	await signIn(page, 'emma');
 	for (const path of ['/settings/users', '/settings/api', '/settings/backup', '/settings/integrations']) {
