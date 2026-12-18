@@ -54,7 +54,7 @@
 				<details class="group">
 					<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
 						<span class="flex-1 font-medium">{g.title}</span>
-						<Badge variant="secondary">{on ? `${on} of ${present.length} on` : 'none on'}</Badge>
+						<Badge variant="secondary">{on ? `${on} of ${present.length} on` : 'None on'}</Badge>
 						<ChevronRight class="text-muted-foreground size-4 transition-transform group-open:rotate-90" />
 					</summary>
 					<div class="divide-y border-t">

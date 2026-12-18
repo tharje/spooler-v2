@@ -227,7 +227,7 @@
 			</Card.Header>
 			<Card.Content class="space-y-3">
 				<div class="flex flex-wrap items-center gap-3">
-					<Badge variant={capturesEnabled ? 'default' : 'secondary'}>{capturesEnabled ? 'on' : 'off'}</Badge>
+					<Badge variant={capturesEnabled ? 'default' : 'secondary'}>{capturesEnabled ? 'On' : 'Off'}</Badge>
 					<Button size="sm" variant="secondary" disabled={busy} onclick={() => toggleCaptures(!capturesEnabled)}>
 						{capturesEnabled ? 'Turn off diagnostic captures' : 'Turn on diagnostic captures'}
 					</Button>
@@ -279,7 +279,7 @@
 						{#each sessions as s (s.id)}
 							<div class="space-y-2 px-3 py-3 text-sm">
 								<div class="flex flex-wrap items-center gap-2">
-									<Badge variant={activeIds.has(s.id) ? 'default' : 'secondary'}>{activeIds.has(s.id) ? 'recording' : 'saved'}</Badge>
+									<Badge variant={activeIds.has(s.id) ? 'default' : 'secondary'}>{activeIds.has(s.id) ? 'Recording' : 'Saved'}</Badge>
 									<span class="font-medium">{s.note || '(no note)'}</span>
 									<span class="text-muted-foreground text-xs">{printerName(s.printer_id)} · started {shortTime(s.started_at)}{#if s.record_count !== undefined} · {s.record_count} records{/if}</span>
 								</div>
