@@ -162,9 +162,14 @@ def open_store() -> None:
     get_store().open()
 
 
-def load_history() -> list:
+def load_history(printer_ids: set[str] | None = None) -> list:
     """The finished prints, oldest first, from the SQLite store."""
-    return get_store().load_history()
+    return get_store().load_history(printer_ids)
+
+
+def history_printer_ids() -> set:
+    """The printer ids that appear in finished history (for visibility)."""
+    return get_store().history_printer_ids()
 
 
 def recent_history(limit: int) -> list:
@@ -180,6 +185,11 @@ def get_history_entry(entry_id: str) -> dict | None:
 def query_history(**filters) -> list:
     """Finished prints matching the store's query filters (see Store.query)."""
     return get_store().query(**filters)
+
+
+def query_history_page(**filters) -> tuple[list, int]:
+    """One page of query_history and the total matches (see Store.query_page)."""
+    return get_store().query_page(**filters)
 
 
 def load_tray_map() -> dict:
@@ -205,7 +215,7 @@ def append_history(entry: dict, ledger_entries: list | None = None) -> None:
 
 def attach_deductions(print_id: str, spools: list, ledger_entries: list) -> bool:
     """Attach a print's spools and write its deductions in one transaction.
-    False (and nothing written) if the history entry is gone."""
+    False if the history entry is gone; the deductions are still written."""
     with _HISTORY_LOCK:
         return get_store().attach_deductions(print_id, spools, ledger_entries)
 
@@ -250,8 +260,8 @@ def load_running_by_id(print_id: str) -> tuple[str, dict] | None:
     return get_store().load_running_by_id(print_id)
 
 
-def clear_running(printer_id: str) -> None:
-    get_store().clear_running(printer_id)
+def clear_running(printer_id: str, print_id: str) -> None:
+    get_store().clear_running(printer_id, print_id)
 
 
 def import_active() -> int:

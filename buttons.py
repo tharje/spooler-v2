@@ -16,7 +16,7 @@ import urllib.request
 import uuid
 
 import control
-import power_vendors
+from power import vendors
 from persistence import DATA_DIR, _atomic_write
 
 FIRE_TIMEOUT = 10.0   # seconds; a webhook target that hangs must not hang the UI
@@ -33,14 +33,14 @@ _states: dict[str, str] = {}
 # Response shapes real switches use: a state key (generic, Tasmota, Shelly),
 # a boolean, or a bare on/off word. Home Assistant's webhook answers 200 with
 # no usable body, which is why "unknown" is the normal path, not an error.
-# The parsers live in power_vendors: one implementation for the vendor calls
+# The parsers live in power/vendors.py: one implementation for the vendor calls
 # and for a generic webhook's answer.
 
 MAX_GLOBAL_BUTTONS = 10
 MAX_BUTTONS_PER_PRINTER = 3
 MAX_POWER_BUTTONS_PER_PRINTER = 1
 KINDS = ("webhook", "power")
-VENDOR_CHOICES = ("custom", *power_vendors.VENDORS)
+VENDOR_CHOICES = ("custom", *vendors.VENDORS)
 MAX_LABEL = 40
 MAX_URL = 500
 MAX_BODY = 4096
@@ -106,8 +106,8 @@ def _validate(label, url, method, body, when, kind, placement, token=None,
         if kind != "power":
             raise ValueError("A vendor switch belongs to a power button.")
         try:
-            base = power_vendors.clean_base_url(base_url)
-        except power_vendors.VendorError as e:
+            base = vendors.clean_base_url(base_url)
+        except vendors.VendorError as e:
             raise ValueError(str(e)) from None
         if not isinstance(target, str) or not (target := target.strip()) or len(target) > MAX_TARGET:
             raise ValueError("Pick a switch on this device (the target).")
@@ -307,23 +307,23 @@ def _state_from_body(body: bytes, entity_id: str | None = None) -> str | None:
         data = None
     else:
         if isinstance(data, list):
-            return power_vendors.state_from_changed(data, entity_id)
+            return vendors.state_from_changed(data, entity_id)
         if isinstance(data, dict):
             # The `?return_response` shape wraps the same list.
             changed = data.get("changed_states")
             if isinstance(changed, list):
-                return power_vendors.state_from_changed(changed, entity_id)
-            return power_vendors.state_from_dict(data)
-        return power_vendors.normalize_state(data)
+                return vendors.state_from_changed(changed, entity_id)
+            return vendors.state_from_dict(data)
+        return vendors.normalize_state(data)
     if "=" in text:                     # form-encoded, e.g. "state=on"
         form = urllib.parse.parse_qs(text, keep_blank_values=True)
-        for key in power_vendors.STATE_KEYS:
+        for key in vendors.STATE_KEYS:
             if key in form:
-                state = power_vendors.normalize_state(form[key][0])
+                state = vendors.normalize_state(form[key][0])
                 if state:
                     return state
         return None
-    return power_vendors.normalize_state(text)
+    return vendors.normalize_state(text)
 
 
 def _empty_json_list(body: bytes) -> bool:
@@ -339,9 +339,9 @@ def _empty_json_list(body: bytes) -> bool:
     return isinstance(data, list) and not data
 
 
-def credentials_for(button: dict) -> power_vendors.Credentials:
+def credentials_for(button: dict) -> vendors.Credentials:
     """The credentials a vendor button was saved with."""
-    return power_vendors.Credentials(token=button.get("token"),
+    return vendors.Credentials(token=button.get("token"),
                                      username=button.get("username"),
                                      password=button.get("password"))
 
@@ -354,14 +354,14 @@ def _fire_vendor(button: dict, printer) -> dict:
     target = str(button.get("target") or "")
     creds = credentials_for(button)
     try:
-        res = power_vendors.toggle(vendor, base_url, target, creds)
-    except power_vendors.VendorError as e:
+        res = vendors.toggle(vendor, base_url, target, creds)
+    except vendors.VendorError as e:
         return {"ok": False, "error": str(e)}
     state = res.get("state")
     if state is None:
         try:
-            state = power_vendors.read_state(vendor, base_url, target, creds)
-        except power_vendors.VendorError:
+            state = vendors.read_state(vendor, base_url, target, creds)
+        except vendors.VendorError:
             state = None
     if state is None:
         state = _optimistic_state(button["id"], printer)

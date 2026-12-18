@@ -746,43 +746,43 @@ class TestVendorButtons:
             calls.append((vendor, base_url, target, creds))
             return {"state": "on", "status": 200}
 
-        monkeypatch.setattr(buttons.power_vendors, "toggle", fake_toggle)
+        monkeypatch.setattr(buttons.vendors, "toggle", fake_toggle)
         b = self._ha()
         res = buttons.fire_button(b, _StatePrinter(), user="ralf")
         assert res == {"ok": True, "status": 200, "state": "on"}
         assert calls == [("home_assistant", "http://ha.example.com:8123", "switch.plug",
-                          buttons.power_vendors.Credentials(token="tok"))]
+                          buttons.vendors.Credentials(token="tok"))]
         assert buttons.get_state(b["id"]) == "on"
 
     def test_a_vendor_failure_is_reported_without_inventing_a_state(self, monkeypatch):
         def fake_toggle(*a, **k):
-            raise buttons.power_vendors.VendorError("The switch needs credentials")
+            raise buttons.vendors.VendorError("The switch needs credentials")
 
-        monkeypatch.setattr(buttons.power_vendors, "toggle", fake_toggle)
+        monkeypatch.setattr(buttons.vendors, "toggle", fake_toggle)
         b = self._ha()
         res = buttons.fire_button(b, _StatePrinter(), user="ralf")
         assert res["ok"] is False and "credentials" in res["error"]
         assert buttons.get_state(b["id"]) is None
 
     def test_an_action_without_a_state_reads_the_switch_back(self, monkeypatch):
-        monkeypatch.setattr(buttons.power_vendors, "toggle",
+        monkeypatch.setattr(buttons.vendors, "toggle",
                             lambda *a, **k: {"state": None, "status": 200})
-        monkeypatch.setattr(buttons.power_vendors, "read_state", lambda *a, **k: "off")
+        monkeypatch.setattr(buttons.vendors, "read_state", lambda *a, **k: "off")
         b = self._ha()
         res = buttons.fire_button(b, _StatePrinter(), user="ralf")
         assert res["state"] == "off"
 
     def test_an_unreadable_switch_falls_back_to_the_optimistic_state(self, monkeypatch):
-        monkeypatch.setattr(buttons.power_vendors, "toggle",
+        monkeypatch.setattr(buttons.vendors, "toggle",
                             lambda *a, **k: {"state": None, "status": 200})
-        monkeypatch.setattr(buttons.power_vendors, "read_state", lambda *a, **k: None)
+        monkeypatch.setattr(buttons.vendors, "read_state", lambda *a, **k: None)
         b = self._ha()
         res = buttons.fire_button(b, _StatePrinter(connected=False), user="ralf")
         assert res["state"] == "on"      # printer off, so the press turned it on
 
     def test_a_vendor_power_button_still_obeys_the_idle_guard(self, monkeypatch):
         called = []
-        monkeypatch.setattr(buttons.power_vendors, "toggle",
+        monkeypatch.setattr(buttons.vendors, "toggle",
                             lambda *a, **k: called.append(1) or {"state": "off", "status": 200})
         b = buttons.add_button("Plug", None, kind="power", placement="p1", when="idle",
                                vendor="home_assistant", base_url="http://ha.example.com",
@@ -863,7 +863,7 @@ class TestWsVendorActions:
             broadcasts.append(msg)
 
         monkeypatch.setattr(state, "broadcast_to_browsers", capture)
-        monkeypatch.setattr(buttons.power_vendors, "read_state", lambda *a, **k: "on")
+        monkeypatch.setattr(buttons.vendors, "read_state", lambda *a, **k: "on")
         ws = await _do("boss", action="save_button", label="Plug", kind="power",
                        placement="a", vendor="home_assistant",
                        base_url="http://ha.example.com:8123", target="switch.plug",
@@ -883,7 +883,7 @@ class TestWsVendorActions:
 
     async def test_saving_a_custom_button_probes_nothing(self, ws_env, monkeypatch):
         called = []
-        monkeypatch.setattr(buttons.power_vendors, "read_state",
+        monkeypatch.setattr(buttons.vendors, "read_state",
                             lambda *a, **k: called.append(1) or "on")
         ws = await _do("boss", action="save_button", label="Hook",
                        url="http://example.com/x")
