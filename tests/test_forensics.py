@@ -120,7 +120,7 @@ def test_exporting_the_recent_timeline_without_a_session():
 
 
 async def test_forensics_receives_bus_lifecycle_events():
-    import channels
+    from notify import channels
 
     forensics.reset()
     channels.wire()                 # startup wiring, not the handler directly

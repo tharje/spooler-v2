@@ -25,7 +25,6 @@ import contextlib
 import json
 import logging
 import math
-import re
 import shutil
 import threading
 import time
@@ -39,7 +38,7 @@ import state
 import stats
 from features import is_enabled
 from persistence import DATA_DIR, _atomic_write
-from gcode import first_value, meta_for_file, planned_time_s, thumbnail_for_file
+from gcode import filament_tools, first_value, meta_for_file, planned_time_s, thumbnail_for_file
 from uploads import UploadError, sanitize_filename
 
 log = logging.getLogger(__name__)
@@ -103,14 +102,7 @@ def _save(jobs: list) -> None:
 def print_info(meta: dict) -> dict:
     """What the start dialog shows for a queued file: time, weight and the filament of each
     tool in the slice ("color_map" as the CC2 reports it for its own files)."""
-    colours = [c.strip() for c in (meta.get("filament_colour") or "").split(";")]
-    types = [t.strip() for t in (meta.get("filament_type") or "").split(";")]
-    grams = meta.get("filament_used_g_tools") or []
-    per_tool = len(grams) == len(colours) and len(grams) > 1
-    tools = [{"t": i, "color": c if re.fullmatch(r"#[0-9A-Fa-f]{6}", c) else "",
-              "name": types[i] if i < len(types) else "",
-              **({"g": grams[i]} if per_tool else {})}      # 0 g: a project filament the slice doesn't use
-             for i, c in enumerate(colours) if c or (i < len(types) and types[i])]
+    tools = filament_tools(meta)
     filament_m = meta.get("filament_used_m")
     if filament_m is None and meta.get("filament_used_mm") is not None:
         filament_m = meta["filament_used_mm"] / 1000
@@ -1297,6 +1289,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         job.get("owner"), run_id, labels, started_by=started_by or None,
         leveling=bool(print_opts.get("leveling")) if isinstance(print_opts, dict) else None)
     ok = False
+    fail_msg = "Could not start the print."
     try:
         if job.get("source") == "printer_file":
             # Already on this printer's own storage -- just start it, nothing to upload.
@@ -1325,6 +1318,7 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
         # leave its job id, owner or labels on the printer for the next print.
         if not ok:
             printer.clear_pending_print()
+            fail_msg = getattr(printer, "start_error", "") or fail_msg
     with _lock:
         jobs = _load()
         for n, j in enumerate(jobs):
