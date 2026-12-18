@@ -23,6 +23,7 @@ from typing import Any
 import os
 import diagnostics
 import state
+import visibility
 from auth import (
     AUTH_ENABLED, BCRYPT_AVAILABLE, SECURE_COOKIES, SESSION_COOKIE,
     _auth_ok, _check_rate_limit, _create_session, _invalidate_session,
@@ -349,8 +350,8 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         visible = self._visible_history_printer_ids()
         if visible is None:
             return history
-        return [e for e in history
-                if not e.get("printer_id") or e["printer_id"] in visible]
+        scope = visibility.PrinterScope(frozenset(visible))
+        return [e for e in history if scope.allows(e.get("printer_id"))]
 
     def _token_printer_scope(self):
         """What a key made in this session may see: "*" when the caller sees
