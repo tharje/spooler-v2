@@ -4,7 +4,9 @@ warnings."""
 
 import asyncio
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -227,6 +229,40 @@ async def test_dispatcher_streams_request_body_and_response_chunks(app, monkeypa
     bodies = [m for m in messages if m["type"] == "http.response.body" and m.get("body")]
     assert b"".join(m["body"] for m in messages if m["type"] == "http.response.body") == b"hello world"
     assert len(bodies) >= 2                     # the two writes stayed separate chunks
+
+
+async def test_long_lived_delegated_requests_do_not_fill_the_default_executor(client, monkeypatch):
+    loop = asyncio.get_running_loop()
+    default = ThreadPoolExecutor(max_workers=2)
+    loop.set_default_executor(default)
+    release = threading.Event()
+    entered = 0
+    entered_all = asyncio.Event()
+    lock = threading.Lock()
+
+    def hold(self):
+        nonlocal entered
+        with lock:
+            entered += 1
+            if entered == 4:
+                loop.call_soon_threadsafe(entered_all.set)
+        release.wait(10)
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    monkeypatch.setattr(http_handler.SPHandler, "do_GET", hold)
+    tasks = [asyncio.create_task(client.get("/api/stream")) for _ in range(4)]
+    try:
+        # Four long-lived delegated requests are more than the two default workers:
+        # they must not occupy the executor the rest of Spooler uses.
+        await asyncio.wait_for(entered_all.wait(), 1)
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 0.5) == "free"
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
+        default.shutdown(wait=True)
 
 
 # ── same-origin WebSocket and old-port warnings ────────────────────────────

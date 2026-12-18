@@ -19,6 +19,7 @@ import ssl
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,12 @@ from notify.push import WEBPUSH_AVAILABLE, get_public_key
 from spoolman import spoolman_ui_url
 
 log = logging.getLogger(__name__)
+
+# Unported paths still run in the old handler's worker threads and include
+# long-lived streams (camera MJPEG). Keep them off the loop's default executor
+# so they cannot starve the rest of Spooler's asyncio.to_thread calls
+# (accounting and ledger saves, login's bcrypt, static pages).
+_DELEGATE_POOL = ThreadPoolExecutor(max_workers=64, thread_name_prefix="http-compat")
 
 # Existing routes still reach the stdlib handler through this module; tests
 # and production both use the same auth predicate.
@@ -649,7 +656,7 @@ async def _delegate(scope: dict, receive: Any, send: Any) -> None:
                 log.debug("[HTTP] response already closed for %s %s: %s: %s",
                           method, raw_path.split("?", 1)[0], type(exc).__name__, exc)
 
-    work_task = asyncio.create_task(asyncio.to_thread(run_handler))
+    work_task = loop.run_in_executor(_DELEGATE_POOL, run_handler)
     try:
         while True:
             kind, payload = await output_queue.get()
