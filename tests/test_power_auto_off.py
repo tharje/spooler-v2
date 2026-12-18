@@ -1,4 +1,4 @@
-"""power.py — auto power-off after a print, once the nozzle has cooled.
+"""power/ — auto power-off after a print, once the nozzle has cooled.
 
 The clock is a plain counter: every wait in the channel reads power._now(),
 so these tests move time instead of sleeping.
@@ -153,7 +153,7 @@ async def test_a_hot_nozzle_never_starts_the_delay():
 
 async def test_the_switch_goes_off_after_the_delay(monkeypatch):
     calls = []
-    monkeypatch.setattr(power.power_vendors, "turn_off",
+    monkeypatch.setattr(power.vendors, "turn_off",
                         lambda vendor, base, target, creds: calls.append((vendor, target)) or {"state": "off", "status": 200})
     b = _button()
     await _end()
@@ -173,7 +173,7 @@ async def test_the_switch_goes_off_after_the_delay(monkeypatch):
 
 async def test_the_switch_goes_off_exactly_once(monkeypatch):
     calls = []
-    monkeypatch.setattr(power.power_vendors, "turn_off",
+    monkeypatch.setattr(power.vendors, "turn_off",
                         lambda *a: calls.append(1) or {"state": "off", "status": 200})
     _button()
     await _end()
@@ -271,10 +271,10 @@ async def test_a_failed_switch_off_retries_a_minute_later(monkeypatch):
     def flaky(*a):
         calls.append(1)
         if len(calls) == 1:
-            raise power.power_vendors.VendorError("The switch needs credentials")
+            raise power.vendors.VendorError("The switch needs credentials")
         return {"state": "off", "status": 200}
 
-    monkeypatch.setattr(power.power_vendors, "turn_off", flaky)
+    monkeypatch.setattr(power.vendors, "turn_off", flaky)
     b = _button()
     await _end()
     await _status(nozzle_temp=40)
@@ -292,8 +292,8 @@ async def test_a_failed_switch_off_retries_a_minute_later(monkeypatch):
 
 
 async def test_three_failures_give_up_and_leave_the_state_alone(monkeypatch):
-    monkeypatch.setattr(power.power_vendors, "turn_off",
-                        lambda *a: (_ for _ in ()).throw(power.power_vendors.VendorError("nope")))
+    monkeypatch.setattr(power.vendors, "turn_off",
+                        lambda *a: (_ for _ in ()).throw(power.vendors.VendorError("nope")))
     b = _button()
     buttons.set_state(b["id"], "on")
     await _end()
@@ -314,7 +314,7 @@ async def test_three_failures_give_up_and_leave_the_state_alone(monkeypatch):
 async def test_startup_complete_reads_the_switches(monkeypatch):
     """Startup work is a subscription, not a call-out from server.py."""
     reads = []
-    monkeypatch.setattr(power.power_vendors, "read_state",
+    monkeypatch.setattr(power.vendors, "read_state",
                         lambda *a: reads.append(a) or "off")
     import channels
     channels.wire()
@@ -351,7 +351,7 @@ async def test_startup_reads_every_vendor_switch(monkeypatch):
         reads.append((vendor, target))
         return "on"
 
-    monkeypatch.setattr(power.power_vendors, "read_state", fake_read)
+    monkeypatch.setattr(power.vendors, "read_state", fake_read)
     b = _button()
     buttons.add_button("Hook", "http://example.com/x", placement=PID)   # custom: skipped
     await power.refresh_states()
@@ -361,7 +361,7 @@ async def test_startup_reads_every_vendor_switch(monkeypatch):
 
 
 async def test_startup_leaves_the_state_unknown_when_the_switch_is_silent(monkeypatch):
-    monkeypatch.setattr(power.power_vendors, "read_state", lambda *a: None)
+    monkeypatch.setattr(power.vendors, "read_state", lambda *a: None)
     b = _button()
     await power.refresh_states()
     assert buttons.get_state(b["id"]) is None
@@ -369,8 +369,8 @@ async def test_startup_leaves_the_state_unknown_when_the_switch_is_silent(monkey
 
 async def test_startup_survives_an_unreachable_switch(monkeypatch):
     def boom(*a):
-        raise power.power_vendors.VendorError("Could not reach the switch")
-    monkeypatch.setattr(power.power_vendors, "read_state", boom)
+        raise power.vendors.VendorError("Could not reach the switch")
+    monkeypatch.setattr(power.vendors, "read_state", boom)
     b = _button()
     await power.refresh_states()          # must not raise
     assert buttons.get_state(b["id"]) is None
