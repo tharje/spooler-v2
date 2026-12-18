@@ -23,11 +23,11 @@ import users
 from backup import list_auto_backups
 from features import describe_all as describe_all_features, is_enabled
 from persistence import DATA_DIR, load_history
-from notify.push import load_notif_settings
 from spoolman import get_spoolman_db, get_spoolman_url
 import http_common
 from http_external import ExternalRoutesMixin
 from http_proxy import ProxyMixin
+from http_forensics import ForensicsMixin
 from http_admin import AdminMixin
 from http_requests import RequestsMixin
 from http_moonraker import MoonrakerMixin
@@ -105,7 +105,7 @@ def ensure_ssl_cert() -> bool:
         return False
 
 
-class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, MoonrakerMixin, SimpleHTTPRequestHandler):
+class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, RequestsMixin, MoonrakerMixin, SimpleHTTPRequestHandler):
     """Serve the frontend (web/build) and handle /api/ calls."""
 
     def __init__(self, *args, **kwargs):
@@ -165,7 +165,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         """The camera and snapshot reads' login check: a browser session as
         before, or an API key with `view` as the Basic password (#149). Sends
         the refusal and returns False otherwise."""
-        reader = auth.camera_reader(self)
+        reader = auth.camera_reader(self, keys_on=is_enabled("external_api"))
         if reader.kind == "refused":
             if reader.status == 429:
                 self._json({"error": "Too many failed attempts, try again later"}, 429)
@@ -333,10 +333,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         if self.path == "/api/notification-settings":
             if not self._check_auth():
                 return
-            if not is_enabled("notifications"):
-                self._json({"error": "feature_disabled", "feature": "notifications"}, 403)
-                return
-            self._json(load_notif_settings())
+            self._handle_notification_settings_get()
             return
 
         if not self._check_auth():
@@ -408,6 +405,14 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
                     self._handle_plugin_settings_get(urllib.parse.unquote(rest))
         elif self.path.split("?")[0] == "/api/diagnostics":
             self._handle_diagnostics()
+        elif self.path.split("?")[0] == "/api/forensics":
+            self._handle_forensics_status()
+        elif self.path.split("?")[0] == "/api/forensics/recent":
+            self._handle_forensics_recent()
+        elif self.path.split("?")[0] == "/api/forensics/export":
+            self._handle_forensics_export()
+        elif self.path.split("?")[0].startswith("/api/forensics/captures/"):
+            self._handle_forensics_capture_get()
         elif self.path == "/api/integrations":
             if self._require("settings.manage"):
                 self._json({
@@ -523,6 +528,15 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             return
         plugin_settings = self.path.split("?")[0]
         if (plugin_settings.startswith("/api/plugins/")
+                and plugin_settings.endswith("/notify")):
+            if self._require("settings.manage"):
+                rest = plugin_settings[len("/api/plugins/"):-len("/notify")]
+                if "/" in rest or not rest:
+                    self._json({"error": "Not found"}, 404)
+                else:
+                    self._handle_plugin_notify_patch(urllib.parse.unquote(rest))
+            return
+        if (plugin_settings.startswith("/api/plugins/")
                 and plugin_settings.endswith("/settings")):
             if self._require("settings.manage"):
                 rest = plugin_settings[len("/api/plugins/"):-len("/settings")]
@@ -579,6 +593,12 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
                 return
             push._save_subs()
             self._json({"ok": True})
+            return
+        if self.path.startswith("/api/forensics/captures/"):
+            self._handle_forensics_capture_delete()
+            return
+        if self.path.startswith("/api/forensics/sessions/"):
+            self._handle_forensics_delete()
             return
         if self.path.startswith("/api/spoolman-ledger/"):
             if self._require("filament.manage"):
@@ -668,6 +688,12 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
             self._handle_push_subscribe()
         elif self.path == "/api/push-unsubscribe":
             self._handle_push_unsubscribe()
+        elif self.path.split("?")[0] == "/api/forensics/start":
+            self._handle_forensics_start()
+        elif self.path.split("?")[0] == "/api/forensics/stop":
+            self._handle_forensics_stop()
+        elif self.path.split("?")[0] == "/api/forensics/captures/enabled":
+            self._handle_forensics_captures_enabled()
         elif self.path == "/api/notification-settings":
             # The shared settings (thresholds, photos, shared channels' events).
             if self._require("settings.manage"):

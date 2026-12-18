@@ -101,12 +101,30 @@ class AdminMixin(HandlerBase):
         self._json({"ok": True})
 
     @requires_feature("notifications")
+    def _handle_notification_settings_get(self):
+        data = dict(push.load_notif_settings())
+        data["plugin_notifications"] = plugin_host.host.notify_metadata(shared=True)
+        self._json(data)
+
+    @requires_feature("notifications")
     def _handle_notif_settings(self):
         try:
             s = json.loads(self._read_body() or b"{}")
         except Exception:
             self._json({"error": "Bad request"}, 400)
             return
+        if not isinstance(s, dict):
+            self._json({"error": "Expected a JSON object"}, 400)
+            return
+        s = dict(s)
+        # Metadata the GET includes for the admin form, never stored as a setting.
+        s.pop("plugin_notifications", None)
+        existing = push.load_notif_settings()
+        # An older page only submits the core events; keep plugin settings it
+        # does not know about, while an explicit plugin key in `s` updates it.
+        for key, value in existing.items():
+            if key.startswith(notify.PLUGIN_EVENT_PREFIX) and key not in s:
+                s[key] = value
         save_notif_settings(s)
         self._json({"ok": True})
 
@@ -115,14 +133,19 @@ class AdminMixin(HandlerBase):
         user = current_user(self)
         own = push.user_event_choices(user) if user else None
         shared = push.load_notif_settings()
-        keys = sorted(set(notify.EVENT_SETTING.values()))
+        keys = sorted(set(notify.EVENT_SETTING.values()) | self._plugin_notification_events())
         self._json({
             "user": user,
             "custom": own is not None,
             # What this user's devices get now: their own choices, or the shared ones.
             "events": {k: push.user_wants(user, k, shared) for k in keys} if user else
                       {k: bool((shared.get(k) or {}).get("enabled")) for k in keys},
+            "plugin_notifications": plugin_host.host.notify_metadata(user=user),
         })
+
+    def _plugin_notification_events(self) -> set[str]:
+        return {t["event"] for p in plugin_host.host.notify_metadata()
+                for t in p["templates"]}
 
     @requires_feature("notifications")
     def _handle_my_notifications_set(self):
@@ -137,11 +160,14 @@ class AdminMixin(HandlerBase):
         except Exception:
             self._json({"error": "Bad request"}, 400)
             return
+        if not isinstance(body, dict):
+            self._json({"error": "Expected a JSON object"}, 400)
+            return
         events = body.get("events")
         if events is not None and not isinstance(events, dict):
             self._json({"error": "events must be an object"}, 400)
             return
-        valid = set(notify.EVENT_SETTING.values())
+        valid = set(notify.EVENT_SETTING.values()) | self._plugin_notification_events()
         push.save_user_event_choices(user, None if events is None else
                                      {k: bool(v) for k, v in events.items() if k in valid})
         self._json({"ok": True})
@@ -406,7 +432,7 @@ class AdminMixin(HandlerBase):
 
     @requires_feature("job_queue")
     def _handle_queue_upload(self):
-        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=&note=&project=&reference=&due=
+        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=&note=&project=&reference=&due=&not_before=&finish_by=
         with the raw file as the request body -- same streaming pattern as
         _handle_upload, but the file goes into the queue instead of straight
         to a printer."""
@@ -423,7 +449,8 @@ class AdminMixin(HandlerBase):
                 self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
                 return
             requirements = {k: params.get(k, [""])[0] for k in
-                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority", "note", "project", "reference", "due")}
+                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority", "note", "project", "reference", "due",
+                              "not_before", "finish_by")}
             pid = (requirements.get("printer_id") or "").strip()
             if pid and not self._can_see_printer(pid):
                 self._json({"error": "Printer not found"}, 404)
@@ -465,7 +492,7 @@ class AdminMixin(HandlerBase):
 
     @requires_feature("job_queue")
     def _handle_queue_update(self):
-        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?, reference?, result: "ok"|"failed"|null?}"""
+        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?, reference?, result: "ok"|"failed"|null?, not_before?, finish_by?}"""
         job_id = urllib.parse.unquote(self.path[len("/api/queue/"):])
         try:
             changes = json.loads(self._read_body() or b"{}")
@@ -587,7 +614,7 @@ class AdminMixin(HandlerBase):
         """Authorise cancelling/removing a queued job by its owner. Reordering or
         re-prioritising (not cancelling) needs the general queue.manage permission;
         cancelling needs job.cancel_own (for your own) or job.cancel_any. Writing
-        the job's note, project, reference or result (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
+        the job's note, project, reference, result or time bounds (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
         error response and returns False when not allowed. No-ops (returns True)
         when login is off or the request carries no identity (single-admin/tests)."""
         from auth import AUTH_ENABLED
@@ -645,7 +672,9 @@ class AdminMixin(HandlerBase):
     def _plugin_error(self, exc: Exception, code: int = 400):
         from plugins import data as plugin_data
         from plugins import manifest as plugin_manifest
-        if isinstance(exc, (plugin_data.PluginDataError, plugin_manifest.PluginError)):
+        from plugins import notifications as plugin_notifications
+        if isinstance(exc, (plugin_data.PluginDataError, plugin_manifest.PluginError,
+                            plugin_notifications.NotifyError)):
             self._json({"error": str(exc)}, code)
         else:
             log.error("[Plugins] request failed: %s", diagnostics.redact(str(exc)),
@@ -705,6 +734,22 @@ class AdminMixin(HandlerBase):
             self._plugin_error(e)
         else:
             self._json({"ok": True, "changed": changed, "settings": view})
+
+    def _handle_plugin_notify_patch(self, plugin_id: str):
+        body = self._plugin_json_body()
+        if body is None:
+            return
+        if set(body) != {"enabled"} or not isinstance(body.get("enabled"), bool):
+            self._json({"error": 'Expected {"enabled": true or false}'}, 400)
+            return
+        try:
+            enabled = plugin_host.host.set_notify_consent(plugin_id, body["enabled"])
+        except plugin_host.PluginNotFound:
+            self._json({"error": "Plugin not found"}, 404)
+        except Exception as e:
+            self._plugin_error(e)
+        else:
+            self._json({"ok": True, "plugin_id": plugin_id, "enabled": enabled})
 
     def _handle_plugin_action(self, plugin_id: str, action_key: str):
         body = self._plugin_json_body()

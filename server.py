@@ -68,8 +68,8 @@ import logs
 import uploads
 from plugins import host as plugin_host
 from backup import check_startup_backup, daily_backup_loop
-from persistence import (DATA_DIR, cleanup_orphan_snapshots, load_printers, load_tray_map,
-                         migrate_history_ids, open_store)
+from persistence import (DATA_DIR, cleanup_orphan_snapshots, current_version, load_printers,
+                         load_tray_map, migrate_history_ids, open_store, version_channel)
 import printaccount
 import prints
 import transport
@@ -151,6 +151,8 @@ async def _service_daily() -> None:
 async def main() -> None:
     diagnostics.install_log_capture()
     logs.setup()
+    version, channel = current_version(), version_channel()
+    logs.log_startup(version, channel)
     if ws_serve is None:
         print("\n[ERROR] Please install the 'websockets' package first.")
         print("  python3 -m venv venv && . venv/bin/activate && pip install websockets")
@@ -290,7 +292,9 @@ async def main() -> None:
         servers = [http_server] + ([https_server] if https_server else [])
         server_tasks = [asyncio.create_task(s.serve()) for s in servers]
         print("\n" + "─" * 50)
-        print("  Spooler is running!")
+        print(f"  Spooler {version} is running!")
+        if channel:
+            print(f"  Unreleased {channel} build — not a release; for testing only.")
         print(f"  HTTP:  http://localhost:{HTTP_PORT}")
         if HTTPS_ENABLED:
             print(f"  HTTPS: https://localhost:{HTTPS_PORT}  ← use this for PWA")

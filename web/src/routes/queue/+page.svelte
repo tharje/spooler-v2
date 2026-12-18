@@ -25,7 +25,7 @@
 	import Board from './Board.svelte';
 	import { inboxRequests, inboxWhat, linkableJobs } from '#lib/spooler/requests.js';
 	import {
-		PRIORITIES, dueFromInput, projectsByState, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule
+		PRIORITIES, timeFromInput, projectsByState, finishAt, jobMaterials, listSections, printerName, queueFiltered, queueLength, queueProjects, queueSchedule, timeBoundsText
 	} from '#lib/spooler/queue.js';
 	import type { PrintRequest, QueueJob } from '#lib/spooler/types.js';
 
@@ -88,7 +88,8 @@
 
 	// ── Add to queue ──
 
-	let q = $state({ printer_type: '', printer_id: '', material: '', colour: '', quantity: '1', priority: '0', due: '', project: '', reference: '', note: '' });
+	let q = $state({ printer_type: '', printer_id: '', material: '', colour: '', quantity: '1', priority: '0', due: '', not_before: '', finish_by: '', project: '', reference: '', note: '' });
+	const qTimes = $derived(timeBoundsText(timeFromInput(q.not_before), timeFromInput(q.finish_by), live.now));
 	let upload = $state<{ pct: number; text: string; failed: boolean } | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
 	let dragOver = $state(false);
@@ -99,7 +100,7 @@
 		if (upload && !upload.failed && upload.pct < 100) return;
 		if (!GCODE.test(file.name)) return toast.error('Only .gcode files can go in the queue');
 		ui.addOpen = true; // show the progress while it uploads
-		const params = new URLSearchParams({ name: file.name, ...q, due: String(dueFromInput(q.due) ?? '') });
+		const params = new URLSearchParams({ name: file.name, ...q, due: String(timeFromInput(q.due) ?? ''), not_before: String(timeFromInput(q.not_before) ?? ''), finish_by: String(timeFromInput(q.finish_by) ?? '') });
 		const xhr = new XMLHttpRequest();
 		xhr.open('POST', `/api/queue/upload?${params}`);
 		xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -118,7 +119,7 @@
 			}
 			if (xhr.status === 200 && body.ok) {
 				upload = { pct: 100, text: 'Added to queue', failed: false };
-				q.note = q.reference = q.due = '';
+				q.note = q.reference = q.due = q.not_before = q.finish_by = '';
 				toast(`Added to queue: ${file.name}`);
 				live.loadQueue();
 			} else upload = { pct: 100, text: body.error || `Could not add to the queue (HTTP ${xhr.status})`, failed: true };
@@ -205,10 +206,13 @@
 						</Select.Root>
 					</div>
 					<div class="grid gap-1"><Label for="q-due" class="text-xs">Due</Label><Input id="q-due" type="datetime-local" title="With a due date the priority is set from it" bind:value={q.due} /></div>
+					<div class="grid gap-1"><Label for="q-not-before" class="text-xs">Not before</Label><Input id="q-not-before" type="datetime-local" title="The queue won't hand this job to a printer before this time" bind:value={q.not_before} /></div>
+					<div class="grid gap-1"><Label for="q-finish-by" class="text-xs">Finish by</Label><Input id="q-finish-by" type="datetime-local" title="The queue waits until the latest start for this finish time" bind:value={q.finish_by} /></div>
 					<div class="grid gap-1"><Label for="q-project" class="text-xs">Project</Label><Input id="q-project" maxlength={40} list="queue-projects" placeholder="e.g. Calibration" bind:value={q.project} /></div>
 					<div class="grid gap-1"><Label for="q-reference" class="text-xs">Reference no.</Label><Input id="q-reference" maxlength={40} placeholder="Optional" bind:value={q.reference} /></div>
 					<div class="col-span-full grid gap-1"><Label for="q-note" class="text-xs">Note</Label><Textarea id="q-note" maxlength={500} rows={2} placeholder="Optional, e.g. start after the flow test" bind:value={q.note} /></div>
 				</div>
+				{#if qTimes}<p class="text-muted-foreground text-xs">Queue time: {qTimes}</p>{/if}
 				{#if upload}
 					<div class="flex items-center gap-3 text-xs">
 						<Progress value={upload.pct} max={100} class="h-1.5 flex-1" aria-label="Upload" />

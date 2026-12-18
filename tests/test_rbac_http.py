@@ -228,6 +228,24 @@ def test_the_owner_may_write_their_jobs_note_but_not_someone_elses(people, monke
     assert status == 200
 
 
+def test_the_owner_may_set_their_jobs_time_bounds_but_not_someone_elses(people, monkeypatch):
+    import features
+    monkeypatch.setattr(features, "is_enabled", lambda *_: True)
+    written = []
+    owner = {"job1": "kid"}
+    monkeypatch.setattr(job_queue, "get_job", lambda jid: _fake_job(owner["job1"]))
+    monkeypatch.setattr(job_queue, "update_job", lambda jid, ch: written.append(ch) or _fake_job("kid"))
+
+    bounds = {"not_before": 2000000000, "finish_by": 2000003600}
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], bounds)
+    assert status == 200 and written == [bounds]
+    owner["job1"] = "boss"
+    status, _ = _call("PATCH", "/api/queue/job1", people["kid"], {"finish_by": 2000007200})
+    assert status == 403 and len(written) == 1
+    status, _ = _call("PATCH", "/api/queue/job1", people["boss"], {"finish_by": 2000007200})
+    assert status == 200
+
+
 def test_the_owner_may_set_their_jobs_project_and_note_together(people, monkeypatch):
     import features
     monkeypatch.setattr(features, "is_enabled", lambda *_: True)

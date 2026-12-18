@@ -44,6 +44,24 @@ def current_version() -> str:
     except Exception:
         return "unknown"
 
+
+def version_channel() -> str | None:
+    """The channel of a beta/dev test image ("beta" or "dev"), else None.
+
+    beta.yml sets SPOOLER_VERSION=<changelog version>+<channel>.<short sha>.
+    A release image leaves SPOOLER_VERSION unset, so this is None there.
+    """
+    marker = os.getenv("SPOOLER_VERSION", "").strip()
+    if not marker:
+        return None
+    _, sep, meta = marker.partition("+")
+    if not sep:
+        return None
+    channel, dot, _ = meta.partition(".")
+    if not dot or channel not in ("beta", "dev"):
+        return None
+    return channel
+
 # Set SPOOLER_DEBUG_RAW=1 to dump every raw printer message to RAW_DIR, one
 # newline-delimited JSON file per printer. Used to collect real fixtures from
 # a printer owner's hardware for tests/fixtures/ — never enabled by default,
@@ -277,6 +295,10 @@ def add_ledger_entry(entry: dict) -> bool:
 
 def save_ledger_entry(entry: dict) -> None:
     get_store().save_ledger_entry(entry)
+
+
+def replace_ledger_entry(old: dict, new: dict) -> None:
+    get_store().replace_ledger_entry(old, new)
 
 
 def get_ledger_entry(entry_id: str) -> dict | None:

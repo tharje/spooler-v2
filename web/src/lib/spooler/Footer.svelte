@@ -17,6 +17,7 @@
 	let moved = $state('');
 	// The server's own version: a beta image says 2.5.0+beta.<sha> where changelog.json says 2.5.0 (#293).
 	let running = $state('');
+	let channel = $state('');
 	let loginOff = $state(false);
 	let showChangelog = $state(false);
 	let showReport = $state(false);
@@ -27,11 +28,13 @@
 		if (Array.isArray(cl)) changelog = cl;
 		update = up?.update ?? null;
 		running = typeof up?.version === 'string' ? up.version : '';
+		channel = typeof up?.channel === 'string' ? up.channel : '';
 		moved = movedText(up?.moved);
 		loginOff = sec?.auth_enabled === false;
 	});
 
 	const version = $derived(running || changelog[0]?.version || '');
+	const unreleased = $derived(channel === 'beta' || channel === 'dev');
 	const releaseUrl = $derived(update?.url && /^https:\/\/github\.com\//.test(update.url) ? update.url : RELEASES_URL);
 	async function skip() {
 		if (!update) return;
@@ -44,6 +47,11 @@
 <div class="mt-auto pt-8"></div>
 <footer class="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-xs">
 	<span class="font-medium">Spooler v2</span>
+	{#if unreleased}
+		<span class="flex items-center gap-1 text-warning" role="status" title="This image was built from the {channel} branch, not a release. Expect unfinished changes; report problems on GitHub.">
+			<TriangleAlert class="size-3.5 shrink-0" />Unreleased {channel} build
+		</span>
+	{/if}
 	{#if loginOff}
 		<span class="flex items-center gap-1 text-warning" title="Login is switched off (AUTH_ENABLED=false): anyone on your network can use Spooler, including features that need login.">
 			<TriangleAlert class="size-3.5" />Login is off

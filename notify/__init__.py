@@ -24,6 +24,10 @@ from .push import load_notif_settings
 
 log = logging.getLogger(__name__)
 
+#: Every plugin notification uses this event key and its own shared/user
+#: preference key: `plugin.<plugin_id>.<template_id>`.
+PLUGIN_EVENT_PREFIX = "plugin."
+
 # event -> key in notification_settings.json that switches it on/off
 EVENT_SETTING = {
     "print_started":   "started",
@@ -214,10 +218,26 @@ class Notification:
     audience: str = ""
     # Only this user's devices get it (notify_user). "" = everyone who wants it.
     only_user: str = ""
+    # Plugin notifications (#144 §8): the producing plugin and its template id.
+    plugin_id: str = ""
+    template: str = ""
+
+
+def setting_key(event: str) -> str | None:
+    """The notification_settings.json/preference key for an event.
+
+    Core events map through EVENT_SETTING; plugin events are their own key."""
+    if event.startswith(PLUGIN_EVENT_PREFIX):
+        return event
+    return EVENT_SETTING.get(event)
+
+
+def is_plugin_event(event: str) -> bool:
+    return event.startswith(PLUGIN_EVENT_PREFIX)
 
 
 def event_settings(event: str) -> dict:
-    key = EVENT_SETTING.get(event)
+    key = setting_key(event)
     return (load_notif_settings().get(key) or {}) if key else {}
 
 
@@ -235,8 +255,40 @@ def key_wanted(key: str) -> bool:
 def is_event_on(event: str) -> bool:
     """Cheap pre-check (before a camera picture is taken): master switch on and
     someone wants this event. Doesn't touch the spam guard."""
-    key = EVENT_SETTING.get(event)
+    key = setting_key(event)
     return is_enabled("notifications") and key is not None and key_wanted(key)
+
+
+def _selected_channels(n: Notification, shared: dict | None = None) -> list:
+    """The channels `notify()` would send `n` to, without queueing it."""
+    if shared is None:
+        shared = load_notif_settings()
+    channels = notifiers.active_channels()
+    if n.event != "test" and not _shared_on_with(n.event, shared):
+        # Only some users' own choices want it: just their devices and channels.
+        channels = [c for c in channels if c == "webpush"]
+    if n.event != "test":
+        channels = channels + _user_channels(n)
+    return channels
+
+
+def has_delivery_target(n: Notification) -> bool:
+    """Whether at least one active channel and recipient would get `n`."""
+    if not is_enabled("notifications"):
+        return False
+    key = setting_key(n.event)
+    if not key or not key_wanted(key):
+        return False
+    shared = load_notif_settings()
+    selected = _selected_channels(n, shared)
+    if any(channel != "webpush" for channel in selected):
+        return True
+    return "webpush" in selected and push.has_matching_push(key, n.printer_id, shared)
+
+
+def _shared_on_with(event: str, shared: dict) -> bool:
+    key = setting_key(event)
+    return bool((shared.get(key) or {}).get("enabled")) if key else False
 
 
 def wants_image(event: str) -> bool:
@@ -250,7 +302,8 @@ def should_send(n: Notification) -> bool:
     if n.event != "test" and not is_event_on(n.event):
         log.debug("[Notify] %s suppressed: the event is switched off", n.event)
         return False
-    if n.event not in ALWAYS_SEND:
+    if (n.event != "test" and not is_plugin_event(n.event)
+            and n.event not in ALWAYS_SEND):
         key = (n.printer_id, n.event)
         now = time.monotonic()
         with _lock:
@@ -284,7 +337,7 @@ def _user_channels(n: Notification) -> list:
     may see the printer and is still allowed to have own channels."""
     from . import user_channels
     import users
-    key = EVENT_SETTING.get(n.event)
+    key = setting_key(n.event)
     shared = load_notif_settings()
     out = []
     for user in user_channels.users_with_channels():
@@ -303,12 +356,7 @@ def notify(n: Notification) -> bool:
     out (or nothing is listening), True when it was handed to the worker."""
     if not should_send(n):
         return False
-    channels = notifiers.active_channels()
-    if n.event != "test" and not shared_on(n.event):
-        # Only some users' own choices want it: just their devices and channels.
-        channels = [c for c in channels if c == "webpush"]
-    if n.event != "test":
-        channels = channels + _user_channels(n)
+    channels = _selected_channels(n)
     if not channels:
         return False
     names = [c[0] if isinstance(c, tuple) else c for c in channels]

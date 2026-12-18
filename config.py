@@ -83,6 +83,10 @@ FIELDS: dict = {
         key="spoolman.external_url", label="Spoolman URL for the browser (optional)", type="url", default="",
         schemes=("http", "https"), env="SPOOLMAN_EXTERNAL_URL",
     ),
+    "spoolman.deduct_every_g": Field(
+        key="spoolman.deduct_every_g", label="Deduct during a print every N grams (0 = only on a spool change)",
+        type="int", default=10,
+    ),
     "slicer.url": Field(
         key="slicer.url", label="Slicer URL", type="url", default="", schemes=("http", "https"),
     ),
@@ -142,6 +146,11 @@ FIELDS: dict = {
     "control.idle_heater_min": Field(
         key="control.idle_heater_min", label="Idle guard: minutes before unused heaters turn off (0 = off)",
         type="int", default=30,
+    ),
+    "notify.plugin_per_hour": Field(
+        key="notify.plugin_per_hour",
+        label="Plugin notifications: maximum per hour (admin ceiling)",
+        type="int", default=60,
     ),
     "backup.interval_days": Field(
         key="backup.interval_days", label="Automatic backup interval (days)", type="int",

@@ -67,6 +67,14 @@ def setup(level: str | None = None) -> None:
     logging.getLogger("urllib3").setLevel(max(root.level, logging.WARNING))
 
 
+def log_startup(version: str, channel: str | None = None) -> None:
+    """Log the running version and, for a beta/dev image, that it is not a release."""
+    log = logging.getLogger("spooler.startup")
+    log.info(f"[Startup] Spooler {version}")
+    if channel:
+        log.warning(f"[Startup] Unreleased {channel} build {version} — not a release; for testing only.")
+
+
 def reset() -> None:
     """Remove the console handler (used by the test fixture to leave the root
     logger as it found it)."""

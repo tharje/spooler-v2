@@ -1,10 +1,11 @@
 """The plugin host: discovery, ordering, loading, dispatch and lifecycle.
 
-The #144 contract through §7 and §6: the host owns everything the draft says
-the core owns: who is loaded, what state it is in, when a handler runs, how
-long it may take, when it is disabled, and when it is suspended. Settings,
-secrets, storage, UI slots and actions live here; notifications (`[notify]`)
-and HTTP routes are reviewed separately.
+The #144 contract through §8: the host owns everything the draft says the
+core owns: who is loaded, what state it is in, when a handler runs, how long
+it may take, when it is disabled, and when it is suspended. Settings, secrets,
+storage, UI slots, actions and notifications live here; HTTP routes belong to
+the transport work (#184). Notifications (`[notify]`) admission, consent and
+rate limits live in `plugins/notifications.py`.
 """
 
 from __future__ import annotations
@@ -34,10 +35,13 @@ import users
 from . import checks
 from . import data as data_mod
 from . import manifest as manifest_mod
+from . import notifications as notifications_mod
 from . import signals
 from . import ui as ui_mod
 
 log = logging.getLogger(__name__)
+
+NotifyError = notifications_mod.NotifyError
 
 #: The draft's §2: setup/install/upgrade/start get 10 s, everything else 5 s.
 LONG_TIMEOUT_S = 10.0
@@ -222,6 +226,7 @@ class PluginHost:
         self.ui = ui_mod.UIRegistry()
         self._ui_broadcast_pending = False
         self._ui_card_signatures: dict[str, tuple] = {}
+        self.notifications = notifications_mod.PluginNotifications(self)
 
     # ── loading ──────────────────────────────────────────────────────────────
 
@@ -235,6 +240,8 @@ class PluginHost:
         A broken plugin is recorded in `errors` (and shows as failed); it never
         stops the others from loading.
         """
+        for plugin_id in list(self.plugins):
+            self.notifications.forget(plugin_id)
         self.plugins.clear()
         self.errors.clear()
         self.ui.clear_all()
@@ -306,7 +313,7 @@ class PluginHost:
             if not path.is_dir() or path.name.startswith("."):
                 continue
             try:
-                m = manifest_mod.load(path)
+                m = manifest_mod.load(path, notify_ceiling=notifications_mod.notify_ceiling())
             except manifest_mod.PluginError as e:
                 self._record_failure(path, str(e))
                 log.warning("[Plugins] %s", e)
@@ -371,6 +378,7 @@ class PluginHost:
     async def _load_one(self, m: manifest_mod.Manifest,
                         previous_version: object = ...) -> LoadedPlugin:
         loaded = LoadedPlugin(manifest=m)
+        self.notifications.reset_plugin(m.id)
         in_lifecycle = False
         try:
             module, marker = await asyncio.to_thread(_prepare_plugin, m)
@@ -416,6 +424,7 @@ class PluginHost:
             already_recorded = loaded.state in (DISABLED, FAILED)
             loaded.state = DISABLED if in_lifecycle else FAILED
             loaded.error = loaded.error or f"{type(e).__name__}: {e}"
+            self.notifications.forget(m.id)
             self._cancel_tasks(loaded)
             self._clear_plugin_ui(m.id)
             self.plugins[m.id] = loaded
@@ -431,7 +440,7 @@ class PluginHost:
 
     def validate_manifest(self, directory: Path) -> manifest_mod.Manifest:
         """The startup loader's manifest and import checks, without loading."""
-        m = manifest_mod.load(directory)
+        m = manifest_mod.load(directory, notify_ceiling=notifications_mod.notify_ceiling())
         _refuse_forbidden_imports(m)
         return m
 
@@ -515,6 +524,7 @@ class PluginHost:
         if loaded is None:
             return
         loaded.stopping = True
+        self.notifications.forget(plugin_id)
         await self._cancel_and_wait_calls(loaded)
         await self._drain_tasks(loaded)
         self._drop_plugin_ui(loaded)
@@ -799,6 +809,7 @@ class PluginHost:
                                 timeout=self.short_timeout)
         self._cancel_tasks(loaded)
         self._drop_plugin_ui(loaded)
+        self.notifications.forget(loaded.id)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -807,6 +818,7 @@ class PluginHost:
         if loaded is None or loaded.state in (STOPPED, DISABLED, FAILED):
             return
         loaded.stopping = True
+        self.notifications.drop_pending(plugin_id)
         try:
             await self._run_control(loaded, "lifecycle:stop", {}, timeout=self.short_timeout)
             await self._cancel_and_wait_calls(loaded)
@@ -826,6 +838,7 @@ class PluginHost:
         loaded.suspended_reason = reason
         if loaded.core is not None:
             loaded.core._suspended = True
+        self.notifications.drop_pending(plugin_id)
         await self._run_control(loaded, "lifecycle:suspend", {"reason": reason},
                                 timeout=self.short_timeout)
         await self._drain_tasks(loaded)
@@ -866,6 +879,8 @@ class PluginHost:
             await self.stop(plugin_id)
         await self._run_control(loaded, "lifecycle:uninstall", {}, timeout=self.short_timeout)
         self._drop_plugin_ui(loaded)
+        self.notifications.forget(plugin_id)
+        notifications_mod.clear_consent(plugin_id)
         self.plugins.pop(plugin_id, None)
         # A removed plugin is not a refusal; leave no stale status behind.
         self.errors = [(path, message) for path, message in self.errors
@@ -950,8 +965,50 @@ class PluginHost:
             "state": str(loaded.state),
             "error": _without_path(loaded.error, loaded.manifest.directory)
             if loaded.error else None,
+            "notify": self.notify_view(loaded),
         })
         return view
+
+    def notify_view(self, loaded: LoadedPlugin) -> dict | None:
+        """A plugin's notification declaration and consent state, or None."""
+        spec = loaded.manifest.notify
+        if spec is None:
+            return None
+        return {
+            "enabled": notifications_mod.is_consented(loaded.id),
+            "burst": spec.burst,
+            "per_hour": spec.per_hour,
+            "templates": [
+                {
+                    "id": template.id,
+                    "event": notifications_mod.event_key(loaded.id, template.id),
+                    "label": template.label,
+                    "description": template.description,
+                    "priority": template.priority,
+                }
+                for template in spec.templates
+            ],
+        }
+
+    def set_notify_consent(self, plugin_id: str, enabled: bool) -> bool:
+        """Admin consent for a plugin's notifications (PATCH .../notify)."""
+        loaded = self.plugins.get(plugin_id)
+        if loaded is None:
+            raise PluginNotFound(plugin_id)
+        spec = loaded.manifest.notify
+        if spec is None:
+            raise notifications_mod.NotifyError(
+                f"plugin {plugin_id!r} declares no [notify] templates")
+        value = notifications_mod.set_consent(plugin_id, bool(enabled), spec)
+        if not value:
+            self.notifications.drop_pending(plugin_id)
+        return value
+
+    def notify_metadata(self, *, user: str | None = None,
+                        shared: bool = False) -> list[dict]:
+        """Plugin notification templates for the notifications settings pages."""
+        return notifications_mod.describe_plugins(
+            self.plugins.values(), user=user, shared=shared)
 
     def patch_settings(self, plugin_id: str, values: dict, clear=(),
                        *, notify: bool = True) -> list[str]:
@@ -1500,6 +1557,7 @@ class Core:
         self.settings = SettingsAPI(self)
         self.storage = StorageAPI(self)
         self.ui = UIAPI(self)
+        self.notify = NotifyAPI(self)
 
     def on(self, name: str, handler):
         """Register a handler for one signal. The only core→plugin path."""
@@ -1731,6 +1789,18 @@ class StorageAPI:
     def path(self, name: str) -> Path:
         self._core._check()
         return self._data.storage_path(name)
+
+
+class NotifyAPI:
+    """Synchronous notification admission for a plugin's declared templates."""
+
+    def __init__(self, core: Core):
+        self._core = core
+
+    def send(self, intent: dict) -> str:
+        """Validate, filter and enqueue one notification; returns the admission."""
+        self._core._check()
+        return self._core._host.notifications.send(self._core._loaded, intent)
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────

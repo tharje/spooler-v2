@@ -186,6 +186,16 @@ def any_user_wants(key: str) -> bool:
     return any(isinstance(c, dict) and c.get(key) for c in load_notif_prefs().values())
 
 
+def has_matching_push(key: str | None, printer_id: str, shared: dict | None = None) -> bool:
+    """Whether a subscribed device's owner wants `key` and may see `printer_id`."""
+    if not _push_subs:
+        return False
+    if shared is None:
+        shared = load_notif_settings()
+    return any(_may_receive(sub.get("owner", ""), key, printer_id, shared)
+               for sub in list(_push_subs))
+
+
 def send_push_all(title: str, body: str, key: str | None = None, printer_id: str = "",
                   owner: str | None = None, audience: str = "") -> None:
     """Push to every subscribed device whose owner wants setting `key` and may

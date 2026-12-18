@@ -61,6 +61,12 @@ With several users, each person chooses their own events under **Settings → No
 
 Your **Me** page lists the devices that get push notifications for you.
 
+## Plugins
+
+Plugins can send their own notifications through the channels above, using templates they declare. An admin turns a plugin's notifications on under **Settings → Notifications → Plugins**; consent is off by default. When a plugin is enabled for the first time, its templates are switched on as events, and the admin can switch each template off again or change the maximum number of plugin notifications per hour (60 by default).
+
+Each template is an ordinary event: people can choose it for their own devices and channels like the events above, under **Plugins** in the same section. If an admin lowers the per-hour ceiling below a plugin's own limit, that plugin's notifications are muted until the ceiling is raised again.
+
 ## Telegram commands *(off)* {#telegram-commands}
 
 Ask the Telegram bot about your printers. Switch on **Telegram commands** under **Settings → Features**. It uses the bot and chat from the Telegram channel above.

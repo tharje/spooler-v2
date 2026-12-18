@@ -75,6 +75,7 @@ BACKUP_FILES = [
     "push_subscriptions.json",
     "notification_prefs.json",
     "notification_channels.json",
+    "notification_plugins.json",  # plugin notification consent (#144 §8)
     "vapid_keys.json",
     "auth.json",
     "api_tokens.json",
@@ -106,6 +107,7 @@ OPTIONAL_FILES = [
 # is a folder; * matches any part of a name.
 BACKUP_EXCLUDED = {
     "raw/": "debug captures: purely diagnostic, can hold serials and access codes",
+    "forensics/": "evidence capture sessions: local-only, raw frames can hold printer identifiers",
     "cert.pem": "TLS certificate, made again automatically when missing",
     "key.pem": "TLS key, made again automatically when missing",
     "backups/": "the backups themselves",

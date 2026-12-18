@@ -93,7 +93,41 @@ export type LedgerItem = {
 	next_try_at?: number | null;
 	last_error?: string | null;
 	note?: string | null;
+	history_id?: string;
+	part?: number;
+	/** Sent, but a corrected link asks the person to check it in Spoolman (#142). */
+	check?: string | null;
+	/** Discarded because a corrected link moved it to this spool (#142). */
+	moved_to?: number | null;
 };
+
+export type LedgerGroup = { key: string; items: LedgerItem[]; grams: number };
+
+/** Deductions made while a print ran come in parts (#142): one row per print
+ * and spool, in the order the list had them, with the parts in order. */
+export function ledgerGroups(items: LedgerItem[]): LedgerGroup[] {
+	const groups = new Map<string, LedgerGroup>();
+	for (const e of items) {
+		const key = e.history_id ? `${e.history_id}:${e.spool_id ?? 'none'}` : (e.id ?? '');
+		const g = groups.get(key) ?? groups.set(key, { key, items: [], grams: 0 }).get(key)!;
+		g.items.push(e);
+		g.grams += e.grams ?? 0;
+	}
+	for (const g of groups.values()) g.items.sort((a, b) => (a.part ?? Infinity) - (b.part ?? Infinity));
+	return [...groups.values()];
+}
+
+/** What the ledger card lists: a print and spool while something there still
+ * needs Spoolman or a person, with the total of everything it deducts, the
+ * parts Spoolman already has included. A part moved by a corrected link is
+ * left out: its replacement is listed with the right spool. */
+export function ledgerShown(items: LedgerItem[]): LedgerGroup[] {
+	const kept = items.filter((e) => e.status !== 'dismissed' && e.moved_to == null);
+	return ledgerGroups(kept)
+		.filter((g) => g.items.some((e) => e.status !== 'sent' || e.check))
+		// A group of only discarded entries shows what was not deducted.
+		.map((g) => ({ ...g, grams: g.items.reduce((sum, e) => sum + (e.status === 'discarded' ? 0 : (e.grams ?? 0)), 0) || g.grams }));
+}
 
 function inTime(epoch: number, now: number): string {
 	const s = Math.round(epoch - now);
@@ -104,9 +138,17 @@ function inTime(epoch: number, now: number): string {
 }
 
 /** What happens next with a deduction, like _ledgerStatusText(); now in server seconds. */
+/** Discarding a pending or failed entry throws away filament Spoolman was
+ *  never told about, so it asks first. A sent entry with a check, or a
+ *  discarded one, only leaves the list. */
+export function discardWarns(e: LedgerItem): boolean {
+	return e.status === 'pending' || e.status === 'failed';
+}
+
 export function ledgerStatusText(e: LedgerItem, now: number): string {
 	if (e.status === 'discarded') return `Not deducted — ${e.last_error || 'discarded'}`;
 	if (e.status === 'sending') return 'Sending…';
+	if (e.status === 'sent') return 'In Spoolman';
 	if (e.status === 'failed' && e.next_try_at == null) return 'Waiting for your decision';
 	if (e.status === 'failed') return `Failed ${e.attempts}× — will try again ${inTime(e.next_try_at!, now)}`;
 	return 'Waiting to be sent';

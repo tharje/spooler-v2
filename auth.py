@@ -170,18 +170,19 @@ def _basic_password(header: str) -> str | None:
     return password if sep and password else None
 
 
-def camera_reader(handler) -> CameraReader:
+def camera_reader(handler, *, keys_on: bool) -> CameraReader:
     """Resolve a camera or snapshot read to a reader. Only those two routes
     call this: anywhere else a Basic key is no credential at all.
 
     A browser session counts as before. Without one, an API key may come as the
     Basic password (Home Assistant's camera can send a user name and password,
     not a bearer header), checked with the key store and its failed-attempt
-    guard while API access (external_api) is on. A request that brought no
-    credential, or a bad one, is asked for Basic credentials; the browser app's
-    own expired session is not, so it never pops a password dialog."""
+    guard while API access is on. `keys_on` says whether it is: the caller reads
+    the external_api feature, because features imports this module and this
+    module must not import it back. A request that brought no credential, or a
+    bad one, is asked for Basic credentials; the browser app's own expired
+    session is not, so it never pops a password dialog."""
     import api_tokens
-    from features import is_enabled
     if not AUTH_ENABLED:
         return CameraReader("open")
     cookie = _parse_sid(handler.headers.get("Cookie", ""))
@@ -195,7 +196,7 @@ def camera_reader(handler) -> CameraReader:
         return CameraReader("refused", status=401, challenge=True)
     if api_tokens.is_blocked(client):
         return CameraReader("refused", status=429)
-    if not is_enabled("external_api"):
+    if not keys_on:
         return CameraReader("refused", status=401, challenge=True)
     password = _basic_password(header)
     record = api_tokens.verify(password) if password else None

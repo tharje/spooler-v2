@@ -16,8 +16,8 @@
 	import { ask } from './confirm.svelte';
 	import type { QueueJob } from './types';
 	import {
-		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canEditLabels, dueFromInput, dueText, dueToInput, finishAt,
-		infoText, isWaiting, labelsFollowPrint, linkedPrinterVisible, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule,
+		FINISHED, PRIORITIES, STATUS_LABEL, addedText, canEditLabels, dueText, finishAt, timeFromInput, timeToInput,
+		infoText, isWaiting, jobTimeText, labelsFollowPrint, linkedPrinterVisible, priorityLabel, priorityLevel, printerName, requirementsText, usedTools, type Schedule,
 		readyPrinterFor
 	} from './queue';
 	import ProjectChip from './ProjectChip.svelte';
@@ -55,6 +55,7 @@
 	const info = $derived(infoText(j));
 	const tools = $derived(usedTools(j));
 	const due = $derived(dueText(j, live.now * 1000));
+	const times = $derived(jobTimeText(j, live.printers, live.now));
 	const added = $derived(addedText(j));
 	const at = $derived(plan.jobs[j.id]);
 	const eta = $derived(at?.end ? finishAt(at.end, live.now * 1000) + (j.status === 'queued' && !j.printer_id ? ` on ${printerName(at.printer, live.printers)}` : '') : '');
@@ -95,6 +96,8 @@
 	let project = $state('');
 	let reference = $state('');
 	let dueIn = $state('');
+	let notBeforeIn = $state('');
+	let finishByIn = $state('');
 	let priority = $state('0');
 	let tie = $state('');
 	let noteEl = $state<HTMLTextAreaElement | null>(null);
@@ -105,7 +108,9 @@
 		note = j.note ?? '';
 		project = j.project ?? '';
 		reference = j.reference ?? '';
-		dueIn = dueToInput(j.due);
+		dueIn = timeToInput(j.due);
+		notBeforeIn = timeToInput(j.not_before);
+		finishByIn = timeToInput(j.finish_by);
 		priority = String(priorityLevel(j.priority));
 		tie = j.printer_id ?? '';
 		editing = true;
@@ -118,11 +123,13 @@
 		if (canTie && tie !== (j.printer_id ?? '')) {
 			if (!(await patchJob(j.id, { printer_id: tie }))) return;
 		}
-		// The due date is the job's; once the print owns the labels, its hidden
-		// due field is left alone and the server writes only the print's fields.
+		// The due date and queue times are the job's; once the print owns the
+		// labels, its hidden fields are left alone and the server writes only the
+		// print's fields.
 		const saved = onPrint
 			? await patchJob(j.id, { note, project, reference })
-			: await patchJob(j.id, { note, project, reference, due: dueFromInput(dueIn) });
+			: await patchJob(j.id, { note, project, reference, due: timeFromInput(dueIn),
+				...(waiting ? { not_before: timeFromInput(notBeforeIn), finish_by: timeFromInput(finishByIn) } : {}) });
 		if (saved) editing = false;
 	}
 
@@ -132,8 +139,8 @@
 	async function remove() {
 		if (await ask({ title: 'Remove this job?', description: `${j.filename} is removed from the list.`, action: 'Remove', destructive: true })) removeJob(j.id);
 	}
-	// Tap a verdict again to clear it.
-	const verdict = (v: 'ok' | 'failed') => patchJob(j.id, { result: j.result === v ? null : v });
+	// Setting a verdict is idempotent; Clear verdict moves the print back to Check it.
+	const verdict = (v: 'ok' | 'failed') => patchJob(j.id, { result: v });
 </script>
 
 <Card.Root
@@ -188,6 +195,7 @@
 			{/if}
 			{#if eta}<div class="text-muted-foreground text-xs">{eta}</div>{/if}
 			{#if due}<div class="text-xs {due.late ? 'text-danger' : 'text-muted-foreground'}">{due.text}</div>{/if}
+			{#if times}<div class="text-xs {times.late ? 'text-danger' : 'text-muted-foreground'}">{times.text}</div>{/if}
 			{#if added}<div class="text-muted-foreground text-xs">{added}</div>{/if}
 			{#if j.error}<div class="text-danger text-xs">{j.error}</div>{/if}
 			{#if j.filament_warning}<div class="text-warning flex items-center gap-1 text-xs"><TriangleAlert class="size-3.5" />{j.filament_warning}</div>{/if}
@@ -218,6 +226,12 @@
 						</div>
 					{/if}
 				</div>
+				{#if waiting}
+					<div class="grid grid-cols-2 gap-2">
+						<div class="grid gap-1"><Label for="nb-{j.id}" class="text-xs">Not before</Label><Input id="nb-{j.id}" type="datetime-local" title="The queue won't hand this job to a printer before this time" bind:value={notBeforeIn} /></div>
+						<div class="grid gap-1"><Label for="fb-{j.id}" class="text-xs">Finish by</Label><Input id="fb-{j.id}" type="datetime-local" title="The queue waits until the latest start for this finish time" bind:value={finishByIn} /></div>
+					</div>
+				{/if}
 				{#if canTie}
 					<div class="grid gap-1">
 						<Label class="text-xs">Printer</Label>
@@ -245,6 +259,7 @@
 				{#if finished && writable}
 					<Button size="sm" variant="outline" class={j.result === 'ok' ? 'border-success/40 bg-success/15 text-success' : ''} aria-pressed={j.result === 'ok'} title="The print came out fine" onclick={() => verdict('ok')}><Check />OK</Button>
 					<Button size="sm" variant="outline" class={j.result === 'failed' ? 'border-danger/40 bg-danger/15 text-danger' : ''} aria-pressed={j.result === 'failed'} title="The print didn't come out right" onclick={() => verdict('failed')}><X />Failed</Button>
+					{#if j.result}<Button size="sm" variant="ghost" title="Move this print back to Check it" onclick={() => patchJob(j.id, { result: null })}>Clear verdict</Button>{/if}
 				{/if}
 				{#if finished && perms.includes('print.queue')}<Button size="sm" variant="secondary" onclick={() => printAgain(j.id)}>Print again</Button>{/if}
 				{#if finished}<Button size="sm" variant="ghost" onclick={remove}>Remove</Button>{/if}
