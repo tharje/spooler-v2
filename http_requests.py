@@ -184,14 +184,6 @@ class RequestsMixin(HandlerBase):
 
     # ── From outside ─────────────────────────────────────────────────────────
 
-    def _requests_public_on(self) -> bool:
-        """Requests can be asked for and followed from outside: the feature is
-        on. Sends 404 (nothing to see here) otherwise."""
-        if is_enabled("print_requests"):
-            return True
-        self._json({"error": "Not found"}, 404)
-        return False
-
     @staticmethod
     def _ask_page_file() -> Path | None:
         """The request page is one file of the new frontend (web/static/ask.html): from the
@@ -200,34 +192,6 @@ class RequestsMixin(HandlerBase):
             if (folder / "ask.html").is_file():
                 return folder / "ask.html"
         return None
-
-    def _handle_ask_page(self):
-        if not self._requests_public_on():
-            return
-        page = self._ask_page_file()
-        if page is None:
-            self._json({"error": "Not found"}, 404)
-            return
-        data = page.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")       # the token is in the page's address
-        self.end_headers()
-        self.wfile.write(data)
-
-    def _handle_public_request(self):
-        self._cors = True
-        if not self._requests_public_on():
-            return
-        token = urllib.parse.unquote(self.path.split("?")[0][len("/api/public/requests/"):])
-        view = print_requests.public_view(token)
-        if view is None:
-            self._json({"error": "No such request"}, 404)
-        else:
-            self._json(view)
 
     def _external_requests(self, method: str, owner: dict, rest: str, read_body) -> None:
         """/api/external/v1/requests[/<token>[/files]] for a key. Any key may

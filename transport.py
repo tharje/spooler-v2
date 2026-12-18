@@ -9,6 +9,7 @@ have not moved yet. Creating the app has no side effects.
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import logging
 import mimetypes
@@ -146,17 +147,6 @@ def _serve_not_built() -> Response:
     })
 
 
-def _session_cookie(token: str, clear: bool = False, *, secure: bool = False) -> str:
-    if clear:
-        value = f"{auth.SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-    else:
-        value = (f"{auth.SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; "
-                 f"Max-Age={auth.SESSION_TTL}")
-    if secure:
-        value += "; Secure"
-    return value
-
-
 def _is_https(request: Request) -> bool:
     return request.url.scheme == "https" or bool(getattr(request, "_is_https", False))
 
@@ -183,13 +173,26 @@ async def _read_body(request: Request, limit: int = http_handler.MAX_BODY) -> by
     return b"".join(chunks)
 
 
-def _json_body(raw: bytes | None) -> dict:
-    if raw is None:
-        raise ValueError
+def _json_body(raw: bytes) -> dict:
     body = json.loads(raw or b"{}")
     if not isinstance(body, dict):
         raise ValueError
     return body
+
+
+async def _json_request(request: Request) -> tuple[dict | None, Response | None]:
+    raw = await _read_body(request)
+    if raw is None:
+        return None, _response_json({"error": "Request body too large"}, 413)
+    try:
+        return _json_body(raw), None
+    except Exception:
+        return None, _response_json({"error": "Bad request"}, 400)
+
+
+def _text_field(body: dict, key: str) -> str | None:
+    value = body.get(key, "")
+    return value if isinstance(value, str) else None
 
 
 # ── auth and public native routes ──────────────────────────────────────────
@@ -214,22 +217,21 @@ async def _login(request: Request) -> Response:
     ip = _client_ip(request)
     if not auth._check_rate_limit(ip):
         return _response_json({"error": "Too many login attempts, try again later"}, 429)
-    raw = await _read_body(request)
-    if raw is None:
-        return _response_json({"error": "Request body too large"}, 413)
-    try:
-        body = _json_body(raw)
-    except Exception:
+    body, error = await _json_request(request)
+    if error is not None:
+        return error
+    assert body is not None
+    username = _text_field(body, "username")
+    password = _text_field(body, "password")
+    if username is None or password is None:
         return _response_json({"error": "Bad request"}, 400)
-    username = str(body.get("username", ""))
-    password = str(body.get("password", ""))
-    ok = auth.AUTH_ENABLED and users.authenticate(username, password)
+    ok = auth.AUTH_ENABLED and await asyncio.to_thread(users.authenticate, username, password)
     if not ok:
         return _response_json({"error": "Invalid credentials"}, 401)
     auth._reset_rate_limit(ip)
     token = auth._create_session(username)
     return _response_json({"ok": True}, headers={
-        "Set-Cookie": _session_cookie(token, secure=_is_https(request) or auth.SECURE_COOKIES)})
+        "Set-Cookie": auth.session_cookie(token, secure=_is_https(request) or auth.SECURE_COOKIES)})
 
 
 async def _logout(request: Request) -> Response:
@@ -239,31 +241,31 @@ async def _logout(request: Request) -> Response:
     return Response(content=body, status_code=200, headers={
         "Content-Type": "application/json",
         "Content-Length": str(len(body)),
-        "Set-Cookie": _session_cookie("", clear=True,
-                                      secure=_is_https(request) or auth.SECURE_COOKIES),
+        "Set-Cookie": auth.session_cookie("", clear=True,
+                                          secure=_is_https(request) or auth.SECURE_COOKIES),
     })
 
 
 async def _setup(request: Request) -> Response:
-    if users.any_users():
+    if await asyncio.to_thread(users.any_users):
         return _response_json({"error": "Already configured"}, 403)
     if not auth.BCRYPT_AVAILABLE:
         return _response_json({"error": "bcrypt not installed on server"}, 500)
-    raw = await _read_body(request)
-    if raw is None:
-        return _response_json({"error": "Request body too large"}, 413)
-    try:
-        body = _json_body(raw)
-    except Exception:
+    body, error = await _json_request(request)
+    if error is not None:
+        return error
+    assert body is not None
+    raw_username = _text_field(body, "username")
+    password = _text_field(body, "password")
+    if raw_username is None or password is None:
         return _response_json({"error": "Bad request"}, 400)
-    username = str(body.get("username", "")).strip()
-    password = str(body.get("password", ""))
+    username = raw_username.strip()
     if not username or not password:
         return _response_json({"error": "Username and password are required"}, 400)
     if len(password) < 8:
         return _response_json({"error": "Password must be at least 8 characters"}, 400)
     try:
-        users.create_user(username, password, users.ADMIN_ROLE)
+        await asyncio.to_thread(users.create_user, username, password, users.ADMIN_ROLE)
     except ValueError as e:
         return _response_json({"error": str(e)}, 400)
     except Exception as e:
@@ -271,27 +273,28 @@ async def _setup(request: Request) -> Response:
     token = auth._create_session(username)
     log.info(f"[Auth] Initial password set for user '{username}'")
     return _response_json({"ok": True}, headers={
-        "Set-Cookie": _session_cookie(token, secure=_is_https(request) or auth.SECURE_COOKIES)})
+        "Set-Cookie": auth.session_cookie(token, secure=_is_https(request) or auth.SECURE_COOKIES)})
 
 
 async def _change_password(request: Request) -> Response:
+    if not _auth_ok(request):
+        return _response_json({"error": "Unauthorized"}, 401)
     if not auth.BCRYPT_AVAILABLE:
         return _response_json({"error": "bcrypt not installed on server"}, 500)
-    raw = await _read_body(request)
-    if raw is None:
-        return _response_json({"error": "Request body too large"}, 413)
-    try:
-        body = _json_body(raw)
-    except Exception:
+    body, error = await _json_request(request)
+    if error is not None:
+        return error
+    assert body is not None
+    password = _text_field(body, "password")
+    if password is None:
         return _response_json({"error": "Bad request"}, 400)
-    password = str(body.get("password", ""))
     if len(password) < 8:
         return _response_json({"error": "Password must be at least 8 characters"}, 400)
     username = auth.current_user(request)
     if not username:
         return _response_json({"error": "Not signed in"}, 401)
     try:
-        users.set_password(username, password)
+        await asyncio.to_thread(users.set_password, username, password)
     except ValueError as e:
         return _response_json({"error": str(e)}, 400)
     except Exception as e:
@@ -363,7 +366,6 @@ def _spaghetti_image(token: str) -> Response:
 
 def _ask_page():
     from features import is_enabled
-    import print_requests  # noqa: F401  (set up by the feature check)
     from http_requests import RequestsMixin
 
     if not is_enabled("print_requests"):
@@ -407,7 +409,7 @@ def _raw_path(scope: dict) -> str:
     return path
 
 
-def _native_static(request: Request, raw_path: str, method: str) -> Response | None:
+def _native_static(request: Request, raw_path: str) -> Response | None:
     """The static/SPA surface that used to live in SPHandler.do_GET.
 
     Returns None when the path belongs to a route still handled by the
@@ -433,6 +435,8 @@ def _native_static(request: Request, raw_path: str, method: str) -> Response | N
 
     if path.startswith("/api/"):
         return None
+    if path.startswith("/octoprint/") or path.startswith(moonraker_host.PATHS):
+        return None
 
     if _web_built() and not _auth_ok(request):
         if _web_is_open(raw_path):
@@ -449,9 +453,7 @@ def _native_static(request: Request, raw_path: str, method: str) -> Response | N
     if _web_built() and bare != "/" and _web_target(bare):
         return _serve_web(raw_path)
 
-    if (path in ("/spoolman", "/spoolman/") or path.startswith("/spoolman/")
-            or path.startswith("/api/v1/") or path.startswith("/octoprint/")
-            or path.startswith(moonraker_host.PATHS)):
+    if path in ("/spoolman", "/spoolman/") or path.startswith("/spoolman/"):
         return None
 
     if (http_handler.proxy_spoolman_enabled()
@@ -531,7 +533,15 @@ class _ResponseChannel:
     def _put(self, item: tuple[str, Any]) -> None:
         if self._aborted.is_set():
             raise ConnectionResetError("client disconnected")
-        self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
+        future = asyncio.run_coroutine_threadsafe(self._queue.put(item), self._loop)
+        while True:
+            try:
+                future.result(timeout=0.2)
+                return
+            except TimeoutError:
+                if self._aborted.is_set():
+                    future.cancel()
+                    raise ConnectionResetError("client disconnected") from None
 
     def send_response(self, code: int, message: str | None = None) -> None:
         self._status = int(code)
@@ -569,7 +579,8 @@ async def _delegate(scope: dict, receive: Any, send: Any) -> None:
     """Run one ASGI request through the existing SPHandler in a worker thread."""
     loop = asyncio.get_running_loop()
     input_queue: asyncio.Queue = asyncio.Queue(maxsize=16)
-    output_queue: asyncio.Queue = asyncio.Queue()
+    output_queue: asyncio.Queue = asyncio.Queue(maxsize=16)
+    scope["_spooler_delegated"] = True
 
     async def feed_input() -> None:
         try:
@@ -628,13 +639,15 @@ async def _delegate(scope: dict, receive: Any, send: Any) -> None:
                     channel.send_header("Content-Length", str(len(body)))
                     channel.end_headers()
                     channel.write(body)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.warning("[HTTP] could not send fallback 500 for %s %s: %s: %s",
+                                method, raw_path.split("?", 1)[0], type(exc).__name__, exc)
         finally:
             try:
                 channel._put(("end", None))
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("[HTTP] response already closed for %s %s: %s: %s",
+                          method, raw_path.split("?", 1)[0], type(exc).__name__, exc)
 
     work_task = asyncio.create_task(asyncio.to_thread(run_handler))
     try:
@@ -661,6 +674,16 @@ async def _delegate(scope: dict, receive: Any, send: Any) -> None:
     finally:
         receiver_task.cancel()
         await asyncio.gather(receiver_task, return_exceptions=True)
+        # Unblock a handler still waiting on rfile.read after a client disconnect.
+        while not input_queue.empty():
+            try:
+                input_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        try:
+            input_queue.put_nowait(None)
+        except asyncio.QueueFull:
+            pass
         await work_task
 
 
@@ -673,7 +696,7 @@ class _FallbackApp:
         method = str(scope.get("method") or "GET").upper()
         raw_path = _raw_path(scope)
         if method in ("GET", "HEAD"):
-            response = _native_static(request, raw_path, method)
+            response = await asyncio.to_thread(_native_static, request, raw_path)
             if response is not None:
                 if method == "HEAD":
                     headers = dict(response.headers)
@@ -722,14 +745,18 @@ class _StarletteWebSocket:
 
 async def _ws_endpoint(websocket: WebSocket) -> None:
     from ws_handler import browser_handler
+    if websocket.url.path == "/":
+        client = websocket.client.host if websocket.client else ""
+        warn_legacy_ws_client(client, surface="path /", code="legacy_ws_path")
     await websocket.accept()
     await browser_handler(_StarletteWebSocket(websocket))
 
 
 # ── legacy old WebSocket ports (#186) ──────────────────────────────────────
 
-_legacy_ws_warned: set[str] = set()
+_legacy_ws_warned: collections.OrderedDict[tuple[str, str], None] = collections.OrderedDict()
 _legacy_ws_lock = threading.Lock()
+_LEGACY_WS_WARNED_LIMIT = 1024
 
 
 def reset_legacy_ws_warnings() -> None:
@@ -738,16 +765,20 @@ def reset_legacy_ws_warnings() -> None:
         _legacy_ws_warned.clear()
 
 
-def warn_legacy_ws_client(client: str) -> None:
-    """Log and record the old-port use once per client, naming the removal release."""
+def warn_legacy_ws_client(client: str, *, surface: str = "port",
+                          code: str = "legacy_ws_port") -> None:
+    """Log and record a deprecated WebSocket surface once per client, with the release."""
+    key = (surface, client)
     with _legacy_ws_lock:
-        if client in _legacy_ws_warned:
+        if key in _legacy_ws_warned:
             return
-        _legacy_ws_warned.add(client)
-    log.warning("[WS] Old WebSocket port used by %s; removed in 3.1. Use the same-origin /ws instead.",
-                client)
-    diagnostics.record("http", "legacy_ws_port",
-                       f"old WebSocket port used by {client}, removed in 3.1")
+        _legacy_ws_warned[key] = None
+        while len(_legacy_ws_warned) > _LEGACY_WS_WARNED_LIMIT:
+            _legacy_ws_warned.popitem(last=False)
+    log.warning("[WS] Old WebSocket %s used by %s; removed in 3.1. Use /ws instead.",
+                surface, client)
+    diagnostics.record("http", code,
+                       f"old WebSocket {surface} used by {client}, removed in 3.1")
 
 
 async def legacy_browser_handler(websocket: Any) -> None:
@@ -773,7 +804,7 @@ def create_app() -> FastAPI:
                 "Access-Control-Allow-Headers": "Content-Type, Authorization",
             })
         response = await call_next(request)
-        if response.status_code >= 500:
+        if response.status_code >= 500 and not request.scope.get("_spooler_delegated"):
             _record_error(response.status_code, request.method, request.url.path)
         return response
 

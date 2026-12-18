@@ -74,6 +74,24 @@ def _save_auth(username: str, pw_hash: str) -> None:
 
 # ── Session helpers ────────────────────────────────────────────────────────────
 
+def session_cookie(token: str, *, clear: bool = False, secure: bool = False) -> str:
+    """The session cookie header value, with the PWA-friendly attributes."""
+    if clear:
+        value = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+    else:
+        # SameSite=Lax (not Strict) so an installed PWA keeps its session:
+        # Strict withholds the cookie on the PWA's cold-start navigation
+        # (icon tap), so "/" 302s to /login even though the session is still
+        # valid. Lax still blocks CSRF on cross-site POST/fetch. Max-Age
+        # matches the server-side SESSION_TTL so the cookie also survives the
+        # OS killing the app in the background.
+        value = (f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; "
+                 f"Max-Age={SESSION_TTL}")
+    if secure:
+        value += "; Secure"
+    return value
+
+
 def _parse_sid(cookie_header: str) -> str:
     for part in cookie_header.split(";"):
         name, _, val = part.strip().partition("=")

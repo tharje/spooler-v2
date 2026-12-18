@@ -4,6 +4,7 @@ warnings."""
 
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -97,6 +98,12 @@ async def test_native_auth_body_limit_answers_413(client, monkeypatch):
     assert r.status_code == 413 and r.json() == {"error": "Request body too large"}
 
 
+async def test_native_auth_rejects_non_string_fields(client, monkeypatch):
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    r = await client.post("/api/login", json={"username": None, "password": "secret12"})
+    assert r.status_code == 400 and r.json() == {"error": "Bad request"}
+
+
 async def test_login_rejects_bad_credentials_and_is_rate_limited(client, monkeypatch):
     monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     users.ensure_initialised()
@@ -105,7 +112,7 @@ async def test_login_rejects_bad_credentials_and_is_rate_limited(client, monkeyp
     try:
         r = await client.post("/api/login", json={"username": "boss", "password": "wrong"})
         assert r.status_code == 401 and r.json() == {"error": "Invalid credentials"}
-        auth._login_attempts["127.0.0.1"] = (auth.LOGIN_MAX_ATTEMPTS, __import__("time").time())
+        auth._login_attempts["127.0.0.1"] = (auth.LOGIN_MAX_ATTEMPTS, time.time())
         r2 = await client.post("/api/login", json={"username": "boss", "password": "secret12"})
         assert r2.status_code == 429
     finally:
@@ -128,6 +135,19 @@ async def test_auth_status_reports_the_session_and_permissions(client, monkeypat
         assert "view" in body["permissions"] and "users.manage" not in body["permissions"]
     finally:
         auth._sessions.clear()
+
+
+async def test_change_password_unauthorized_before_body_validation(client, monkeypatch):
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    r = await client.post("/api/change-password", content=b"not json")
+    assert r.status_code == 401 and r.json() == {"error": "Unauthorized"}
+
+
+async def test_an_api_key_slicer_route_is_not_redirected_to_login(client, monkeypatch):
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    r = await client.get("/octoprint/api/version", follow_redirects=False)
+    assert r.status_code == 403 and r.json() == {
+        "error": "feature_disabled", "feature": "slicer_upload"}
 
 
 async def test_change_password_requires_login_and_signs_out_other_sessions(client, monkeypatch):
@@ -260,6 +280,21 @@ async def test_same_origin_websocket_rejects_no_session(app, monkeypatch):
     sent = await _ws_session(app, "/ws", close_after_first=False)
     assert any(m["type"] == "websocket.accept" for m in sent)
     assert any(m["type"] == "websocket.close" and m.get("code") == 1008 for m in sent)
+
+
+async def test_the_legacy_slash_websocket_warns_and_is_recorded(app, monkeypatch):
+    import ws_handler
+    monkeypatch.setattr(auth, "AUTH_ENABLED", False)
+    monkeypatch.setattr(ws_handler, "AUTH_ENABLED", False)
+    transport.reset_legacy_ws_warnings()
+    diagnostics.clear_records()
+    try:
+        await _ws_session(app, "/")
+        await _ws_session(app, "/")
+        recs = [r for r in diagnostics.recent_records() if r["code"] == "legacy_ws_path"]
+        assert len(recs) == 1 and "removed in 3.1" in recs[0]["message"]
+    finally:
+        transport.reset_legacy_ws_warnings()
 
 
 async def test_same_origin_websocket_accepts_a_valid_session(app, monkeypatch):

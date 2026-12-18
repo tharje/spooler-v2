@@ -17,8 +17,7 @@ import diagnostics
 import state
 import visibility
 from auth import (
-    AUTH_ENABLED, SECURE_COOKIES, SESSION_COOKIE,
-    _auth_ok, current_user, has_permission,
+    AUTH_ENABLED, SECURE_COOKIES, _auth_ok, current_user, has_permission,
 )
 import users
 from backup import list_auto_backups
@@ -284,19 +283,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
 
     def _session_cookie(self, token: str, clear: bool = False) -> str:
         is_secure = SECURE_COOKIES or getattr(self.server, "_is_https", False)
-        if clear:
-            value = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-        else:
-            # SameSite=Lax (not Strict) so an installed PWA keeps its session:
-            # Strict withholds the cookie on the PWA's cold-start navigation
-            # (icon tap), so "/" 302s to /login even though the session is still
-            # valid. Lax still blocks CSRF on cross-site POST/fetch. Max-Age
-            # matches the server-side SESSION_TTL so the cookie also survives the
-            # OS killing the app in the background.
-            value = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={auth.SESSION_TTL}"
-        if is_secure:
-            value += "; Secure"
-        return value
+        return auth.session_cookie(token, clear=clear, secure=is_secure)
 
     def _read_body(self) -> bytes | None:
         raw = int(self.headers.get("Content-Length", 0))
@@ -439,13 +426,13 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, RequestsMixin, Moon
         elif self.path == "/api/roles":
             if self._require("users.manage"):
                 self._handle_roles_list()
+        elif self.path == "/api/security-status":
+            import auth
+            self._json({"auth_enabled": bool(auth.AUTH_ENABLED)})
         elif self.path == "/api/spoolman-ledger":
             self._handle_ledger_list()
         elif self.path == "/api/service":
             self._handle_service_get()
-        elif self.path == "/api/security-status":
-            import auth
-            self._json({"auth_enabled": bool(auth.AUTH_ENABLED)})
         elif self.path.split("?")[0] == "/api/stats":
             self._handle_stats()
         elif self.path.split("?")[0] == "/api/history.csv":
