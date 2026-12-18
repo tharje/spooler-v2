@@ -43,7 +43,9 @@ grants the same set; `GET /` lists both the name and the permissions. A print is
 changed with `history.edit`.
 
 Copy the key (it starts with `spl_`). It is shown **once**; Spooler stores only a hash of it. Lost it? Revoke it
-and create a new one. **Revoking** (Settings → API access → Revoke) takes effect immediately. At most 20 keys.
+and create a new one. To replace a key without a gap, **Rotate** it in Settings → API access: Spooler shows the
+new key once and the old one keeps working for 24 hours (its `expires_at`), then stops. **Revoking** takes effect
+immediately. At most 20 keys.
 
 A key opens this API and nothing else in Spooler (not the web interface, not the printers), with one exception: a `read` or
 `write` key also reads its printers' cameras for a program that can't send a bearer header (below). Give every program its own key.

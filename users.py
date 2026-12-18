@@ -36,6 +36,7 @@ except ImportError:
 
 import persistence
 from persistence import _atomic_write
+import visibility
 
 # ── Permission catalog ──────────────────────────────────────────────────────
 # (key, human label) — the label is shown in the role editor. Add new
@@ -72,7 +73,7 @@ ALL = "*"
 # either ALL_PRINTERS ("*" = every printer, including ones added later) or a list of
 # printer ids. A user's value of None means "inherit the role's list". Not seeing a
 # printer also means not being able to print to or control it.
-ALL_PRINTERS = "*"
+ALL_PRINTERS = visibility.ALL_PRINTERS
 
 ADMIN_ROLE = "admin"
 
@@ -233,16 +234,6 @@ def has_permission(username: str, perm: str) -> bool:
 
 # ── Printer visibility ──────────────────────────────────────────────────────
 
-def _clean_printers(value):
-    """Normalise a printers value to ALL_PRINTERS or a list of id strings. None
-    (a user inheriting its role) is preserved by the callers, not here."""
-    if value == ALL_PRINTERS or value is None:
-        return ALL_PRINTERS
-    if isinstance(value, (list, tuple)):
-        return [str(p) for p in value]
-    raise ValueError("printers must be \"*\" or a list of printer ids.")
-
-
 def _resolve_printers(data: dict, username: str):
     """A user's effective printers value: their own override, or the role's."""
     user = data["users"].get(username)
@@ -259,10 +250,10 @@ def visible_printer_ids(username: str, all_ids) -> set[str]:
     """Which of all_ids this user may see (and therefore act on)."""
     all_ids = set(all_ids)
     with _lock:
-        eff = _resolve_printers(_load(), username)
-    if eff == ALL_PRINTERS:
+        scope = visibility.PrinterScope.from_value(_resolve_printers(_load(), username))
+    if scope.unrestricted:
         return all_ids
-    return {p for p in eff if p in all_ids}
+    return {p for p in all_ids if scope.allows_printer(p)}
 
 
 def printer_scope_for(username: str, all_ids):
@@ -280,10 +271,8 @@ def printer_scope_for(username: str, all_ids):
 
 def can_see_printer(username: str, printer_id: str, all_ids=None) -> bool:
     with _lock:
-        eff = _resolve_printers(_load(), username)
-    if eff == ALL_PRINTERS:
-        return True
-    return printer_id in set(eff)
+        scope = visibility.PrinterScope.from_value(_resolve_printers(_load(), username))
+    return scope.allows_printer(printer_id)
 
 
 def set_user_printers(username: str, printers) -> None:
@@ -292,7 +281,8 @@ def set_user_printers(username: str, printers) -> None:
         data = _load()
         if username not in data["users"]:
             raise ValueError("No such user.")
-        data["users"][username]["printers"] = None if printers is None else _clean_printers(printers)
+        data["users"][username]["printers"] = (
+            None if printers is None else visibility.clean_printers(printers))
         _save(data)
 
 
@@ -367,7 +357,7 @@ def create_user(username: str, password: str, role: str, printers=None) -> dict:
         data["users"][username] = {
             "pw_hash": hash_password(password),
             "role": role,
-            "printers": None if printers is None else _clean_printers(printers),
+            "printers": None if printers is None else visibility.clean_printers(printers),
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
         _save(data)
@@ -462,7 +452,7 @@ def create_role(name: str, permissions, label: str = "", printers=ALL_PRINTERS) 
             raise ValueError("A role with that name already exists.")
         data["roles"][name] = {
             "permissions": _clean_permissions(permissions),
-            "printers": _clean_printers(printers),
+            "printers": visibility.clean_printers(printers),
             "builtin": False,
             "protected": False,
             "label": (label or name).strip()[:80],
@@ -487,7 +477,7 @@ def update_role(name: str, permissions=None, label: str | None = None, printers=
         if permissions is not None:
             role["permissions"] = _clean_permissions(permissions)
         if printers is not None:
-            role["printers"] = _clean_printers(printers)
+            role["printers"] = visibility.clean_printers(printers)
         if label is not None:
             role["label"] = label.strip()[:80]
         _save(data)
