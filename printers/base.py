@@ -1638,13 +1638,18 @@ class PrinterConnection:
                 initiated_by = "gcode"
             else:
                 initiated_by = "unknown"
+            message = hint.get("message") or ""
+            action = hint.get("action") or ""
+            if (kind == "pause" and not message and not action
+                    and initiated_by not in ("spooler", "gcode")):
+                action = "Check the printer's display for the reason."
             self.state_reason = {
                 "kind":         kind,
                 "initiated_by": initiated_by,
                 "code":         str(hint["code"]) if hint.get("code") not in (None, "") else "",
                 "category":     hint.get("category") or "unknown",
-                "message":      hint.get("message") or "",
-                "action":       hint.get("action") or "",
+                "message":      message,
+                "action":       action,
                 "raw":          hint.get("raw") or {},
                 "since":        time.strftime("%Y-%m-%dT%H:%M:%S"),
             }
