@@ -13,6 +13,7 @@ Nothing here is sent anywhere, and recording must never break a printer or reque
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import copy
 import hashlib
@@ -29,6 +30,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import diagnostics
+import project
 import state
 from persistence import DATA_DIR, _atomic_write, current_version
 
@@ -45,6 +47,45 @@ MAX_PAYLOAD_STR = 4000
 MAX_WIRE_STR = 64 * 1024
 FORENSICS_DIR = DATA_DIR / "forensics"
 _SESSION_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+
+# Opt-in diagnostic captures (#371): small, allowlisted records tied to an open issue.
+CAPTURE_MAX_BYTES = 64 * 1024
+CAPTURE_TOTAL_BYTES = 2 * 1024 * 1024
+CAPTURE_KEEP_DAYS = 30
+CAPTURE_MAX_ACTIVE_PROBES = 5
+CAPTURE_RATE_WINDOW_S = 10 * 60        # fallback when no print_id is known
+_CAPTURE_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+_STATUS_RING_LIMIT = 6
+_PROBES_CAPTURE_FIELDS = {
+    "eta_jump": (
+        "layer", "elapsed_s", "remaining_s", "previous_remaining_s", "delta_s",
+        "eta_remaining_s", "eta_pace", "time_map",
+    ),
+    "pause_unknown": (
+        "print_status_state", "machine_status_status", "machine_status_sub_status",
+        "exception_status", "error_code", "recent_status",
+    ),
+}
+PROBES: dict[str, dict[str, Any]] = {
+    "eta_jump": {
+        "id": "eta_jump",
+        "issue": 372,
+        "issue_url": f"{project.REPO_URL}/issues/372",
+        "description": "The card's estimated time left jumped sharply during a print.",
+        "trigger": "remaining-time figure changes by 300 s or more during a print",
+        "fields": list(_PROBES_CAPTURE_FIELDS["eta_jump"]),
+        "max_bytes": CAPTURE_MAX_BYTES,
+    },
+    "pause_unknown": {
+        "id": "pause_unknown",
+        "issue": 373,
+        "issue_url": f"{project.REPO_URL}/issues/373",
+        "description": "A print paused without a known reason from the printer or the file.",
+        "trigger": "a print pauses with no reason (unknown pause)",
+        "fields": list(_PROBES_CAPTURE_FIELDS["pause_unknown"]),
+        "max_bytes": CAPTURE_MAX_BYTES,
+    },
+}
 
 _SENSITIVE_KEY_WORDS = (
     "password", "passwd", "access_code", "token", "secret", "api_key", "apikey",
@@ -63,6 +104,10 @@ _lock = threading.RLock()
 _recent: collections.deque[dict] = collections.deque(maxlen=RECENT_LIMIT)
 _seq = 0
 _sessions: dict[str, dict[str, Any]] = {}
+_status_ring: dict[str, collections.deque] = {}
+_captures_on: bool | None = None
+_capture_seen: dict[tuple[str, str, str], float] = {}
+_capture_tasks: set[asyncio.Task] = set()
 
 
 class ForensicsError(ValueError):
@@ -435,11 +480,24 @@ def delete_session(session_id: str) -> bool:
 
 def reset() -> None:
     """Forget all in-memory forensics state (tests; never on a live run)."""
-    global _seq
+    global _seq, _captures_on
     with _lock:
         _recent.clear()
         _sessions.clear()
+        _status_ring.clear()
+        _capture_seen.clear()
         _seq = 0
+    _captures_on = None
+    try:
+        _captures_enabled_file().unlink()
+    except FileNotFoundError:
+        pass
+    if FORENSICS_DIR.exists():
+        for path in _capture_dir().glob("*.json"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 # ── Export ────────────────────────────────────────────────────────────────────
@@ -557,6 +615,340 @@ def export_bundle(session_id: str | None = None, *, include_raw: bool = False,
         z.writestr("notes.md", "\n".join(notes))
         if has_raw:
             z.writestr("raw.ndjson", raw_bytes)
+    return buf.getvalue()
+
+
+# ── Diagnostic captures (#371) ───────────────────────────────────────────────
+
+def _capture_dir():
+    return FORENSICS_DIR / "captures"
+
+
+def _captures_enabled_file():
+    return FORENSICS_DIR / "captures_enabled"
+
+
+def capture_probes() -> list[dict]:
+    """Public metadata for every code-defined probe (copies, safe to return)."""
+    out = []
+    for probe in PROBES.values():
+        out.append({
+            "id": probe["id"],
+            "issue": probe["issue"],
+            "issue_url": probe["issue_url"],
+            "description": probe["description"],
+            "trigger": probe["trigger"],
+            "fields": list(probe["fields"]),
+            "max_bytes": probe["max_bytes"],
+        })
+    return out
+
+
+def captures_enabled() -> bool:
+    global _captures_on
+    if _captures_on is None:
+        try:
+            _captures_on = _captures_enabled_file().read_text().strip() == "1"
+        except OSError:
+            _captures_on = False
+    return _captures_on
+
+
+def set_captures_enabled(enabled: bool) -> bool:
+    global _captures_on
+    _session_dir()
+    path = _captures_enabled_file()
+    try:
+        if enabled:
+            _atomic_write(path, "1\n", mode=0o600)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as e:
+        raise ForensicsError(f"could not save diagnostic capture setting: {e}") from e
+    _captures_on = bool(enabled)
+    with _lock:
+        if not enabled:
+            _status_ring.clear()
+            _capture_seen.clear()
+    record("forensics", "decision", "diagnostic_captures",
+           {"enabled": bool(enabled)})
+    return bool(enabled)
+
+
+def _valid_capture_id(cid: str) -> bool:
+    return isinstance(cid, str) and bool(_CAPTURE_ID_RE.fullmatch(cid))
+
+
+def _capture_path(cid: str):
+    if not _valid_capture_id(cid):
+        raise ForensicsError(f"invalid capture id {cid!r}")
+    return _capture_dir() / f"{cid}.json"
+
+
+def _capture_summary(rec: dict, size: int | None = None) -> dict:
+    return {
+        "id": rec.get("id"),
+        "probe": rec.get("probe"),
+        "issue": rec.get("issue"),
+        "issue_url": rec.get("issue_url"),
+        "captured_at": rec.get("captured_at"),
+        "captured_at_ts": rec.get("captured_at_ts"),
+        "printer_id": rec.get("printer_id"),
+        "printer_type": rec.get("printer_type"),
+        "firmware_version": rec.get("firmware_version"),
+        "spooler_version": rec.get("spooler_version"),
+        "size": size if size is not None else len(json.dumps(rec, sort_keys=True)),
+    }
+
+
+def _prune_captures(now: float | None = None) -> None:
+    """Delete expired captures, then oldest ones until the total fits."""
+    now = time.time() if now is None else now
+    directory = _capture_dir()
+    if not directory.exists():
+        return
+    entries = []
+    cutoff = now - CAPTURE_KEEP_DAYS * 86400
+    for path in directory.glob("*.json"):
+        try:
+            data = json.loads(path.read_text())
+            stamp = float(data.get("captured_at_ts") or path.stat().st_mtime)
+            size = path.stat().st_size
+        except Exception:
+            stamp, size, data = 0.0, 0, {}
+        entries.append((stamp, size, path, data))
+    kept = []
+    for stamp, size, path, data in entries:
+        if stamp < cutoff:
+            path.unlink(missing_ok=True)
+        else:
+            kept.append((stamp, size, path, data))
+    total = sum(size for _, size, _, _ in kept)
+    for _stamp, size, path, _ in sorted(kept, key=lambda x: (x[0], x[2].name)):
+        if total <= CAPTURE_TOTAL_BYTES:
+            break
+        path.unlink(missing_ok=True)
+        total -= size
+
+
+def note_status(printer_id: str, snapshot: dict) -> None:
+    """Keep a tiny allowlisted recent-status ring for a probe payload."""
+    if not captures_enabled() or not isinstance(snapshot, dict):
+        return
+    allowed = ("state", "phase", "progress", "layer", "total_layer",
+               "time_remaining", "time_elapsed", "error_code")
+    small = {k: snapshot.get(k) for k in allowed if snapshot.get(k) is not None}
+    if not small:
+        return
+    with _lock:
+        ring = _status_ring.setdefault(str(printer_id), collections.deque(maxlen=_STATUS_RING_LIMIT))
+        ring.append(small)
+
+
+def recent_status(printer_id: str) -> list[dict]:
+    with _lock:
+        ring = _status_ring.get(str(printer_id))
+        return copy.deepcopy(list(ring)) if ring else []
+
+
+def _prepare_capture(probe_id: str, fields: dict | None, *,
+                     printer_id: str | None = None, printer_type: str | None = None,
+                     firmware_version: str | None = None,
+                     print_id: str | None = None) -> tuple[dict, int, float] | None:
+    """Build the allowlisted record on the caller's thread; no disk writes."""
+    if not captures_enabled():
+        return None
+    probe = PROBES.get(str(probe_id))
+    if probe is None:
+        return None
+    now = time.time()
+    pid = str(printer_id) if printer_id else ""
+    rate_key = (probe["id"], pid,
+                str(print_id) if print_id else f"window:{int(now // CAPTURE_RATE_WINDOW_S)}")
+    with _lock:
+        if rate_key in _capture_seen:
+            return None
+        cutoff = now - max(CAPTURE_RATE_WINDOW_S, 86400)
+        for key, stamp in list(_capture_seen.items()):
+            if stamp < cutoff:
+                _capture_seen.pop(key, None)
+        _capture_seen[rate_key] = now
+    clean = {}
+    source = fields if isinstance(fields, dict) else {}
+    try:
+        secrets = _known_secrets()
+    except Exception:
+        secrets = []
+    for key in probe["fields"]:
+        if key in source:
+            clean[key] = _redact_value(source[key], secrets)
+    cid = uuid.uuid4().hex[:12]
+    rec = {
+        "id": cid,
+        "probe": probe["id"],
+        "issue": probe["issue"],
+        "issue_url": probe["issue_url"],
+        "captured_at": _iso(now),
+        "captured_at_ts": round(now, 6),
+        "spooler_version": current_version(),
+        "printer_id": str(printer_id) if printer_id else None,
+        "printer_type": printer_type,
+        "firmware_version": firmware_version,
+        "fields": clean,
+    }
+    raw = json.dumps(rec, sort_keys=True, separators=(",", ":"))
+    cap = min(int(probe.get("max_bytes") or CAPTURE_MAX_BYTES), CAPTURE_MAX_BYTES)
+    if len(raw.encode()) > cap:
+        with _lock:
+            _capture_seen.pop(rate_key, None)
+        return None
+    return rec, len(raw.encode()), now
+
+
+def _write_capture(rec: dict, now: float) -> None:
+    """Blocking write + prune, run off the event loop when one is running."""
+    _session_dir()
+    with _lock:
+        _capture_dir().mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(_capture_dir(), 0o700)
+        except OSError:
+            pass
+        _atomic_write(_capture_path(rec["id"]), json.dumps(rec, indent=2, sort_keys=True), mode=0o600)
+        _prune_captures(now)
+
+
+async def _run_capture_write(rec: dict, now: float) -> None:
+    try:
+        await asyncio.to_thread(_write_capture, rec, now)
+    except Exception as e:                 # a probe must never break a printer path
+        log.debug("[Forensics] capture failed: %s", e)
+
+
+async def flush_captures() -> None:
+    """Wait for capture writes scheduled from the event loop (tests/shutdown)."""
+    while _capture_tasks:
+        tasks = list(_capture_tasks)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        _capture_tasks.difference_update(tasks)
+
+
+def capture(probe_id: str, fields: dict | None, *,
+            printer_id: str | None = None, printer_type: str | None = None,
+            firmware_version: str | None = None,
+            print_id: str | None = None) -> dict | None:
+    """Record one allowlisted diagnostic capture, or None when captures are off.
+
+    On a running event loop the record is built here and the write + prune are
+    handed to a worker thread. Off-loop callers (tests, scripts) write directly.
+    """
+    try:
+        prepared = _prepare_capture(
+            probe_id, fields, printer_id=printer_id, printer_type=printer_type,
+            firmware_version=firmware_version, print_id=print_id)
+        if prepared is None:
+            return None
+        rec, raw_len, now = prepared
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            task = loop.create_task(_run_capture_write(rec, now))
+            _capture_tasks.add(task)
+            task.add_done_callback(_capture_tasks.discard)
+        else:
+            _write_capture(rec, now)
+        return _capture_summary(rec, raw_len)
+    except Exception as e:                 # a probe must never break a printer path
+        log.debug("[Forensics] capture failed: %s", e)
+        return None
+
+
+def _read_capture(cid: str, printer_ids: set[str] | None = None) -> dict:
+    if not _valid_capture_id(cid):
+        raise ForensicsError(f"no capture {cid!r}")
+    path = _capture_path(cid)
+    try:
+        rec = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise ForensicsError(f"no capture {cid!r}") from e
+    if not isinstance(rec, dict):
+        raise ForensicsError(f"no capture {cid!r}")
+    if printer_ids is not None and rec.get("printer_id") not in (None, *printer_ids):
+        raise ForensicsError(f"no capture {cid!r}")
+    return rec
+
+
+def list_captures(printer_ids: set[str] | None = None) -> list[dict]:
+    _prune_captures()
+    out: list[dict] = []
+    directory = _capture_dir()
+    if not directory.exists():
+        return out
+    for path in directory.glob("*.json"):
+        try:
+            rec = json.loads(path.read_text())
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if printer_ids is not None and rec.get("printer_id") not in (None, *printer_ids):
+            continue
+        out.append(_capture_summary(rec, path.stat().st_size))
+    return sorted(out, key=lambda c: c.get("captured_at_ts") or 0, reverse=True)
+
+
+def read_capture(cid: str, printer_ids: set[str] | None = None) -> dict:
+    _prune_captures()
+    return _read_capture(cid, printer_ids)
+
+
+def delete_capture(cid: str, printer_ids: set[str] | None = None) -> bool:
+    if not _valid_capture_id(cid):
+        return False
+    try:
+        _read_capture(cid, printer_ids)
+    except ForensicsError:
+        return False
+    try:
+        _capture_path(cid).unlink()
+        return True
+    except OSError:
+        return False
+
+
+def export_capture_bundle(cid: str, printer_ids: set[str] | None = None) -> bytes:
+    """Build the redacted contribution zip for one diagnostic capture."""
+    rec = _read_capture(cid, printer_ids)
+    probe = PROBES.get(str(rec.get("probe"))) or {}
+    manifest = {
+        "bundle_version": BUNDLE_VERSION,
+        "kind": "diagnostic_capture",
+        "exported_at": _iso(),
+        "spooler_version": current_version(),
+        "probe": {
+            "id": probe.get("id"),
+            "issue": probe.get("issue"),
+            "issue_url": probe.get("issue_url"),
+            "description": probe.get("description"),
+            "fields": list(probe.get("fields") or []),
+        },
+        "capture": {
+            "id": rec.get("id"),
+            "captured_at": rec.get("captured_at"),
+            "printer_type": rec.get("printer_type"),
+            "firmware_version": rec.get("firmware_version"),
+            "fields": rec.get("fields") or {},
+        },
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
+        z.writestr("capture.json", json.dumps({
+            "probe": rec.get("probe"), "captured_at": rec.get("captured_at"),
+            "fields": rec.get("fields") or {},
+        }, indent=2, sort_keys=True))
     return buf.getvalue()
 
 

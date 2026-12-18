@@ -16,6 +16,7 @@ import time
 
 import config
 import eta
+import forensics
 import gcode
 import state
 from capabilities import CONTROL_CAPABILITIES
@@ -466,6 +467,11 @@ class PrinterConnection:
         fields actually present in the payload, exactly as reported.
         """
         return None
+
+    def diagnostic_capture_fields(self, probe_id: str) -> dict:
+        """Allowlisted sanitized fields for a diagnostic capture probe (#371).
+        Drivers override this for protocol-specific fields; never raw frames."""
+        return {}
 
     def _is_busy_between_prints(self) -> bool:
         """CC1 reports a machine-level mode in CurrentStatus alongside the
@@ -981,10 +987,28 @@ class PrinterConnection:
         if abs(remaining - prev) < self.REMAINING_JUMP_S:
             return
         where = f" at layer {layer}" if layer is not None else ""
-        shadow = self._eta_shadow.estimate.last if self._eta_shadow else None
+        shadow_state = self._eta_shadow.estimate if self._eta_shadow else None
+        shadow = shadow_state.last if shadow_state is not None else None
         theirs = f"; the file's figure {shadow:.0f} s" if shadow is not None else ""
         log.info(f"[Printer {self.name}] time-left estimate jumped "
                  f"{prev} s -> {remaining} s ({remaining - prev:+d} s){where}{theirs}")
+        if forensics.captures_enabled():
+            try:
+                pi = self._decoded_printinfo()
+                forensics.capture("eta_jump", {
+                    "layer": layer,
+                    "elapsed_s": pi.get("PrintTime"),
+                    "remaining_s": remaining,
+                    "previous_remaining_s": prev,
+                    "delta_s": remaining - prev,
+                    "eta_remaining_s": round(shadow_state.last) if shadow_state is not None and shadow_state.last is not None else None,
+                    "eta_pace": round(shadow_state.pace(), 2) if shadow_state is not None and shadow_state.last is not None else None,
+                    "time_map": "none" if shadow_state is None else ("ready" if shadow_state.ready else "warming"),
+                }, printer_id=self.id, printer_type=self.printer_type,
+                    firmware_version=self.firmware_version,
+                    print_id=self.forensic_print_id())
+            except Exception:
+                pass
 
     def _note_eta_shadow(self, pi: dict, active: bool, paused: bool) -> None:
         """#158: work out the time left from the file's own time map (shown on
@@ -1909,6 +1933,7 @@ class PrinterConnection:
         self._check_notifications()
         self._track_connection_for_notifications()
         d = self.to_dict()
+        forensics.note_status(self.id, d)
         state.publish("status_update", printer_id=self.id, printer=d)
         await state.broadcast_to_browsers({
             "type":    "printer_update",
@@ -1970,6 +1995,16 @@ class PrinterConnection:
             }
             self._notify_reason(self.state_reason)
             if kind == "pause":
+                if initiated_by == "unknown" and forensics.captures_enabled():
+                    try:
+                        cfields = dict(self.diagnostic_capture_fields("pause_unknown"))
+                        cfields["recent_status"] = forensics.recent_status(self.id)
+                        forensics.capture("pause_unknown", cfields, printer_id=self.id,
+                                          printer_type=self.printer_type,
+                                          firmware_version=self.firmware_version,
+                                          print_id=self.forensic_print_id())
+                    except Exception:
+                        pass
                 self._current_print_pauses.append({
                     "since":        self.state_reason["since"],
                     "until":        None,

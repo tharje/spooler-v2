@@ -24,6 +24,26 @@
 		record_count?: number;
 		dropped?: number;
 	};
+	type Probe = {
+		id: string;
+		issue: number;
+		issue_url: string;
+		description: string;
+		trigger: string;
+		fields: string[];
+		max_bytes: number;
+	};
+	type Capture = {
+		id: string;
+		probe: string;
+		issue: number;
+		issue_url: string;
+		captured_at: string;
+		printer_id?: string | null;
+		printer_type?: string | null;
+		firmware_version?: string | null;
+		size?: number;
+	};
 	type TimelineRecord = {
 		seq: number;
 		time: string;
@@ -45,6 +65,10 @@
 	let printerId = $state('');
 	let raw = $state(false);
 	let preRoll = $state(true);
+	let capturesEnabled = $state(false);
+	let probes = $state<Probe[]>([]);
+	let captures = $state<Capture[]>([]);
+	let captureLimits = $state<{ per_capture_bytes: number; total_bytes: number; keep_days: number; max_probes: number } | null>(null);
 	const printers = $derived(Object.values(live.printers).sort((a, b) => a.name.localeCompare(b.name)));
 	const activeIds = $derived(new Set(active.map((s) => s.id)));
 
@@ -57,6 +81,10 @@
 			sessions = st.sessions ?? [];
 			active = st.active ?? [];
 			recentLimit = st.recent_limit ?? 0;
+			capturesEnabled = !!st.captures_enabled;
+			probes = st.probes ?? [];
+			captures = st.captures ?? [];
+			captureLimits = st.capture_limits ?? null;
 		}
 		if (rec) recent = rec.records ?? [];
 		loading = false;
@@ -103,6 +131,34 @@
 			if (!r?.ok) return toast.error('Could not delete session');
 			toast('Session deleted');
 			await Promise.all([refresh(), live.loadForensics()]);
+		} finally {
+			busy = false;
+		}
+	}
+	async function toggleCaptures(enabled: boolean) {
+		busy = true;
+		try {
+			const r = await fetch('/api/forensics/captures/enabled', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ enabled })
+			}).catch(() => null);
+			const d = await r?.json().catch(() => ({}));
+			if (!r?.ok) return toast.error(d?.error || 'Could not change diagnostic captures');
+			capturesEnabled = !!d.enabled;
+			toast(capturesEnabled ? 'Diagnostic captures on' : 'Diagnostic captures off');
+			await refresh();
+		} finally {
+			busy = false;
+		}
+	}
+	async function removeCapture(id: string) {
+		busy = true;
+		try {
+			const r = await fetch(`/api/forensics/captures/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null);
+			if (!r?.ok) return toast.error('Could not delete capture');
+			toast('Capture deleted');
+			await refresh();
 		} finally {
 			busy = false;
 		}
@@ -159,6 +215,54 @@
 				<label class="flex items-start gap-3 text-sm"><Checkbox class="mt-0.5" bind:checked={raw} /><span>Include raw traffic (both directions). Leave off for a smaller, redacted session.</span></label>
 				<label class="flex items-start gap-3 text-sm"><Checkbox class="mt-0.5" bind:checked={preRoll} /><span>Include the recent timeline before this moment</span></label>
 				<Button disabled={busy} onclick={start}>{#if busy}<LoaderCircle class="animate-spin" />{:else}<CircleDot />{/if}Start capture</Button>
+			</Card.Content>
+		</Card.Root>
+
+		<Card.Root>
+			<Card.Header>
+				<Card.Title class="text-base">Diagnostic captures</Card.Title>
+				<Card.Description>
+					Opt-in small captures for known open bugs: only the fields listed below are kept. Nothing is uploaded; download a capture and attach it to its issue yourself.
+				</Card.Description>
+			</Card.Header>
+			<Card.Content class="space-y-3">
+				<div class="flex flex-wrap items-center gap-3">
+					<Badge variant={capturesEnabled ? 'default' : 'secondary'}>{capturesEnabled ? 'on' : 'off'}</Badge>
+					<Button size="sm" variant="secondary" disabled={busy} onclick={() => toggleCaptures(!capturesEnabled)}>
+						{capturesEnabled ? 'Turn off diagnostic captures' : 'Turn on diagnostic captures'}
+					</Button>
+					{#if captureLimits}
+						<span class="text-muted-foreground text-xs">Up to {captureLimits.max_probes} probes · {Math.round(captureLimits.total_bytes / (1024 * 1024))} MiB total · kept {captureLimits.keep_days} days</span>
+					{/if}
+				</div>
+				<div class="divide-y rounded-lg border text-sm">
+					{#each probes as p (p.id)}
+						<div class="space-y-1 px-3 py-2">
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="font-medium">{p.id}</span>
+								<a class="text-xs underline underline-offset-2" href={p.issue_url} target="_blank" rel="noopener">issue #{p.issue}</a>
+								<span class="text-muted-foreground text-xs">{p.description}</span>
+							</div>
+							<div class="text-muted-foreground text-xs">Records: {p.fields.join(', ')}</div>
+						</div>
+					{/each}
+				</div>
+				{#if captures.length === 0}
+					<p class="text-muted-foreground text-sm">No diagnostic captures yet.</p>
+				{:else}
+					<div class="divide-y rounded-lg border text-sm">
+						{#each captures as c (c.id)}
+							<div class="flex flex-wrap items-center gap-2 px-3 py-2">
+								<Badge variant="secondary">{c.probe}</Badge>
+								<a class="text-xs underline underline-offset-2" href={c.issue_url} target="_blank" rel="noopener">#{c.issue}</a>
+								<span class="min-w-0 flex-1 text-xs">{shortTime(c.captured_at)} · {c.printer_type || 'printer'}{#if c.firmware_version} {c.firmware_version}{/if}{#if c.printer_id} · {printerName(c.printer_id)}{/if}</span>
+								<Button size="sm" variant="secondary" href={`/api/forensics/captures/${encodeURIComponent(c.id)}`} target="_blank">View</Button>
+								<Button size="sm" variant="secondary" href={`/api/forensics/captures/${encodeURIComponent(c.id)}/download`} download data-sveltekit-reload><Download />Download</Button>
+								<Button size="sm" variant="ghost" disabled={busy} onclick={() => removeCapture(c.id)} aria-label="Delete capture"><Trash2 /></Button>
+							</div>
+						{/each}
+					</div>
+				{/if}
 			</Card.Content>
 		</Card.Root>
 

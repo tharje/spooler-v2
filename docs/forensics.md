@@ -68,3 +68,25 @@ and never uploads anything. Sensitive keys (`password`, `token`, `secret`, `acce
 `serial`, `mainboard`, `hostname`, `ip`, `mac`, `webhook`, …) and known printer secrets
 are replaced with `<redacted>` in timeline records; bind strings are scrubbed by the
 existing diagnostics redactor. Raw frames are the explicit local-only exception.
+
+## Diagnostic captures (#371)
+
+Under **Settings → Forensics**, **Diagnostic captures** is an opt-in mode (off by
+default, `maintenance` permission). Code-defined probes record small, allowlisted
+payloads only when their open issue has a matching bug:
+
+- `eta_jump` (#372) — when the remaining-time figure jumps by 300 s or more;
+- `pause_unknown` (#373) — when a print pauses without a known reason.
+
+Only the fields listed beside each probe in the UI are kept; no raw frames, filenames,
+printer names or identifiers enter a capture. Captures are stored under
+`DATA_DIR/forensics/captures/`: at most 64 KiB per capture, 2 MiB in total (oldest
+pruned first), deleted after 30 days, and at most 5 active probes (checked by `tests/test_forensics_captures.py`). `GET /api/forensics` lists them;
+`GET /api/forensics/captures/<id>` views one, `GET /api/forensics/captures/<id>/download`
+builds a redacted contribution bundle (manifest with probe/issue/version/printer
+type/firmware/fields only), and `DELETE /api/forensics/captures/<id>` deletes it.
+Nothing is uploaded; attach the downloaded bundle to the issue yourself.
+
+Developer check (never called by the server): `python scripts/check_forensics_probes.py`
+uses `gh` to verify every probe's issue is open and every open `needs-forensics` issue
+has an active probe.
