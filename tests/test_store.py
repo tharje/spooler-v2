@@ -212,7 +212,7 @@ def test_open_store_runs_the_one_time_history_and_ledger_imports():
     persistence.open_store()
 
     assert [e["filename"] for e in persistence.load_history()] == ["a.gcode"]
-    assert ledger.get(old["id"]) == {**old, "job_id": None}
+    assert ledger.get(old["id"]) == {**old, "job_id": None, "check": None, "moved_to": None}
 
 
 def test_reimport_after_a_lost_flag_does_not_duplicate_entries_without_ids():
@@ -1083,6 +1083,43 @@ def test_a_v4_store_without_a_ledger_table_is_refused(tmp_path):
         _for(db, tmp_path).load_history()
 
 
+def test_a_v5_ledger_gains_the_partial_deduction_columns(tmp_path):
+    db = tmp_path / "v5.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE prints (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                printer_id TEXT,
+                state TEXT NOT NULL DEFAULT 'finished',
+                ended_at REAL, result TEXT, filename TEXT, reference TEXT, material TEXT,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE ledger (
+                id TEXT PRIMARY KEY, history_id TEXT NOT NULL, job_id TEXT, printer_id TEXT,
+                spool_id INTEGER, grams REAL NOT NULL, mm REAL NOT NULL, created_at INTEGER,
+                status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+                sent_at INTEGER, next_try_at INTEGER, location TEXT, note TEXT
+            );
+            INSERT INTO ledger (id, history_id, spool_id, grams, mm, status)
+                VALUES ('h1:7', 'h1', 7, 12.5, 400.0, 'sent');
+            """
+        )
+        conn.execute("PRAGMA user_version=5")
+        conn.commit()
+
+    store_ = _for(db, tmp_path)
+    old = store_.get_ledger("h1:7")
+    assert old["check"] is None and old["moved_to"] is None and "part" not in old
+    assert store_.add_ledger_entry({"id": "h1:7:1", "history_id": "h1", "spool_id": 7, "grams": 10.0,
+                                    "mm": 330.0, "status": "pending", "part": 1})
+    assert store_.get_ledger("h1:7:1")["part"] == 1
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION == 6
+
+
 def test_legacy_ledger_json_is_imported_once_and_left_alone():
     old = {"id": "h" * 32 + ":7", "history_id": "h" * 32, "printer_id": "p1", "spool_id": 7,
            "grams": 12.5, "mm": 400.0, "created_at": 1000, "status": "pending", "attempts": 0,
@@ -1091,12 +1128,12 @@ def test_legacy_ledger_json_is_imported_once_and_left_alone():
     persistence.LEDGER_FILE.write_text(json.dumps([old]))
     before = persistence.LEDGER_FILE.read_text()
 
-    assert ledger.all_entries() == [{**old, "job_id": None}]
+    assert ledger.all_entries() == [{**old, "job_id": None, "check": None, "moved_to": None}]
     assert persistence.get_store().import_ledger() == 0
     assert persistence.LEDGER_FILE.read_text() == before
 
     persistence.LEDGER_FILE.write_text("[]")
-    assert ledger.all_entries() == [{**old, "job_id": None}]
+    assert ledger.all_entries() == [{**old, "job_id": None, "check": None, "moved_to": None}]
 
 
 def test_updating_a_ledger_entry_keeps_its_place():

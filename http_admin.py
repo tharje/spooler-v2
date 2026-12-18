@@ -406,7 +406,7 @@ class AdminMixin(HandlerBase):
 
     @requires_feature("job_queue")
     def _handle_queue_upload(self):
-        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=&note=&project=&reference=&due=
+        """POST /api/queue/upload?name=<file>&printer_type=&printer_id=&material=&colour=&quantity=&priority=&note=&project=&reference=&due=&not_before=&finish_by=
         with the raw file as the request body -- same streaming pattern as
         _handle_upload, but the file goes into the queue instead of straight
         to a printer."""
@@ -423,7 +423,8 @@ class AdminMixin(HandlerBase):
                 self._json({"error": str(e)}, 413 if "too large" in str(e) else 400)
                 return
             requirements = {k: params.get(k, [""])[0] for k in
-                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority", "note", "project", "reference", "due")}
+                             ("printer_type", "printer_id", "material", "colour", "quantity", "priority", "note", "project", "reference", "due",
+                              "not_before", "finish_by")}
             pid = (requirements.get("printer_id") or "").strip()
             if pid and not self._can_see_printer(pid):
                 self._json({"error": "Printer not found"}, 404)
@@ -465,7 +466,7 @@ class AdminMixin(HandlerBase):
 
     @requires_feature("job_queue")
     def _handle_queue_update(self):
-        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?, reference?, result: "ok"|"failed"|null?}"""
+        """PATCH /api/queue/<job id> {priority?, quantity?, move: "up"|"down"?, status: "cancelled"?, note?, project?, reference?, result: "ok"|"failed"|null?, not_before?, finish_by?}"""
         job_id = urllib.parse.unquote(self.path[len("/api/queue/"):])
         try:
             changes = json.loads(self._read_body() or b"{}")
@@ -587,7 +588,7 @@ class AdminMixin(HandlerBase):
         """Authorise cancelling/removing a queued job by its owner. Reordering or
         re-prioritising (not cancelling) needs the general queue.manage permission;
         cancelling needs job.cancel_own (for your own) or job.cancel_any. Writing
-        the job's note, project, reference or result (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
+        the job's note, project, reference, result or time bounds (note=True) is allowed to whoever may cancel it or manage the queue. Sends the
         error response and returns False when not allowed. No-ops (returns True)
         when login is off or the request carries no identity (single-admin/tests)."""
         from auth import AUTH_ENABLED

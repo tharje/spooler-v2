@@ -16,7 +16,8 @@ from contextlib import AbstractContextManager
 # The column order for the insert, the upsert and the read-back. The DDL below
 # and the store's migration repeat the names: a new column touches all three.
 FIELDS = ("id", "history_id", "job_id", "printer_id", "spool_id", "grams", "mm", "created_at",
-          "status", "attempts", "last_error", "sent_at", "next_try_at", "location", "note")
+          "status", "attempts", "last_error", "sent_at", "next_try_at", "location", "note",
+          "part", "check_note", "moved_to")
 _COLUMNS = ", ".join(FIELDS)
 _PLACEHOLDERS = ", ".join("?" for _ in FIELDS)
 _INSERT_VALUES = f"INSERT INTO ledger({_COLUMNS}) VALUES ({_PLACEHOLDERS})"
@@ -54,7 +55,10 @@ _SCHEMA_STATEMENTS = (
         sent_at     INTEGER,
         next_try_at INTEGER,
         location    TEXT,
-        note        TEXT
+        note        TEXT,
+        part        INTEGER,
+        check_note  TEXT,
+        moved_to    INTEGER
     )
     """,
     "CREATE INDEX IF NOT EXISTS ledger_due ON ledger(status, next_try_at)",
@@ -81,10 +85,6 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         ensure_job_index(conn)
 
 
-def _values(entry: dict) -> tuple:
-    return tuple(entry.get(field, 0 if field == "attempts" else None) for field in FIELDS)
-
-
 def insert(conn: sqlite3.Connection, entry: dict) -> sqlite3.Cursor:
     return conn.execute(_INSERT, _values(entry))
 
@@ -96,8 +96,31 @@ def merge(conn: sqlite3.Connection, entry: dict) -> sqlite3.Cursor:
     return conn.execute(_MERGE, _values(entry))
 
 
+# A partial deduction (#142) carries `part`, its number within the print; a
+# sent one whose link was corrected afterwards carries `check`, what to verify
+# in Spoolman; a part moved to the right spool names it in `moved_to`. The
+# column is check_note because CHECK is an SQL keyword.
+_RENAMED = {"check_note": "check"}
+
+
+def _values(entry: dict) -> tuple:
+    return tuple(entry.get(_RENAMED.get(field, field), 0 if field == "attempts" else None)
+                 for field in FIELDS)
+
+
+def add_part_columns(conn: sqlite3.Connection) -> None:
+    """Add the #142 columns to a ledger table that predates them."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(ledger)")}
+    for name, kind in (("part", "INTEGER"), ("check_note", "TEXT"), ("moved_to", "INTEGER")):
+        if name not in existing:
+            conn.execute(f"ALTER TABLE ledger ADD COLUMN {name} {kind}")
+
+
 def _as_dict(row) -> dict:
-    return dict(zip(FIELDS, row))
+    entry = {_RENAMED.get(field, field): value for field, value in zip(FIELDS, row)}
+    if entry.get("part") is None:
+        del entry["part"]        # a final deduction has no part number, as before #142
+    return entry
 
 
 class LedgerOps:

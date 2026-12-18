@@ -12,7 +12,9 @@ import buttons
 import channels
 import config
 import features
+import forensics
 import gcode
+import uploads
 import job_queue
 import control
 import diagnostics
@@ -66,6 +68,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "_on_change", [])
     monkeypatch.setattr(config, "_last_test_results", {})
     monkeypatch.setattr(gcode, "GCODE_META_FILE", tmp_path / "gcode_meta.json")
+    monkeypatch.setattr(uploads, "UPLOAD_DIR", tmp_path / "uploads")
     monkeypatch.setattr(job_queue, "QUEUE_DIR", tmp_path / "queue")
     monkeypatch.setattr(job_queue, "QUEUE_FILE", tmp_path / "queue" / "queue.json")
     # Shared in-memory runtime state: tray links/spools and the Spoolman
@@ -84,6 +87,8 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(prints, "_subscribers", [])
     records.reset()
     diagnostics.clear_plugin_secrets()
+    forensics.reset()
+    monkeypatch.setattr(forensics, "FORENSICS_DIR", tmp_path / "forensics")
     monkeypatch.setattr(spoolman, "_spool_index_cache", (0.0, {}))
     monkeypatch.setattr(spoolman, "_spool_snapshot", {})
     monkeypatch.setattr(spoolman, "_spool_snapshot_at", 0.0)

@@ -202,3 +202,14 @@ def test_with_login_off_the_camera_stays_open(world, monkeypatch):
     monkeypatch.setattr(auth, "AUTH_ENABLED", False)
     monkeypatch.setattr(http_handler, "AUTH_ENABLED", False, raising=False)
     assert _call("GET", "/api/camera/p1")[0] == 200
+
+
+def test_auth_does_not_import_features():
+    """features imports auth (for AUTH_ENABLED); auth must not import features
+    back. The HTTP layer says whether API access is on (#149)."""
+    import ast
+    import pathlib
+    tree = ast.parse(pathlib.Path(auth.__file__).read_text())
+    imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+    assert "features" not in imported

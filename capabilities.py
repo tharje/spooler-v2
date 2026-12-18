@@ -60,6 +60,10 @@ CAPABILITIES: dict[str, Capability] = {
         _printer("canvas_records", "A Canvas slot's record changes only when a tag is scanned "
                                    "or the slot is set on the printer, and the slot reports "
                                    "status 0 while no spool is in it (Canvas auto-link)"),
+        _printer("file_info", "Look up a file on the printer's storage: its size, print time "
+                              "and filament, for the print dialog"),
+        _printer("read_back", "Read a file back from the printer's storage, so Spooler learns "
+                              "the pauses and layer times of a file it never received"),
         _file("pauses_by_layer", "Every planned pause carries the layer it belongs to"),
     )
 }

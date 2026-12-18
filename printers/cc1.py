@@ -9,6 +9,7 @@ import re
 import time
 from typing import Any
 
+import forensics
 import state
 from persistence import dump_raw_message
 from printers.base import PrinterConnection, classify_offline_reason
@@ -352,8 +353,12 @@ class CC1Connection(PrinterConnection):
         if not self.ws or not self.connected:
             return False
         msg = make_msg(cmd, data, self.mainboard_id)
+        text = json.dumps(msg)
         try:
-            await self.ws.send(json.dumps(msg))
+            await self.ws.send(text)
+            forensics.record_wire(self.id, "cc1_ws", "tx", text, decoded=msg,
+                                  method=cmd, correlation_id=msg.get("Id"),
+                                  print_id=self.forensic_print_id())
             return True
         except Exception as e:
             log.warning(f"[Printer {self.name}] Send error: {e}")
@@ -370,8 +375,13 @@ class CC1Connection(PrinterConnection):
         active_tray = ci.get("active_tray_id", -1)
         if active_tray != self._prev_active_tray_id:
             from_idle = self._prev_active_tray_id < 0
+            prev_active = self._prev_active_tray_id
             self._prev_active_tray_id = active_tray
             spool_id = (state.tray_map.get(self.id) or {}).get(str(active_tray)) if active_tray >= 0 else None
+            forensics.record("printer.cc1", "state", "active_tray_changed",
+                             {"previous": prev_active, "active_tray": active_tray,
+                              "spool_id": spool_id, "from_idle": from_idle},
+                             printer_id=self.id, print_id=self.forensic_print_id())
             self._on_tray_change(spool_id, from_idle=from_idle)
             log.info(f"[Printer {self.name}] Active tray changed → {active_tray}, spool {spool_id}")
 
@@ -381,7 +391,12 @@ class CC1Connection(PrinterConnection):
         try:
             msg = json.loads(raw)
         except Exception:
+            forensics.record_wire(self.id, "cc1_ws", "rx", raw, decoded=None,
+                                  print_id=self.forensic_print_id())
             return
+        forensics.record_wire(self.id, "cc1_ws", "rx", raw, decoded=msg,
+                              correlation_id=msg.get("Id"),
+                              print_id=self.forensic_print_id())
         log.debug("[Printer %s] cc1 message: %s (%d B)", self.name,
                   ",".join(sorted(msg)[:4]) or "?", len(raw))
 

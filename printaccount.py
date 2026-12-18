@@ -16,6 +16,7 @@ Pure logic plus one row in the store; nothing here talks to a printer or Spoolma
 
 import sqlite3
 import uuid
+from typing import NamedTuple
 
 import persistence
 import state
@@ -71,6 +72,17 @@ def update_running_labels(print_id: str, job_id: str, labels: dict) -> bool:
     return True
 
 
+class Part(NamedTuple):
+    """A deduction booked while the print runs (#142). `key` is the
+    per_spool key it came from, `spool` where the ledger sends it, `n` its
+    number for that spool: the ledger id is `<print>:<spool>:<n>`."""
+    key: object
+    n: int
+    spool: object
+    mm: float
+    grams: float
+
+
 class PrintAccounting:
     def __init__(self, print_id: str | None = None, current_spool=None, start_spool=None,
                  filename: str = "", started_at: float | None = None, job_id: str | None = None,
@@ -89,6 +101,12 @@ class PrintAccounting:
         self.snapshot_mm = 0.0                # total at the last spool switch
         self.per_spool: dict = {}             # spool id (or None) -> mm
         self.resets = 0
+        # Deductions booked while the print runs (#142). Saved, so a restart
+        # neither repeats nor loses one.
+        self.parts: list[Part] = []
+        # Links corrected during the print: {wrong spool: right spool}. Parts
+        # keep the spool the ledger booked them to; the history follows this.
+        self.corrected: dict = {}
 
     # ── numbers ──────────────────────────────────────────────────────────────
 
@@ -134,12 +152,22 @@ class PrintAccounting:
 
         Used when a person links the spool that was really in the slot during
         the print. Everything the old link has taken so far moves over; the
-        current segment is closed first, so nothing is left on the old id."""
+        current segment is closed first, so nothing is left on the old id.
+
+        Except what partial deductions already booked to the old spool (#142):
+        those are the ledger's to move (what Spoolman doesn't have yet) or
+        to flag (what it has). Only the rest moves here; the history follows
+        `corrected`."""
         if old_spool == new_spool:
             return
+        if old_spool is not None:
+            self.corrected[old_spool] = new_spool
         self._attribute_to_current()
-        mm = self.per_spool.pop(old_spool, 0.0)
-        if mm:
+        booked = self.booked_mm(old_spool)
+        mm = self.per_spool.pop(old_spool, 0.0) - booked
+        if booked:
+            self.per_spool[old_spool] = booked
+        if mm > 0:
             self.per_spool[new_spool] = self.per_spool.get(new_spool, 0.0) + mm
         if self.current_spool == old_spool:
             self.current_spool = new_spool
@@ -151,6 +179,44 @@ class PrintAccounting:
         if delta > 0:
             self.per_spool[self.current_spool] = self.per_spool.get(self.current_spool, 0.0) + delta
         self.snapshot_mm = self.total_mm()
+
+    def unbooked_mm(self, key) -> float:
+        """What `key` has used that no partial deduction has booked yet,
+        counting the running segment when it is the feeding spool."""
+        mm = self.per_spool.get(key, 0.0)
+        if key == self.current_spool:
+            mm += self.total_mm() - self.snapshot_mm
+        return mm - self.booked_mm(key)
+
+    def booked_mm(self, key) -> float:
+        return sum(p.mm for p in self.parts if p.key == key)
+
+    def book_part(self, key, spool, mm: float, grams: float) -> Part:
+        """Note a partial deduction of `mm` from `key` (sent to `spool`),
+        numbered from 1 per spool, as the ledger id is `<print>:<spool>:<n>`."""
+        part = Part(key, 1 + sum(1 for p in self.parts if p.spool == spool), spool, mm, grams)
+        self.parts.append(part)
+        return part
+
+    def drop_part(self, part: Part) -> None:
+        """Take back a part that could not be saved: it is booked again later."""
+        self.parts.remove(part)
+
+    def right_spool(self, spool):
+        """The spool a corrected link says it really was."""
+        seen = set()
+        while spool in self.corrected and spool not in seen:
+            seen.add(spool)
+            spool = self.corrected[spool]
+        return spool
+
+    def part_grams_by_spool(self) -> dict:
+        """{right spool: grams} the parts took, for the history."""
+        out: dict = {}
+        for p in self.parts:
+            spool = self.right_spool(p.spool)
+            out[spool] = out.get(spool, 0) + p.grams
+        return out
 
     def finish(self) -> dict:
         """The print is over: attribute the rest and return {spool: mm}."""
@@ -168,6 +234,8 @@ class PrintAccounting:
             "filename": self.filename, "started_at": self.started_at, "carry_mm": self.carry_mm,
             "last_raw_mm": self.last_raw_mm, "snapshot_mm": self.snapshot_mm, "resets": self.resets,
             "per_spool": [[k, v] for k, v in self.per_spool.items()],   # JSON keys can't be None/int
+            "parts": [list(p) for p in self.parts],
+            "corrected": [[k, v] for k, v in self.corrected.items()],
         }
 
     @classmethod
@@ -181,6 +249,8 @@ class PrintAccounting:
         a.snapshot_mm = float(d.get("snapshot_mm") or 0)
         a.resets = int(d.get("resets") or 0)
         a.per_spool = {k: float(v) for k, v in (d.get("per_spool") or [])}
+        a.parts = [Part(*p) for p in (d.get("parts") or [])]
+        a.corrected = {k: v for k, v in (d.get("corrected") or [])}
         return a
 
 

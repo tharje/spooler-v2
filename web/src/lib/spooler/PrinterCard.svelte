@@ -4,7 +4,7 @@
 	import { Progress } from '#lib/components/ui/progress/index.js';
 	import Reel from './Reel.svelte';
 	import Controls from './Controls.svelte';
-	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock } from '@lucide/svelte';
+	import { Clock, Flag, Layers, Spool as SpoolIcon, Timer, VideoOff, FolderOpen, TriangleAlert, Wrench, Lightbulb, CalendarClock, Bug } from '@lucide/svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import type { Printer, Spool } from './types';
 	import { live } from './live.svelte';
@@ -63,6 +63,7 @@
 	const pz = $derived(pauses(p));
 	const reason = $derived(p.state_reason ? reasonText(p.state_reason) : null);
 	const stale = $derived(isStale(p, live.serverNow()));
+	const capturing = $derived(live.forensicsActive.some((s) => s.printer_id === null || s.printer_id === p.id));
 	// The camera stream dropped: say so, with the CC2's known fix.
 	let camFailed = $state(false);
 	$effect(() => {
@@ -98,33 +99,36 @@
 {/snippet}
 
 <Card.Root size="sm" class="gap-0 py-0 [container-type:inline-size]">
-	<Card.Header class="flex flex-row items-center gap-2.5 py-3">
+	<Card.Header class="flex flex-row flex-wrap items-center gap-2.5 py-3">
 		<span class="relative flex size-2.5">
 			{#if st.live}<span class="absolute inline-flex size-full animate-ping rounded-full bg-info opacity-60"></span>{/if}
 			<span class="relative inline-flex size-2.5 rounded-full {p.connected ? 'bg-info' : 'bg-muted-foreground'}"></span>
 		</span>
-		<div class="min-w-0 flex-1">
-			<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-				<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
-				<span class="text-muted-foreground text-xs break-words">
-					<span class="model-full">{fullName(p)}</span>
-					<span class="model-short">{shortName(p)}</span>
-				</span>
-				{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
-					<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="flex items-center gap-1 text-xs text-warning hover:underline" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
-				{/if}
-			</div>
+		<div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+			<Card.Title class="text-base! font-semibold break-words">{p.name}</Card.Title>
+			<span class="text-muted-foreground text-xs break-words">
+				<span class="model-full">{fullName(p)}</span>
+				<span class="model-short">{shortName(p)}</span>
+			</span>
 		</div>
-		{#if p.firmware_tested === false && p.firmware_version}
-			<a href={ISSUES_URL} target="_blank" rel="noopener"
-				class="inline-flex items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5 text-2xs font-semibold whitespace-nowrap text-warning hover:underline sm:px-2"
-				aria-label="Firmware {p.firmware_version} has not been tested with this version of Spooler. Report it on GitHub."
-				title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">
-				<TriangleAlert class="size-3" /><span class="hidden sm:inline">fw {p.firmware_version} </span>untested
-			</a>
-		{/if}
-		<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
-		<Button variant="ghost" size="icon" class="size-8 rounded-sm" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
+		<div class="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+			{#if capturing}
+				<Badge variant="secondary" class="gap-1 bg-danger/15 text-danger" role="status" title="A forensics capture is recording this printer. Stop it in Settings → Forensics."><Bug class="size-3" />Capturing</Badge>
+			{/if}
+			{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
+				<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="inline-flex h-5 items-center gap-1 rounded-4xl bg-warning/15 px-2 text-xs font-medium whitespace-nowrap text-warning hover:bg-warning/25" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
+			{/if}
+			{#if p.firmware_tested === false && p.firmware_version}
+				<a href={ISSUES_URL} target="_blank" rel="noopener"
+					class="inline-flex h-5 items-center gap-1 rounded-4xl bg-warning/15 px-2 text-xs font-medium whitespace-nowrap text-warning hover:bg-warning/25"
+					aria-label="Firmware {p.firmware_version} has not been tested with this version of Spooler. Report it on GitHub."
+					title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">
+					<TriangleAlert class="size-3" /><span class="hidden sm:inline">fw {p.firmware_version} </span>untested
+				</a>
+			{/if}
+			<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
+			<Button variant="ghost" size="icon" class="size-8 rounded-sm" disabled={!p.connected} title="Files" aria-label="Files" onclick={() => live.openFiles(p.id)}><FolderOpen class="size-4" /></Button>
+		</div>
 	</Card.Header>
 
 	{#if reason && p.state_reason}
@@ -191,16 +195,16 @@
 					<div class="space-y-1.5">
 						{@render statsRow(duration(p.time_elapsed), `${p.layer} / ${p.total_layer}`, Clock, active ? duration(timeLeft(p)) : '—')}
 						{#if used || eta}
-							<div class="text-muted-foreground grid grid-cols-3 gap-2 text-xs">
+							<div class="text-muted-foreground flex flex-wrap items-start justify-between gap-x-2 gap-y-1 text-xs">
 								{#if used}
-									<span class="col-span-2 flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{used}</span>
+									<span class="flex min-w-0 items-start gap-1.5"><SpoolIcon class="mt-0.5 size-3.5 shrink-0" />{used}</span>
 								{:else}
 									<span></span>
 								{/if}
 								{#if eta}
-									<span class="flex flex-col items-end">
-										<span class="flex items-center gap-1.5 whitespace-nowrap"><Flag class="size-3.5" />{eta}</span>
-										{#if pace}<span class="whitespace-nowrap" title="Measured against the slicer's own time plan for this file">{pace}</span>{/if}
+									<span class="ml-auto flex items-center justify-end gap-1.5 whitespace-nowrap">
+										<span class="flex items-center gap-1.5"><Flag class="size-3.5" />{eta}</span>
+										{#if pace}<span title="Measured against the slicer's own time plan for this file">· {pace}</span>{/if}
 									</span>
 								{:else}
 									<span></span>

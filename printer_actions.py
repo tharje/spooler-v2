@@ -12,6 +12,7 @@ import contextvars
 import plugins.checks as plugin_checks
 import control
 import features
+import forensics
 
 from printers.protocol import (
     CMD_CAMERA, CMD_DELETE_FILES, CMD_LIGHT,
@@ -142,12 +143,18 @@ async def start_print(printer, filename, print_opts=None, *,
     printer.set_pending_print(
         owner=ACTOR.get() or None,
         leveling=bool(print_opts.get("leveling")) if print_opts else None)
+    forensics.record(f"printer.{printer.printer_type}", "intent", "start_print",
+                     {"filename": filename, "print_opts": print_opts or {}},
+                     printer_id=printer.id)
     ok = False
     try:
         ok = await printer.start_print_file(filename, print_opts=print_opts)
     finally:
         if not ok:      # refused or raised: the next print must not be taken for this one
             printer.clear_pending_print()
+        forensics.record(f"printer.{printer.printer_type}", "decision", "start_print_result",
+                         {"ok": bool(ok), "error": None if ok else "Could not start print"},
+                         printer_id=printer.id)
     return None if ok else "Could not start print"
 
 
@@ -180,8 +187,14 @@ async def delete_file(printer, filename) -> str | None:
 
 def get_file_info(printer, filename) -> None:
     filename = (filename or "").strip()
-    if filename and hasattr(printer, "fetch_file_info"):
+    if not filename:
+        return
+    if "file_info" in printer.capabilities:
         asyncio.create_task(printer.fetch_file_info(filename))
+    # A file Spooler never received: read it back while the dialog is open,
+    # so its pauses and layer times are known before it starts (#156).
+    if "read_back" in printer.capabilities:
+        asyncio.create_task(printer.learn_file(filename))
 
 
 # ── Advanced control (T12) ────────────────────────────────────────────────────

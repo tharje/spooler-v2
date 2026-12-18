@@ -5,12 +5,16 @@ import {
 	addedText,
 	boardColumns,
 	canWriteNote,
-	dueFromInput,
-	dueToInput,
+	timeFromInput,
+	timeToInput,
 	infoText,
 	jobMaterials,
+	jobSeconds,
+	jobStartAfter,
+	jobTimeText,
 	labelsFollowPrint,
 	linkedPrinterVisible,
+	timeBoundsText,
 	listSections,
 	finishAt,
 	priorityLevel,
@@ -140,12 +144,12 @@ describe('priority and due date', () => {
 		expect([5, 2, 1, 0, -1, -7, NaN].map(priorityLevel)).toEqual([2, 2, 1, 0, -1, -1, 0]);
 	});
 
-	it('turns a due date into the input and back', () => {
+	it('turns a time into the input and back', () => {
 		const sec = Math.round(new Date(2026, 11, 8, 14, 30).getTime() / 1000);
-		expect(dueToInput(sec)).toBe('2026-12-08T14:30');
-		expect(dueFromInput('2026-12-08T14:30')).toBe(sec);
-		expect(dueToInput(null)).toBe('');
-		expect(dueFromInput('')).toBeNull();
+		expect(timeToInput(sec)).toBe('2026-12-08T14:30');
+		expect(timeFromInput('2026-12-08T14:30')).toBe(sec);
+		expect(timeToInput(null)).toBe('');
+		expect(timeFromInput('')).toBeNull();
 	});
 });
 
@@ -287,5 +291,100 @@ describe('readyPrinterFor', () => {
 	});
 	it('is null for a job that is not waiting', () => {
 		expect(readyPrinterFor({ ...ready, ready_on: 'cc1' }, [ready])).toBeNull();
+	});
+});
+
+
+describe('queue job time bounds (#327)', () => {
+	const at = (h: number, m: number, dayOffset = 0) => new Date(2026, 11, 16 + dayOffset, h, m, 0, 0).getTime() / 1000;
+	const now = at(14, 0);
+	const clock = (s: number) => new Date(s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const printers = { cc1: { id: 'cc1', printer_type: 'cc1', warmup: { any: 300, finish_in_s: null } } };
+	const timed = (over: Partial<QueueJob> = {}) => job({ id: 'a', print_info: { print_time: 3600 }, ...over });
+
+	it('holds a job until not_before, and after that shows when it starts', () => {
+		const j = timed({ not_before: at(16, 30) });
+		expect(jobTimeText(j, printers, now)).toEqual({ text: `Starts ${clock(at(16, 30))}`, late: false });
+		expect(jobTimeText(timed({ not_before: at(16, 30, 1) }), printers, now)).toEqual({
+			text: `Starts tomorrow ${clock(at(16, 30, 1))}`, late: false
+		});
+	});
+
+	it('works finish_by back through the print and the printer warm-up, in the planned-start wording', () => {
+		const finish = at(16, 0);
+		const j = timed({ finish_by: finish });
+		const start = finish - 3600 - 300;
+		expect(jobStartAfter(j, printers.cc1)).toBe(start);
+		expect(jobTimeText(j, printers, now)).toEqual({
+			text: `Starts ${clock(start)} · done ~${clock(finish)}`, late: false
+		});
+		expect(jobTimeText(j, printers, start + 1)).toEqual({
+			text: `Late · Starts ${clock(start)} · done ~${clock(finish)}`, late: true
+		});
+	});
+
+	it('takes the later of both bounds and counts every copy', () => {
+		const finish = at(16, 0);
+		const j = timed({ finish_by: finish, quantity: 2 });
+		expect(jobSeconds(j, printers.cc1)).toBe(2 * (3600 + 300));
+		expect(jobStartAfter(j, printers.cc1)).toBe(finish - 2 * 3900);
+		const both = timed({ not_before: at(15, 0), finish_by: finish });
+		expect(jobStartAfter(both, printers.cc1)).toBe(at(15, 0));
+		expect(timeBoundsText(at(15, 0), finish, now)).toBe(`Starts ${clock(at(15, 0))} · done ~${clock(finish)}`);
+	});
+
+	it('counts the printer’s usual overrun, like the planned-start dialog', () => {
+		const finish = at(16, 0);
+		const running = { cc1: { ...printers.cc1, warmup: { any: 300, finish_in_s: null, overrun_pct: 10 } } };
+		const j = timed({ finish_by: finish });
+		// 1 h + 10 % = 66 min, plus 5 min getting ready.
+		expect(jobSeconds(j, running.cc1)).toBe(3960 + 300);
+		expect(jobStartAfter(j, running.cc1)).toBe(finish - 4260);
+		expect(jobTimeText(j, running, now)).toEqual({
+			text: `Starts ${clock(finish - 4260)} · done ~${clock(finish)}`, late: false
+		});
+		// A printer that usually finishes early adds nothing.
+		const fast = { cc1: { ...printers.cc1, warmup: { any: 300, finish_in_s: null, overrun_pct: -8 } } };
+		expect(jobSeconds(j, fast.cc1)).toBe(3900);
+	});
+
+	it('marks a job late only while it is still queued after its latest start', () => {
+		const finish = at(16, 0);
+		const start = finish - 3600 - 300;
+		const queued = timed({ finish_by: finish });
+		expect(jobTimeText(queued, printers, start + 1)?.late).toBe(true);
+		const assigned = timed({ finish_by: finish, status: 'assigned', assigned_printer_id: 'cc1' });
+		expect(jobTimeText(assigned, printers, start + 1)).toEqual({
+			text: `Starts ${clock(start)} · done ~${clock(finish)}`, late: false
+		});
+	});
+
+	it('shows the chosen bounds in the add-to-queue dialog without a file estimate', () => {
+		expect(timeBoundsText(at(5, 42, 1), null, now)).toBe(`Starts tomorrow ${clock(at(5, 42, 1))}`);
+		expect(timeBoundsText(null, at(16, 0), now)).toBe(`done ~${clock(at(16, 0))}`);
+		expect(timeBoundsText(null, null, now)).toBeNull();
+	});
+
+	it('delays the queue schedule until not_before or the latest finish_by start', () => {
+		const nowMs = 2_000_000_000_000;
+		const nowS = nowMs / 1000;
+		const held = timed({ not_before: nowS + 100 });
+		const r = queueSchedule([held], printers, nowMs);
+		expect(r.jobs.a.end).toBe((nowS + 100 + 3600 + 300) * 1000);
+
+		const finish = nowS + 5000;
+		const by = timed({ finish_by: finish });
+		const r2 = queueSchedule([by], printers, nowMs);
+		expect(r2.jobs.a.end).toBe(finish * 1000);
+	});
+
+	it('uses the same duration helper with overrun and a clamped quantity', () => {
+		const nowMs = 2_000_000_000_000;
+		const nowS = nowMs / 1000;
+		const running = { cc1: { ...printers.cc1, warmup: { any: 100, finish_in_s: null, overrun_pct: 10 } } };
+		const j = timed({ id: 'a', quantity: 0, not_before: nowS + 100 });
+		// quantity 0 is treated as one copy: 3600 s + 10 % = 3960 s, plus 100 s warm-up.
+		const r = queueSchedule([j], running, nowMs);
+		expect(r.jobs.a.end).toBe((nowS + 100 + 3960 + 100) * 1000);
 	});
 });

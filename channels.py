@@ -45,11 +45,20 @@ def wire() -> None:
     _wire_mqtt_bridge()
     _wire_tray_inventory()
     _wire_records()
+    _wire_forensics()
     _wire_canvas_autolink()
     _wire_filament_check()
     _wire_warmup()
     _wire_planned()
+    _wire_ledger()
     _wire_plugins()
+
+
+def _wire_ledger() -> None:
+    """Deductions booked while a print runs (#142), and links corrected
+    during one, go to the ledger as events, not as calls from the printer."""
+    import ledger
+    ledger.wire()
 
 
 def _wire_planned() -> None:
@@ -160,6 +169,12 @@ def _wire_records() -> None:
     driver connection transitions, translated by the records module."""
     import records
     records.wire()
+
+
+def _wire_forensics() -> None:
+    """The always-on recent evidence timeline reads printer lifecycle events."""
+    import forensics
+    forensics.wire()
 
 
 def _wire_dataset() -> None:
