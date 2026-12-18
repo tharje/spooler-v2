@@ -719,9 +719,23 @@ def test_stats_and_the_csv_only_count_visible_printers(two_printers):
 
     status, data = _call("GET", "/api/stats?from=2026-01-01&to=2026-12-31", worker)
     status_csv, _, body = _raw_call("GET", "/api/history.csv?from=2026-01-01&to=2026-12-31", worker)
+    status_export, _, exported = _raw_call("GET", "/api/history/export", worker)
 
     assert status == 200 and set(data["by_printer"]) == {"p1"}
     assert status_csv == 200 and b"mine.gcode" in body and b"theirs.gcode" not in body
+    assert status_export == 200 and b"mine.gcode" in exported and b"theirs.gcode" not in exported
+
+
+def test_stats_and_csv_refuse_a_hidden_printer_parameter(two_printers):
+    _print_history("a" * 32, "p1", "mine.gcode")
+    _print_history("b" * 32, "p2", "theirs.gcode")
+    worker = _restricted_user()
+
+    status, data = _call("GET", "/api/stats?from=2026-01-01&to=2026-12-31&printer=p2", worker)
+    status_csv, _, body = _raw_call("GET", "/api/history.csv?from=2026-01-01&to=2026-12-31&printer=p2", worker)
+
+    assert status == 200 and data["prints"] == 0 and data["by_printer"] == {}
+    assert status_csv == 200 and b"mine.gcode" not in body and b"theirs.gcode" not in body
 
 
 def test_a_hidden_prints_reference_cannot_be_changed(two_printers):

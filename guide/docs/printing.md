@@ -102,7 +102,7 @@ With Spoolman on, a waiting job gets a yellow warning when the spool in its prin
 
 A finished job shows the picture taken when the print ended; tap it for the full size. Then:
 
-- **✓ OK** or **✗ Failed** is your verdict on how it came out. It goes into the print's history too; tap again to clear it.
+- **✓ OK** or **✗ Failed** is your verdict on how it came out. It goes into the print's history too. **Clear verdict** moves the print back to Check it.
 - **Print again** queues the same file once more, with its project, reference number and note.
 
 ### The board

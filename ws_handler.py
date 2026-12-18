@@ -11,7 +11,7 @@ import uuid
 import plugins.checks as plugin_checks
 import power
 import printer_actions
-import power_vendors
+from power import vendors
 import state
 import buttons
 import features
@@ -188,9 +188,9 @@ async def _dispatch_printer_action(action, printer, msg,
     return None
 
 
-def _power_credentials(msg: dict) -> power_vendors.Credentials:
+def _power_credentials(msg: dict) -> vendors.Credentials:
     """The credentials a detect/list/test request carries (never stored)."""
-    return power_vendors.Credentials(
+    return vendors.Credentials(
         token=msg.get("token") or None,
         username=msg.get("username") or None,
         password=msg.get("password") or None,
@@ -261,10 +261,10 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
         if b.get("kind") == "power" and b.get("vendor", "custom") != "custom":
             try:
                 learned = await loop.run_in_executor(
-                    None, power_vendors.read_state, b.get("vendor"),
+                    None, vendors.read_state, b.get("vendor"),
                     b.get("base_url"), b.get("target") or "",
                     buttons.credentials_for(b))
-            except power_vendors.VendorError:
+            except vendors.VendorError:
                 learned = None
             if learned:
                 buttons.set_state(b["id"], learned)
@@ -283,9 +283,9 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
     if action == "detect_power_vendor":
         creds = _power_credentials(msg)
         try:
-            vendor = await loop.run_in_executor(None, power_vendors.detect,
+            vendor = await loop.run_in_executor(None, vendors.detect,
                                                 msg.get("base_url"), creds)
-        except power_vendors.VendorError as e:
+        except vendors.VendorError as e:
             await ws.send(json.dumps({"type": "power_vendor", "vendor": None,
                                       "base_url": msg.get("base_url"),
                                       "error": str(e)}))
@@ -297,9 +297,9 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
     if action == "list_power_targets":
         try:
             targets = await loop.run_in_executor(
-                None, power_vendors.list_targets, msg.get("vendor") or "",
+                None, vendors.list_targets, msg.get("vendor") or "",
                 msg.get("base_url"), _power_credentials(msg))
-        except power_vendors.VendorError as e:
+        except vendors.VendorError as e:
             await ws.send(json.dumps({"type": "power_targets", "targets": [],
                                       "vendor": msg.get("vendor"),
                                       "base_url": msg.get("base_url"),
@@ -313,9 +313,9 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
     if action == "test_power_button":
         try:
             state_ = await loop.run_in_executor(
-                None, power_vendors.read_state, msg.get("vendor") or "",
+                None, vendors.read_state, msg.get("vendor") or "",
                 msg.get("base_url"), msg.get("target") or "", _power_credentials(msg))
-        except power_vendors.VendorError as e:
+        except vendors.VendorError as e:
             await ws.send(json.dumps({"type": "power_test", "state": None,
                                       "vendor": msg.get("vendor"),
                                       "target": msg.get("target"), "error": str(e)}))
@@ -385,7 +385,7 @@ async def _handle_button_action(ws, action, msg, printer_id, loop) -> None:
         return
     else:
         printer = None
-    # A manual press is a deliberate action: power.py drops any pending auto-off.
+    # A manual press is a deliberate action: the power channel drops any pending auto-off.
     state.publish("button_pressed", printer_id=printer_id or "", data={"button_id": b["id"]})
     res = await loop.run_in_executor(None, buttons.fire_button, b, printer, _ws_user(ws))
     await ws.send(json.dumps({"type": "button_result", "button_id": b["id"],

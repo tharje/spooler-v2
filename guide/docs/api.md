@@ -70,7 +70,10 @@ restrict them.
 - `id` of a print is a 32-character hex string that **never changes**. Store it in your own system.
 - Numbers: `print_time_s` seconds, `filament_m` metres, `filament_mm` millimetres, `filament_g` grams.
 - Fields that Spooler doesn't know (older prints, no Spoolman) are `null` (or an empty list / `""` for `reference`).
-- `limit`/`offset` paging; `total` is the number of matching prints before paging.
+- `limit`/`offset` paging; `total` is the number of matching prints before paging. Prints with the same `ended_at` are
+  ordered by their permanent `id` (ascending for `order=asc`, descending for `order=desc`).
+- Prints without a readable end time are left out of the history query and the statistics (`/history`, `/stats`); Spooler's
+  browser print history and the JSON history export still include them.
 
 ## Endpoints
 
@@ -95,7 +98,7 @@ Prints, newest first.
 | `q` | text found in the file name or the reference (case-insensitive) |
 | `reference` | exact reference number |
 | `result` | `complete`, `cancelled` or `error` |
-| `ended_after` | only prints that ended strictly later than this date or `YYYY-MM-DDTHH:MM:SS` (for syncing, below) |
+| `ended_after` | only prints that ended at or after this date or `YYYY-MM-DDTHH:MM:SS` (inclusive, for syncing, below; skip ids you already imported) |
 | `order` | `desc` (newest first, default) or `asc` (oldest first) |
 | `include` | `raw` adds a `raw` object to every item: the stored record exactly as Spooler has it |
 | `limit`, `offset` | paging; `limit` defaults to 50, at most 500 |
@@ -305,9 +308,11 @@ Spooler does not know about customers; keep that link in your own system.
 - **Key:** store a print's `id` against the customer or order.
 - **Reference number:** put your order or customer number on the print and find prints again with `GET /history?reference=…`.
 - **Syncing new prints:** remember the `ended_at` of the last print you imported, then ask for
-  `GET /history?ended_after=<that>&order=asc&limit=500` and import what comes back; repeat while `total` exceeds what you
-  got. Poll every few minutes. Spooler does not call out to other programs on its own (its *Webhook* notification channel
-  can post an event to an address you choose when a print ends).
+  `GET /history?ended_after=<that>&order=asc&limit=500`; `ended_after` is inclusive, so prints ending in the same second
+  are not missed — skip ids you already imported and page with `offset` until `offset + len(items) >= total`. Prints
+  with the same `ended_at` are ordered by their permanent `id`. Poll every few minutes. Spooler does not call out to
+  other programs on its own (its *Webhook* notification channel can post an event to an address you choose when a print
+  ends).
 - **Pictures:** fetch `picture_url` when you need the image.
 
 ## Errors
