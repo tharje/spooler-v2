@@ -147,6 +147,11 @@ FIELDS: dict = {
         key="control.idle_heater_min", label="Idle guard: minutes before unused heaters turn off (0 = off)",
         type="int", default=30,
     ),
+    "notify.plugin_per_hour": Field(
+        key="notify.plugin_per_hour",
+        label="Plugin notifications: maximum per hour (admin ceiling)",
+        type="int", default=60,
+    ),
     "backup.interval_days": Field(
         key="backup.interval_days", label="Automatic backup interval (days)", type="int",
         env="SPOOLER_BACKUP_INTERVAL_DAYS", default=1,

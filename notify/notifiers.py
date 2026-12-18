@@ -152,9 +152,14 @@ def webhook_payload(n) -> dict:
         "schema_version": WEBHOOK_SCHEMA_VERSION, "id": n.id, "timestamp": n.timestamp,
         "event": n.event, "printer_id": n.printer_id, "printer": n.printer_name,
         "title": n.title, "body": n.body, "priority": n.priority,
-        "time": n.time, "has_image": bool(n.image),
+        "time": n.time, "has_image": bool(n.image), "plugin_id": n.plugin_id,
     }
-    if n.extra:
+    if n.plugin_id:
+        details = dict(n.extra) if isinstance(n.extra, dict) else {}
+        details["plugin_id"] = n.plugin_id
+        details["template"] = n.template
+        payload["details"] = details
+    elif n.extra:
         payload["details"] = n.extra
     return payload
 
@@ -182,7 +187,7 @@ def _mqtt_send(n, get=config.get) -> None:
 def _webpush_send(n, get=config.get) -> None:
     from . import push
     import notify
-    key = None if n.event == "test" else notify.EVENT_SETTING.get(n.event)
+    key = None if n.event == "test" else notify.setting_key(n.event)
     push.send_push_all(n.title, n.body, key=key, printer_id=n.printer_id,
                        owner=getattr(n, "only_user", "") or None, audience=getattr(n, "audience", ""))
 

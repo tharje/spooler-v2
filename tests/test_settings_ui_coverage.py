@@ -21,8 +21,10 @@ _NOT_ON_FEATURES_PAGE = {"external_api", "file_upload", "report_problem"}
 
 # Config-field prefixes managed on their own pages, not the Integrations page:
 # the notification channels on Notifications, the backup interval on Backup,
-# the advanced-control log on the printer controls.
-_NOT_INTEGRATIONS_PREFIXES = {"ntfy.", "telegram.", "discord.", "webhook.", "backup.", "control."}
+# the advanced-control log on the printer controls, the plugin notification
+# ceiling on Notifications.
+_NOT_INTEGRATIONS_PREFIXES = {"ntfy.", "telegram.", "discord.", "webhook.", "backup.", "control.",
+                              "notify."}
 
 
 def _page(name: str) -> str:

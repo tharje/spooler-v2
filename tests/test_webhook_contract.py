@@ -31,6 +31,7 @@ CONTRACT_V1 = {
     "schema_version": int, "id": str, "timestamp": str,
     "event": str, "printer_id": str, "printer": str,
     "title": str, "body": str, "priority": str, "time": str, "has_image": bool,
+    "plugin_id": str,
 }
 
 

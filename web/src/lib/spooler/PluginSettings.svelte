@@ -108,6 +108,11 @@
 	</Collapsible.Trigger>
 	<Collapsible.Content class="space-y-5 border-t px-4 py-4">
 		{#if view.error}<p class="text-danger text-sm break-words" role="alert">{view.error}</p>{/if}
+		{#if view.notify}
+			<p class="text-muted-foreground text-xs">
+				Notifications: {view.notify.enabled ? 'enabled' : 'off'} — up to {view.notify.burst} at once, {view.notify.per_hour} per hour. Change consent under Settings → Notifications.
+			</p>
+		{/if}
 
 		{#each groups as g (g.key)}
 			<section class="space-y-4">
