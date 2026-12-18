@@ -76,6 +76,15 @@ class ForensicsMixin(HandlerBase):
             "session_limit": forensics.SESSION_LIMIT,
             "sessions": sessions,
             "active": active,
+            "captures_enabled": forensics.captures_enabled(),
+            "probes": forensics.capture_probes(),
+            "captures": forensics.list_captures(self._forensics_visible()),
+            "capture_limits": {
+                "per_capture_bytes": forensics.CAPTURE_MAX_BYTES,
+                "total_bytes": forensics.CAPTURE_TOTAL_BYTES,
+                "keep_days": forensics.CAPTURE_KEEP_DAYS,
+                "max_probes": forensics.CAPTURE_MAX_ACTIVE_PROBES,
+            },
         })
 
     def _handle_forensics_recent(self) -> None:
@@ -170,6 +179,71 @@ class ForensicsMixin(HandlerBase):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    def _handle_forensics_captures_enabled(self) -> None:
+        if not self._forensics_allowed():
+            return
+        try:
+            body = self._forensics_body()
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        if not isinstance(body.get("enabled"), bool):
+            self._json({"error": "enabled must be true or false"}, 400)
+            return
+        try:
+            enabled = forensics.set_captures_enabled(body["enabled"])
+        except forensics.ForensicsError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        _broadcast_forensics_changed()
+        self._json({"ok": True, "enabled": enabled})
+
+    def _handle_forensics_capture_get(self) -> None:
+        if not self._forensics_allowed():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        rest = urllib.parse.unquote(path[len("/api/forensics/captures/"):])
+        download = rest.endswith("/download")
+        cid = rest[:-len("/download")] if download else rest
+        if not cid or "/" in cid:
+            self._json({"error": "No such capture"}, 404)
+            return
+        visible = self._forensics_visible()
+        if download:
+            try:
+                data = forensics.export_capture_bundle(cid, printer_ids=visible)
+            except forensics.ForensicsError:
+                self._json({"error": "No such capture"}, 404)
+                return
+            name = f"spooler-diagnostic-capture-{cid}.zip"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        try:
+            rec = forensics.read_capture(cid, printer_ids=visible)
+        except forensics.ForensicsError:
+            self._json({"error": "No such capture"}, 404)
+            return
+        self._json({"capture": rec})
+
+    def _handle_forensics_capture_delete(self) -> None:
+        if not self._forensics_allowed():
+            return
+        cid = urllib.parse.unquote(self.path.split("?")[0][len("/api/forensics/captures/"):])
+        if not cid or "/" in cid:
+            self._json({"error": "Not found"}, 404)
+            return
+        if not forensics.delete_capture(cid, printer_ids=self._forensics_visible()):
+            self._json({"error": "No such capture"}, 404)
+            return
+        _broadcast_forensics_changed()
+        self._json({"ok": True})
 
     def _handle_forensics_delete(self) -> None:
         if not self._forensics_allowed():

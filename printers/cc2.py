@@ -659,6 +659,19 @@ class CC2Connection(PrinterConnection):
             codes.append(c)
         return codes
 
+    def diagnostic_capture_fields(self, probe_id: str) -> dict:
+        if probe_id != "pause_unknown":
+            return {}
+        ms = self._cc2_state.get("machine_status") or {}
+        ps = self._cc2_state.get("print_status") or {}
+        return {
+            "print_status_state": ps.get("state"),
+            "machine_status_status": ms.get("status"),
+            "machine_status_sub_status": ms.get("sub_status"),
+            "exception_status": ms.get("exception_status"),
+            "error_code": self._cc2_state.get("error_code"),
+        }
+
     def _protocol_reason_hint(self) -> dict | None:
         # Only codes present in printers/error_codes.py have a confirmed
         # category/message; everything else surfaces raw with "unknown"
