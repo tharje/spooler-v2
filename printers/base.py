@@ -361,6 +361,9 @@ class PrinterConnection:
         # from "unknown" instead of assuming disconnected by default.
         self.camera_connected: bool | None = None
         self.filament_density: float = FILAMENT_DENSITY
+        # Densities learned from Spoolman this session, keyed by spool id. A
+        # density pinned on a print accounting is separate and survives restarts.
+        self._spool_densities: dict = {}
         self._task: asyncio.Task | None = None
         # Light on when a print starts, off when it ends (per-printer option).
         self.auto_light: bool = False
@@ -553,7 +556,7 @@ class PrinterConnection:
             "spaghetti":       spaghetti.status_for(self.id),
             "dataset":         dataset.status_for(self.id),
             "filament_mm":     round(filament_mm, 1),
-            "filament_g":      filament_mm_to_grams(filament_mm, self.filament_density),
+            "filament_g":      filament_mm_to_grams(filament_mm, self._display_density()),
             # True when filament_mm/filament_g are the slicer's estimate scaled to the
             # layers printed, because the printer reports no extrusion counter.
             "filament_estimated": estimated_mm > 0,
@@ -720,8 +723,122 @@ class PrinterConnection:
     async def send_cmd(self, cmd: int, data: dict) -> bool:
         raise NotImplementedError
 
+    def _remember_density(self, spool_id, density) -> None:
+        """Remember a density learned from Spoolman, but never replace a known
+        one with the hardcoded fallback: an outage is not a material change."""
+        if density is None:
+            return
+        try:
+            value = float(density)
+        except (TypeError, ValueError):
+            return
+        if value < 0:
+            return
+        self.filament_density = value
+        if spool_id is not None and value > 0:
+            self._spool_densities[spool_id] = value
+
     def _update_filament_density(self) -> None:
-        self.filament_density = get_spool_density(self.id)
+        density = get_spool_density(self.id)
+        if density is None:
+            return
+        info = last_spool_info(self.id)
+        spool_id = info.get("spool_id") if info.get("status") == "found" else None
+        self._remember_density(spool_id, density)
+
+    def _meta_density(self, filename: str) -> float | None:
+        if not filename:
+            return None
+        try:
+            value = self._file_meta(filename).get("filament_density")
+            if value is None:
+                return None
+            density = float(value)
+        except (TypeError, ValueError):
+            return None
+        return density if density > 0 else None
+
+    def _density_fallback(self, acct: PrintAccounting | None, spool_id=None,
+                          override: float | None = None) -> float:
+        if spool_id is not None:
+            known = self._spool_densities.get(spool_id)
+            if known is not None:
+                return known
+        if override is not None:
+            return override
+        filename = acct.filename if acct is not None else ""
+        meta = self._meta_density(filename)
+        if meta is not None:
+            return meta
+        if self.filament_density is not None:
+            return self.filament_density
+        return FILAMENT_DENSITY
+
+    def _spool_for_key(self, acct: PrintAccounting, key, info: dict | None = None):
+        if key is not None:
+            return key
+        info = info if info is not None else last_spool_info(self.id)
+        if self._has_trays():
+            return None
+        return info.get("spool_id") if info.get("status") == "found" else acct.start_spool
+
+    def _density_for_key(self, acct: PrintAccounting, key, spool=None,
+                         info: dict | None = None, fallback: float | None = None) -> float:
+        pinned = acct.density_for(key)
+        if pinned is not None:
+            return pinned
+        if spool is None and key is not None:
+            spool = key
+        density = self._density_fallback(acct, spool, override=fallback)
+        acct.pin_density(key, density)
+        return density
+
+    def _pin_accounting_densities(self, acct: PrintAccounting, per: dict,
+                                  fallback: float | None = None) -> None:
+        info = last_spool_info(self.id)
+        for key in per:
+            if acct.density_for(key) is not None:
+                continue
+            spool = self._spool_for_key(acct, key, info)
+            self._density_for_key(acct, key, spool=spool, info=info, fallback=fallback)
+
+    def _grams_for_per(self, acct: PrintAccounting, per: dict,
+                       fallback: float | None = None) -> float:
+        if not per:
+            return 0.0
+        self._pin_accounting_densities(acct, per, fallback)
+        densities: list[float] = []
+        for key in per:
+            density = acct.density_for(key)
+            densities.append(self._density_fallback(acct, None, override=fallback)
+                             if density is None else density)
+        if len(set(densities)) <= 1:
+            return filament_mm_to_grams(sum(per.values()), densities[0])
+        return round(sum(filament_mm_to_grams(mm, dens)
+                         for (mm, dens) in zip(per.values(), densities)), 1)
+
+    def _display_density(self) -> float:
+        density = self.filament_density
+        if self._acct is not None:
+            pinned = self._acct.density_for(self._acct.current_spool)
+            if pinned is not None:
+                density = pinned
+        return FILAMENT_DENSITY if density is None else density
+
+    def _estimate_density(self, filename: str) -> float:
+        """Density for an adapter's file-estimate conversion: the print's
+        pinned density, else the slicer metadata, else the last known printer
+        density. Never silently the hardcoded default while a known one exists."""
+        if self._acct is not None:
+            pinned = self._acct.density_for(self._acct.current_spool)
+            if pinned is not None:
+                return pinned
+        meta = self._meta_density(filename)
+        if meta is not None:
+            return meta
+        if self.filament_density is not None:
+            return self.filament_density
+        return FILAMENT_DENSITY
 
     def _on_tray_change(self, new_spool_id: int | None, from_idle: bool = False) -> None:
         """The spool feeding the extruder changed. Everything extruded so far
@@ -792,7 +909,9 @@ class PrinterConnection:
         if self._acct is None:
             return
         total = self._decoded_printinfo().get("TotalExtrusion", 0) or 0
-        if self._acct.observe(total):
+        reset = (self._acct.observe(total, estimated=True) if self.estimated_filament
+                 else self._acct.observe(total))
+        if reset:
             log.info(f"[Printer {self.name}] Extrusion counter went back (to {float(total):.0f} mm); "
                   f"adding the earlier {self._acct.carry_mm:.0f} mm to this print's total")
         self._save_accounting()
@@ -808,13 +927,13 @@ class PrinterConnection:
         a = self._acct
         if a is None or not is_enabled("spoolman"):
             return
-        density = self.filament_density or FILAMENT_DENSITY
         step_g = config.get("spoolman.deduct_every_g") or 0
         booked = []
         for key in {*a.per_spool, a.current_spool}:
             spool = key if key is not None else self._single_spool(a)
             if spool is None:
                 continue          # the end decides where it goes, or discards it
+            density = self._density_for_key(a, key, spool=spool)
             mm = a.unbooked_mm(key)
             grams = filament_mm_to_grams(mm, density) if mm > 0 else 0
             if grams <= 0 or (key == a.current_spool and (not step_g or grams < step_g)):
@@ -1058,17 +1177,23 @@ class PrinterConnection:
 
     async def _capture_start_spool(self, acct: PrintAccounting) -> None:
         """Remember which spool Spoolman has at this printer when the print starts,
-        so the deduction still has a target if Spoolman is down at the end."""
+        so the deduction still has a target if Spoolman is down at the end, and
+        pin the density parts of this print are weighed with (#397)."""
         loop = asyncio.get_running_loop()
         density = await loop.run_in_executor(None, get_spool_density, self.id)
-        if self._acct is acct:
-            # Parts booked during the print are weighed with this (#142),
-            # not with what the previous print's spool left behind.
-            self.filament_density = density
         info = last_spool_info(self.id)
-        if info.get("status") == "found" and self._acct is acct:
+        if self._acct is not acct:
+            return
+        if density is not None:
+            spool_id = info.get("spool_id") if info.get("status") == "found" else None
+            self._remember_density(spool_id, density)
+            # An asynchronous lookup may arrive before the first gram is seen:
+            # pin it now, but never replace a density already used for a part.
+            if not acct.parts and acct.total_mm() == 0 and not acct.per_spool:
+                acct.densities[acct.current_spool] = float(density)
+        if info.get("status") == "found" and info.get("spool_id") is not None:
             acct.start_spool = info.get("spool_id")
-            self._save_accounting(force=True)
+        self._save_accounting(force=True)
 
     async def _queue_print_ended(self, cur_status: int | None,
                                  acct: PrintAccounting | None = None) -> None:
@@ -1098,9 +1223,13 @@ class PrinterConnection:
         filament_mm = saved.total_mm()
         loop = asyncio.get_running_loop()
         density = await loop.run_in_executor(None, get_spool_density, self.id)
+        if density is not None:
+            info0 = last_spool_info(self.id)
+            sid0 = info0.get("spool_id") if info0.get("status") == "found" else None
+            self._remember_density(sid0, density)
         entry: dict | None = None
         if saved.filename or filament_mm > 0:
-            filament_g = filament_mm_to_grams(filament_mm, density)
+            filament_g = self._grams_for_per(saved, per, density)
             reason = self.state_reason
             # The printer's own duration plus the saved start is the closest we
             # get to when it ended; without it, the moment Spooler noticed.
@@ -1159,7 +1288,7 @@ class PrinterConnection:
         clear_active(self.id)
         log.info(f"[Printer {self.name}] A print ended while Spooler was stopped; recorded its last known filament use")
 
-    async def _record_deductions(self, acct: PrintAccounting, per: dict, density: float,
+    async def _record_deductions(self, acct: PrintAccounting, per: dict, density: float | None = None,
                                  note: str | None = None) -> list:
         """Write what a print used into the ledger (pending), never sending
         anything from here. Returns [{"id": spool, "g": grams}] for the history."""
@@ -1173,13 +1302,11 @@ class PrinterConnection:
         rows = []
         self._publish_parts(acct)
         part_g = acct.part_grams_by_spool()
+        self._pin_accounting_densities(acct, per, density)
         for key, total_mm in per.items():
             # What partial deductions booked during the print is already in
             # the ledger; the final entry books only the rest.
             mm = total_mm - acct.booked_mm(key)
-            grams = filament_mm_to_grams(mm, density) if mm > 0 else 0
-            if grams <= 0:
-                continue
             spool_id, st, reason = key, "pending", None
             if key is None:
                 if tray_printer:
@@ -1188,6 +1315,12 @@ class PrinterConnection:
                     spool_id = info.get("spool_id") if status == "found" else acct.start_spool
                     if spool_id is None and status == "none":
                         st, reason = "discarded", "No spool is assigned to this printer in Spoolman"
+            key_density = acct.density_for(key)
+            if key_density is None:
+                key_density = self._density_fallback(acct, spool_id, override=density)
+            grams = filament_mm_to_grams(mm, key_density) if mm > 0 else 0
+            if grams <= 0:
+                continue
             rows.append((spool_id, grams, mm, st, reason))
             if spool_id is not None and st == "pending":
                 used.append({"id": spool_id, "g": round(grams + part_g.pop(spool_id, 0), 1)})
@@ -1753,7 +1886,11 @@ class PrinterConnection:
             # printer still shows that print's final figure, use it rather than
             # the last one we had time to save.
             if cur_status == 9 and pi.get("Filename") == saved.filename:
-                saved.observe(pi.get("TotalExtrusion", 0) or 0)
+                total = pi.get("TotalExtrusion", 0) or 0
+                if self.estimated_filament:
+                    saved.observe(total, estimated=True)
+                else:
+                    saved.observe(total)
             end_state = "complete" if cur_status == 9 else ("error" if cur_status == 14 else "cancelled")
             print_time = (pi.get("PrintTime", 0) or 0) if pi.get("Filename") == saved.filename else 0
             await self._flush_orphaned_accounting(saved, end_state, print_time)
@@ -1768,6 +1905,7 @@ class PrinterConnection:
                                       or saved.filename == pi.get("Filename")):
                 self._acct = saved
                 self._print_start_time = saved.started_at
+                self._current_print_owner = saved.owner
                 log.info(f"[Printer {self.name}] Resumed filament accounting for the running print "
                       f"({saved.total_mm():.0f} mm so far)")
             else:
@@ -1846,7 +1984,10 @@ class PrinterConnection:
             # CC2's closing figure for a stopped print can be the estimate for the
             # whole file (129.8 g was booked for a print stopped after two minutes).
             if completed or not self.estimated_filament:
-                acct.observe(filament_mm)
+                if self.estimated_filament:
+                    acct.observe(filament_mm, estimated=True)
+                else:
+                    acct.observe(filament_mm)
             filament_mm = acct.total_mm()
             # A printer that reports no extrusion counter at all (the CC1 since
             # its autumn-2026 firmware: PrintInfo has no TotalExtrusion) would
@@ -1866,8 +2007,12 @@ class PrinterConnection:
             elif filament_mm > 0 or filename:
                 loop = asyncio.get_running_loop()
                 density    = await loop.run_in_executor(None, get_spool_density, self.id)
-                self.filament_density = density
-                filament_g = filament_mm_to_grams(filament_mm, density)
+                if density is not None:
+                    info0 = last_spool_info(self.id)
+                    sid0 = info0.get("spool_id") if info0.get("status") == "found" else None
+                    self._remember_density(sid0, density)
+                per = acct.finish()
+                filament_g = self._grams_for_per(acct, per, density)
                 end_state = "complete" if completed else ("error" if cur_status == 14 else "cancelled")
                 # The accounting's id doubles as the history id, so a ledger entry
                 # ("<history id>:<spool>") points straight at its print.
@@ -1915,13 +2060,13 @@ class PrinterConnection:
                 service.add_print_time(self.id, print_time)
                 self._announce_service_due()
                 label = {"complete": "Completed", "error": "Error"}.get(end_state, "Cancelled")
+                log_density = density if density is not None else self._display_density()
                 log.info(f"[History] {label}: {filename} – {filament_mm:.0f}mm / {filament_g}g"
-                      f" (density {density} g/cm³)")
+                      f" (density {log_density} g/cm³)")
                 await state.broadcast_to_browsers({"type": "history_entry", "entry": entry})
                 extras_started = True
                 asyncio.create_task(self._finish_print_extras(entry["id"]))
                 if filament_mm > 0 or self._acct is not None:
-                    per = acct.finish()
                     used = await self._record_deductions(acct, per, density)
                     if used:
                         await loop.run_in_executor(None, update_history_entry, entry["id"], {"spools": used})

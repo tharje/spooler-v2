@@ -92,6 +92,8 @@ BACKUP_EXCLUDED = {
     ".last_version": "marker for the backup taken before an upgrade",
     ".last_daily_backup": "marker for the daily backup",
     "cc2_serial_*.txt": "a CC2's serial number, asked from the printer again when missing",
+    ".spooler.lock": "process lock for the data folder; the OS releases it when the process stops",
+    "*.lock": "cross-process file locks; meaningless and unsafe to restore elsewhere",
 }
 
 

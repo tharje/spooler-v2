@@ -1205,3 +1205,10 @@ async def test_a_direct_start_after_a_queued_one_does_not_inherit_its_starter(pr
     entry = persistence.load_history()[0]
     assert entry["owner"] == "emma"
     assert entry.get("started_by") is None
+
+
+def test_update_filament_density_ignores_an_unavailable_lookup(printer, monkeypatch):
+    printer.filament_density = 1.3
+    monkeypatch.setattr(base_mod, "get_spool_density", lambda pid: None)
+    printer._update_filament_density()
+    assert printer.filament_density == 1.3

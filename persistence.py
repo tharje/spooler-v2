@@ -2,6 +2,8 @@
 File-backed persistence: printers list, print history, filament utilities.
 """
 
+import contextlib
+import fcntl
 import json
 import logging
 import re
@@ -98,6 +100,85 @@ HISTORY_MAX_ENTRIES = 1000
 _PRINTERS_LOCK = threading.Lock()
 _HISTORY_LOCK  = threading.Lock()
 _TRAY_MAP_LOCK = threading.Lock()
+_instance_lock_fd: int | None = None
+
+
+@contextlib.contextmanager
+def file_lock(path: Path):
+    """Exclusive cross-process lock for one data file (threads too).
+
+    The lock is taken on a sibling `.lock` file, released automatically if the
+    process dies. Every read-modify-write of a shared JSON file uses it so two
+    Spooler processes sharing DATA_DIR cannot overwrite or double-send each
+    other's records.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def instance_lock_path() -> Path:
+    return DATA_DIR / ".spooler.lock"
+
+
+def try_acquire_instance_lock() -> bool:
+    """Take the one-instance lock for this DATA_DIR, without waiting. The
+    descriptor stays open for the process lifetime, so the kernel releases it
+    if the process crashes."""
+    global _instance_lock_fd
+    if _instance_lock_fd is not None:
+        return True
+    path = instance_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return False
+    _instance_lock_fd = fd
+    return True
+
+
+def acquire_instance_lock(on_wait=None) -> None:
+    """Wait until this process owns DATA_DIR's instance lock. A rolling
+    deployment's new process waits here while the old one shuts down, then
+    takes over before touching printers or files."""
+    waited = False
+    while True:
+        if try_acquire_instance_lock():
+            return
+        if not waited and on_wait is not None:
+            on_wait()
+        waited = True
+        time.sleep(0.2)
+
+
+def release_instance_lock() -> None:
+    global _instance_lock_fd
+    fd, _instance_lock_fd = _instance_lock_fd, None
+    if fd is None:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def filament_mm_to_grams(mm: float, density: float = FILAMENT_DENSITY) -> float:
@@ -182,8 +263,12 @@ def save_tray_map(tray_map: dict) -> None:
 
 def append_history(entry: dict) -> None:
     dropped = []
-    with _HISTORY_LOCK:
+    with _HISTORY_LOCK, file_lock(HISTORY_FILE):
         history = load_history()
+        # A retried write (restart/crash, overlapping process) for the same
+        # print id must not append a second history row.
+        if entry.get("id") and any(e.get("id") == entry["id"] for e in history):
+            return
         history.append(entry)
         if len(history) > HISTORY_MAX_ENTRIES:
             dropped = history[:-HISTORY_MAX_ENTRIES]
@@ -197,7 +282,7 @@ def append_history(entry: dict) -> None:
 def update_history_entry(entry_id: str, fields: dict) -> bool:
     """Merge `fields` into the history entry with this id. False if it's gone
     (e.g. trimmed in the meantime)."""
-    with _HISTORY_LOCK:
+    with _HISTORY_LOCK, file_lock(HISTORY_FILE):
         history = load_history()
         for e in history:
             if e.get("id") == entry_id:
@@ -268,7 +353,7 @@ def migrate_history_ids() -> None:
     don't call this from code that already holds _HISTORY_LOCK (the lock isn't
     reentrant).
     """
-    with _HISTORY_LOCK:
+    with _HISTORY_LOCK, file_lock(HISTORY_FILE):
         history = load_history()
         changed = False
         for entry in history:

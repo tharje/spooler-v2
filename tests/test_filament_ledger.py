@@ -992,3 +992,147 @@ async def test_a_second_correction_in_one_print_moves_the_part_again(make_printe
 
     assert booked_mm_by_spool() == {3: 20000}
     assert persistence.load_history()[0]["spools"] == [{"id": 3, "g": round(filament_g(20000), 1)}]
+
+
+# ── filament reliability (#397): density is pinned per print/spool ───────────
+
+def test_accounting_round_trips_pinned_densities():
+    a = PrintAccounting(current_spool=1)
+    a.pin_density(1, 1.3)
+    a.pin_density(None, 1.16)
+    printaccount.save_active("p1", a)
+    b = printaccount.load_active("p1")
+    assert b.density_for(1) == 1.3 and b.density_for(None) == 1.16
+    assert b.density_for(2) is None
+
+
+@pytest.mark.asyncio
+async def test_a_spool_density_is_pinned_when_spoolman_goes_down_mid_print(make_printer, monkeypatch):
+    config.set("spoolman.deduct_every_g", 50)
+    calls = []
+
+    def density(pid):
+        calls.append(pid)
+        return 1.3 if len(calls) == 1 else None      # start lookup works; end lookup fails
+
+    monkeypatch.setattr(base, "get_spool_density", density)
+    monkeypatch.setattr(base, "last_spool_info", lambda pid: {"status": "found", "spool_id": 1})
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    await asyncio.sleep(0.05)                         # start-of-print density lookup
+    assert p.filament_density == 1.3
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
+    status(p, 9, 30000, tray=0); await p._check_print_transition(); await settle()
+
+    entries = sorted(ledger.all_entries(), key=lambda e: e["mm"], reverse=True)
+    assert [(e["spool_id"], e["mm"], e["grams"]) for e in entries] == [
+        (1, 20000, filament_g(20000, 1.3)),
+        (1, 10000, filament_g(10000, 1.3)),
+    ]
+    h = persistence.load_history()[0]
+    assert h["filament_g"] == filament_g(30000, 1.3)
+    assert h["spools"] == [{"id": 1, "g": filament_g(30000, 1.3)}]
+    assert p.filament_density == 1.3
+
+
+@pytest.mark.asyncio
+async def test_an_orphaned_print_uses_its_saved_pinned_density_when_spoolman_is_down(make_printer, monkeypatch):
+    a = PrintAccounting(current_spool=1, filename="a.gcode")
+    a.observe(10000.0)
+    a.pin_density(1, 1.3)
+    printaccount.save_active("pid1", a)
+    monkeypatch.setattr(base, "get_spool_density", lambda pid: None)
+    monkeypatch.setattr(base, "last_spool_info", lambda pid: {"status": "unreachable"})
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    [e] = ledger.all_entries()
+    assert e["spool_id"] == 1 and e["grams"] == filament_g(10000, 1.3)
+    h = persistence.load_history()[0]
+    assert h["filament_g"] == filament_g(10000, 1.3)
+    assert h["spools"] == [{"id": 1, "g": filament_g(10000, 1.3)}]
+
+
+@pytest.mark.asyncio
+async def test_slicer_density_is_used_when_spoolman_is_unavailable_at_start(make_printer, monkeypatch, tmp_path):
+    import gcode
+    f = tmp_path / "g.gcode"
+    f.write_text("; filament used [mm] = 10000\n; filament_density = 1.3\n")
+    gcode.meta_for_file(f, "g.gcode")
+    monkeypatch.setattr(base, "get_spool_density", lambda pid: None)
+    monkeypatch.setattr(base, "last_spool_info", lambda pid: {"status": "unreachable"})
+    p = make_printer()
+    status(p, 0, tray=0, Filename="g.gcode"); await p._check_print_transition()
+    status(p, 13, 0, tray=0, Filename="g.gcode"); await p._check_print_transition()
+    await asyncio.sleep(0.05)
+    status(p, 13, 10000, tray=0, Filename="g.gcode"); await p._check_print_transition()
+    status(p, 9, 10000, tray=0, Filename="g.gcode"); await p._check_print_transition()
+    h = persistence.load_history()[0]
+    assert h["filament_g"] == filament_g(10000, 1.3)
+    assert h["spools"] == [{"id": 1, "g": filament_g(10000, 1.3)}]
+
+
+@pytest.mark.asyncio
+async def test_each_spool_in_a_multicolour_print_is_weighed_with_its_own_density(make_printer, monkeypatch):
+    config.set("spoolman.deduct_every_g", 50)
+    info = {"status": "found", "spool_id": 1}
+    densities = {1: 1.3, 2: 1.16}
+    monkeypatch.setattr(base, "last_spool_info", lambda pid: dict(info))
+    monkeypatch.setattr(base, "get_spool_density", lambda pid: densities[info["spool_id"]])
+    p = make_printer()
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    await asyncio.sleep(0.05)
+    status(p, 13, 20000, tray=0); await p._check_print_transition(); await settle()
+
+    info["spool_id"] = 2
+    status(p, 13, 20000, tray=1)
+    p._update_filament_density()
+    p._on_tray_change(2); await settle()
+    status(p, 13, 40000, tray=1); await p._check_print_transition()
+    status(p, 9, 40000, tray=1); await p._check_print_transition(); await settle()
+
+    by_spool = {}
+    for e in ledger.all_entries():
+        by_spool.setdefault(e["spool_id"], []).append(e)
+    assert sorted((e["mm"], e["grams"]) for e in by_spool[1]) == [(20000, filament_g(20000, 1.3))]
+    assert [(e["mm"], e["grams"]) for e in by_spool[2]] == [(20000, filament_g(20000, 1.16))]
+    h = persistence.load_history()[0]
+    assert h["filament_g"] == round(filament_g(20000, 1.3) + filament_g(20000, 1.16), 1)
+
+
+def test_an_estimated_figure_drop_is_not_a_counter_reset():
+    """CC2's figure is a time-progress estimate; a revised estimate after a
+    restart going down must not add a phantom reset segment."""
+    a = PrintAccounting(current_spool=1)
+    a.observe(20000.0, estimated=True)
+    a.observe(12000.0, estimated=True)
+    assert a.total_mm() == 20000.0 and a.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_a_reported_estimate_lower_after_restart_keeps_the_saved_maximum(make_printer, monkeypatch):
+    p = make_printer()
+    p.estimated_filament = True
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 20000, tray=0); await p._check_print_transition()
+    saved_id = p._acct.print_id
+    q = make_printer()
+    q.estimated_filament = True
+    q._last_print_status = None
+    status(q, 13, 5000, tray=0); await q._check_print_transition()
+    assert q._acct is not None and q._acct.print_id == saved_id
+    assert q._acct.total_mm() == 20000 and q._acct.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_resuming_after_a_restart_keeps_the_owner(make_printer):
+    p = make_printer()
+    p._pending_owner = "alice"
+    status(p, 0, tray=0); await p._check_print_transition()
+    status(p, 13, 100, tray=0); await p._check_print_transition()
+    q = make_printer()
+    q._last_print_status = None
+    status(q, 13, 200, tray=0); await q._check_print_transition()
+    assert q._acct is not None and q._current_print_owner == "alice"

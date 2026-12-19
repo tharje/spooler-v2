@@ -17,7 +17,6 @@ import spoolman
 import state
 import tray_links
 import ws_handler
-from persistence import FILAMENT_DENSITY
 from printers.base import PrinterConnection
 
 
@@ -46,12 +45,12 @@ def test_density_uses_the_active_trays_linked_spool(monkeypatch):
     assert info["spool_id"] == 6 and info["material"] == "PETG"
 
 
-def test_density_is_the_default_when_the_active_tray_has_no_link(monkeypatch):
+def test_density_is_unknown_when_the_active_tray_has_no_link(monkeypatch):
     p = _printer(status={"canvas_info": {"active_tray_id": 1, "canvas_list": [{"canvas_id": 0}]}})
     monkeypatch.setattr(state, "printers", {"p": p})
     monkeypatch.setattr(state, "tray_map", {"p": {"0": 2}})
     with patch("spoolman.urllib.request.urlopen") as urlopen:
-        assert spoolman.get_spool_density("p") == FILAMENT_DENSITY
+        assert spoolman.get_spool_density("p") is None
         urlopen.assert_not_called()      # never guess from the shared location
     assert spoolman.last_spool_info("p")["status"] == "none"
 
