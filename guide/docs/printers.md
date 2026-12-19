@@ -42,7 +42,7 @@ Spooler also learns how long each printer takes to get ready before its own cloc
 
 ### Firmware
 
-Spooler talks to printers with protocols worked out from what the printers send, and a new firmware version can change them. When a printer runs a version that hasn't been tested with this Spooler, its card shows a small yellow **untested firmware** notice. Nothing is blocked; the notice is only there so you know where to look if something breaks. If it works, tell us the version in an issue, so it can be added to the list.
+Spooler talks to printers with protocols worked out from what the printers send, and a new firmware version can change them. When a printer runs a version that hasn't been tested with this Spooler, its card shows a small yellow **Untested** pill (on a wide screen it reads **fw** and the version, then **untested**). Nothing is blocked; the notice is only there so you know where to look if something breaks. If it works, tell us the version in an issue, so it can be added to the list.
 
 Under **Settings → Notifications** you can choose to be told when a printer's firmware changes.
 

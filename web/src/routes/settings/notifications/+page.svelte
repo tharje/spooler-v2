@@ -395,7 +395,7 @@
 				<details class="group/g" open>
 					<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
 						<div class="flex-1"><div class="font-medium">Plugins</div><div class="text-muted-foreground text-xs">{admin ? 'Plugin notifications, consent and their events' : 'Events from installed plugins'}</div></div>
-						<Badge variant="secondary">{consentCount ? `${consentCount} on` : 'none on'}</Badge>
+						<Badge variant="secondary">{consentCount ? `${consentCount} on` : 'None on'}</Badge>
 						<ChevronRight class="text-muted-foreground size-4 transition-transform group-open/g:rotate-90" />
 					</summary>
 					<div class="divide-y border-t">
