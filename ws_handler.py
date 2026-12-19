@@ -6,6 +6,8 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
+import urllib.parse
 import uuid
 
 import power
@@ -84,12 +86,51 @@ def _valid_ip_or_host(value: str) -> bool:
     return bool(value) and all(c in allowed for c in value) and not value.startswith(".")
 
 
+def _hostname(value: str) -> str:
+    """The host of a URL or a Host header, without scheme, port or case."""
+    return (urllib.parse.urlsplit(value if "//" in value else f"//{value}").hostname or "").lower()
+
+
+_origin_warned: set[str] = set()
+
+
+def origin_allowed(headers) -> bool:
+    """Whether a WebSocket handshake may come from the page that opened it.
+
+    Browsers always send Origin on a WebSocket and a page can't change it, so a
+    page on another site is refused (with login off, nothing else would stop
+    it from driving the printers). Spooler's own page may sit on another port
+    (8080 → the old 8765), so only the host is compared: with the Host header,
+    with X-Forwarded-Host from a proxy that rewrites Host, and with any origin
+    in WS_ALLOWED_ORIGINS. A client that sends no Origin is not a browser."""
+    origin = (headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    allowed = {o.strip().rstrip("/").lower()
+               for o in os.getenv("WS_ALLOWED_ORIGINS", "").split(",") if o.strip()}
+    if origin.rstrip("/").lower() in allowed:
+        return True
+    host = _hostname(origin)
+    hosts = {_hostname(headers.get("host") or "")}
+    hosts |= {_hostname(h) for h in (headers.get("x-forwarded-host") or "").split(",")}
+    return bool(host) and host in hosts
+
+
 async def browser_handler(websocket) -> None:
+    try:
+        headers = websocket.request.headers
+    except AttributeError:
+        headers = websocket.request_headers
+    if not origin_allowed(headers):
+        origin = str(headers.get("origin") or "")[:200]
+        if origin not in _origin_warned and len(_origin_warned) < 100:
+            _origin_warned.add(origin)
+            log.warning(f"[Browser] Refused a WebSocket from the page at {origin}: it is not "
+                        "this Spooler's address. Behind a proxy, pass the Host header on, or "
+                        "add the address to WS_ALLOWED_ORIGINS.")
+        await websocket.close(1008, "Origin not allowed")
+        return
     if AUTH_ENABLED:
-        try:
-            headers = websocket.request.headers
-        except AttributeError:
-            headers = websocket.request_headers
         cookie_header = headers.get("cookie", "")
         token = _parse_sid(cookie_header)
         valid = _validate_session(token)

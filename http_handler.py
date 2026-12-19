@@ -653,7 +653,9 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, Req
         # The new frontend was at /new/ while it was being built: same page, at /.
         if bare == "/new" or bare.startswith("/new/"):
             self.send_response(301)
-            self.send_header("Location", (bare[len("/new"):] or "/") + (f"?{query}" if query else ""))
+            # One leading slash, so /new//example.com stays here and doesn't become //example.com.
+            # Backslashes too: a browser reads /\example.com as //example.com.
+            self.send_header("Location", "/" + bare[len("/new"):].lstrip("/\\") + (f"?{query}" if query else ""))
             self.end_headers()
             return
 
@@ -673,7 +675,7 @@ class SPHandler(ExternalRoutesMixin, ProxyMixin, AdminMixin, ForensicsMixin, Req
 
         # The previous interface (/old/) is gone: a bookmark lands on the page that replaced it.
         if bare == "/old" or bare.startswith("/old/"):
-            rel = bare[len("/old"):].lstrip("/")
+            rel = bare[len("/old"):].lstrip("/\\")  # never //host or /\host, see /new above
             rel = "" if rel in ("index.html", "style.css") or rel.startswith("app-") else rel
             self.send_response(301)
             self.send_header("Location", "/" + rel + (f"?{query}" if query else ""))
