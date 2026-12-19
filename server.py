@@ -73,8 +73,9 @@ import logs
 import uploads
 from backup import check_startup_backup, daily_backup_loop
 from http_handler import run_http, run_https, set_ws_adopter
-from persistence import (DATA_DIR, cleanup_orphan_snapshots, current_version, load_printers,
-                         load_tray_map, migrate_history_ids, version_channel)
+from persistence import (DATA_DIR, acquire_instance_lock, cleanup_orphan_snapshots,
+                         current_version, load_printers, load_tray_map, migrate_history_ids,
+                         release_instance_lock, version_channel)
 from printers import PRINTER_TYPES, make_printer
 from push import init_vapid
 from ws_handler import browser_handler
@@ -156,6 +157,15 @@ async def main() -> None:
     logs.setup()
     version, channel = current_version(), version_channel()
     logs.log_startup(version, channel)
+
+    # One Spooler per DATA_DIR. A rolling deployment starts the new process
+    # before stopping the old one; wait for the old process to exit instead of
+    # connecting to the same printers and booking deductions twice.
+    def _waiting_for_instance_lock():
+        log.warning("[Startup] Another Spooler instance is using this data folder — "
+                    "waiting for it to stop …")
+    acquire_instance_lock(on_wait=_waiting_for_instance_lock)
+
     if ws_serve is None:
         print("\n[ERROR] Please install the 'websockets' package first.")
         print("  python3 -m venv venv && . venv/bin/activate && pip install websockets")
@@ -344,6 +354,7 @@ async def main() -> None:
                 p.save_accounting_now()
             except Exception as e:
                 log.warning(f"[Shutdown] Could not save accounting for {p.name}: {e}")
+        release_instance_lock()
         log.info("Shutting down.")
 
 

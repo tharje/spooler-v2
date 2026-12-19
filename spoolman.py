@@ -4,9 +4,11 @@ Spoolman integration: filament database and spool deduction.
 
 import asyncio
 import base64
+import errno
 import http.client
 import json
 import logging
+import socket
 import threading
 import time
 import urllib.error
@@ -16,7 +18,6 @@ import urllib.request
 import config
 import features
 import state as _state
-from persistence import FILAMENT_DENSITY
 import notify
 from push import load_notif_settings
 from state import broadcast_to_browsers
@@ -372,14 +373,15 @@ def _tray_filament_target(printer_id: str) -> tuple[bool, int | None]:
     return is_tray, spool_id
 
 
-def get_spool_density(printer_id: str) -> float:
+def get_spool_density(printer_id: str) -> float | None:
     """Return the filament density (g/cm³) for the filament feeding the printer.
 
     On a tray printer that is the active tray's linked spool; on a single-spool
-    printer it is the spool whose location is the printer's name. Falls back to
-    the PLA default when no spool is linked/assigned, when Spoolman is
-    unreachable, or when the spool has no density. Designed to run in a thread
-    pool executor.
+    printer it is the spool whose location is the printer's name. None when no
+    spool is linked/assigned, the spool has no density, or Spoolman cannot be
+    reached: callers keep the last known density instead of switching to a
+    default that would disagree with amounts already booked. Designed to run in
+    a thread pool executor.
     """
     loc = _printer_location(printer_id)
     _last_spool_info[printer_id] = {"status": "unreachable"}
@@ -390,7 +392,7 @@ def get_spool_density(printer_id: str) -> float:
             # Nothing is linked to the active tray. The location is shared by
             # every linked spool, so picking one would be a guess.
             _last_spool_info[printer_id] = {"status": "none"}
-            return FILAMENT_DENSITY
+            return None
         if spool_id is not None:
             url = f"{base}/api/v1/spool/{int(spool_id)}"
         else:
@@ -414,7 +416,7 @@ def get_spool_density(printer_id: str) -> float:
                 return float(density)
     except Exception:
         pass
-    return FILAMENT_DENSITY
+    return None
 
 
 def find_spool_at_location(printer_id: str) -> tuple:
@@ -521,9 +523,21 @@ def spoolman_use(spool_id: int, grams: float) -> dict:
             return {"outcome": "not_found", "message": f"Spoolman has no spool with id {spool_id} (was it deleted?)"}
         return {"outcome": "error", "message": f"Spoolman answered HTTP {e.code}"}
     except urllib.error.URLError as e:
-        # Never connected (refused, no route, DNS): nothing was sent, safe to retry.
-        return {"outcome": "error", "message": f"Could not reach Spoolman ({type(e.reason).__name__})"}
-    except (TimeoutError, http.client.HTTPException, ConnectionError) as e:
+        reason = e.reason
+        # Only failures known to happen before a connection carried the
+        # request are safe to retry. A timeout/reset wrapped in URLError may
+        # have been applied by Spoolman already, so keep it uncertain.
+        safe = isinstance(reason, (ConnectionRefusedError, socket.gaierror))
+        if isinstance(reason, OSError) and not isinstance(
+                reason, (TimeoutError, ConnectionError)):
+            safe = safe or reason.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH,
+                                            errno.EHOSTDOWN, errno.ENETDOWN)
+        if safe:
+            return {"outcome": "error", "message": f"Could not reach Spoolman ({type(reason).__name__})"}
+        return {"outcome": "uncertain",
+                "message": ("Spoolman did not answer after the request was sent, so it may or may not have been "
+                            f"applied ({type(reason).__name__}). Check the spool in Spoolman, then Retry or Discard.")}
+    except (TimeoutError, http.client.HTTPException, ConnectionError, OSError) as e:
         # The request may have been sent and applied before the connection died.
         return {"outcome": "uncertain",
                 "message": ("Spoolman did not answer after the request was sent, so it may or may not have been "

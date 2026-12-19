@@ -54,6 +54,8 @@ docker compose up -d
 
 Open **`http://<server-ip>:8080`** in your browser. On first visit you will be prompted to create a username and password.
 
+> **Note:** Run one Spooler per data folder (`DATA_DIR`). If a second process starts on the same data folder — for example while a rolling update is replacing the container — it waits for the first one to stop before connecting to printers, so prints and Spoolman deductions are not booked twice.
+
 > **Note:** `network_mode: host` is required on Linux. On **macOS or Windows**, Docker's host networking does not work — use the [Python setup](#option-b--python-no-docker) instead.
 
 ---

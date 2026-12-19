@@ -17,6 +17,7 @@ Rules that make it safe:
 * Failures back off (30 s, 2 min, 10 min, then hourly) instead of hammering.
 """
 
+import contextlib
 import json
 import logging
 import threading
@@ -37,6 +38,13 @@ _lock = threading.Lock()
 
 def _file():
     return persistence.DATA_DIR / "spoolman_ledger.json"
+
+
+@contextlib.contextmanager
+def _locked():
+    """Serialize read-modify-write cycles within and across processes."""
+    with _lock, persistence.file_lock(_file()):
+        yield
 
 
 def _load() -> list:
@@ -79,7 +87,7 @@ def add(history_id: str, printer_id: str, spool_id, grams: float, mm: float, *, 
     }
     if part is not None:
         entry["part"] = part
-    with _lock:
+    with _locked():
         entries = _load()
         if any(e.get("id") == eid for e in entries):
             return False
@@ -115,7 +123,7 @@ def due(now: float | None = None) -> list:
 
 
 def _update(eid: str, fn) -> dict | None:
-    with _lock:
+    with _locked():
         entries = _load()
         for e in entries:
             if e.get("id") == eid:
@@ -222,7 +230,7 @@ def correct_spool(history_id: str, wrong, right) -> None:
     retry time (Spoolman went silent, or Spooler stopped mid-send), because
     moving those could deduct twice."""
     now = int(time.time())
-    with _lock:
+    with _locked():
         entries = _load()
         for e in list(entries):
             if e.get("history_id") != history_id or e.get("spool_id") != wrong or e.get("part") is None:
@@ -270,7 +278,7 @@ def recover_interrupted() -> int:
     """At startup: entries left "sending" were interrupted, so whether Spoolman
     took them is unknown. Stop them for a person to decide (never auto-resend)."""
     n = {"n": 0}
-    with _lock:
+    with _locked():
         entries = _load()
         for e in entries:
             if e.get("status") == "sending":
@@ -287,7 +295,7 @@ def recover_interrupted() -> int:
 def cleanup(days: int = KEEP_DAYS, now: float | None = None) -> int:
     """Forget sent/discarded entries older than `days`."""
     cutoff = (now if now is not None else time.time()) - days * 86400
-    with _lock:
+    with _locked():
         entries = _load()
         kept = [e for e in entries if e.get("status") in UNSENT
                 or (e.get("sent_at") or e.get("created_at") or 0) >= cutoff]

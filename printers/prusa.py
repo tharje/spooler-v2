@@ -142,7 +142,7 @@ class PrusaConnection(PrinterConnection):
 
         filament_mm = 0.0
         if self._expected_filament_g > 0 and progress > 0:
-            density     = self.filament_density or 1.24
+            density     = self._estimate_density(filename)
             expected_mm = self._expected_filament_g * 10.0 / (math.pi * 0.0875 ** 2 * density)
             filament_mm = (progress / 100.0) * expected_mm
 

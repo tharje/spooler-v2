@@ -97,3 +97,44 @@ def test_test_connection_network_error(mock_urlopen):
     result = spoolman.test_spoolman_connection()
     assert result["ok"] is False
     assert "Could not reach" in result["message"]
+
+
+# ── spoolman_use: distinguish failures before sending from unknown outcomes ──
+
+def _use_error(exc):
+    from unittest.mock import patch
+    with patch("spoolman.urllib.request.urlopen", side_effect=exc):
+        return spoolman.spoolman_use(12, 10.0)
+
+
+def test_use_timeout_is_uncertain_not_retried():
+    import urllib.error
+    res = _use_error(urllib.error.URLError(TimeoutError("timed out")))
+    assert res["outcome"] == "uncertain"
+    assert "may or may not have been applied" in res["message"]
+
+
+def test_use_connection_reset_is_uncertain_not_retried():
+    import urllib.error
+    res = _use_error(urllib.error.URLError(ConnectionResetError("reset by peer")))
+    assert res["outcome"] == "uncertain"
+
+
+def test_use_connection_refused_is_a_safe_error_to_retry():
+    import urllib.error
+    res = _use_error(urllib.error.URLError(ConnectionRefusedError("refused")))
+    assert res["outcome"] == "error"
+    assert "Could not reach Spoolman" in res["message"]
+
+
+def test_use_dns_failure_is_a_safe_error_to_retry():
+    import socket
+    import urllib.error
+    res = _use_error(urllib.error.URLError(socket.gaierror(-2, "no such host")))
+    assert res["outcome"] == "error"
+    assert "Could not reach Spoolman" in res["message"]
+
+
+def test_use_direct_timeout_is_uncertain():
+    res = _use_error(TimeoutError("timed out"))
+    assert res["outcome"] == "uncertain"

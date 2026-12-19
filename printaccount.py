@@ -58,6 +58,7 @@ class PrintAccounting:
         self.last_raw_mm = 0.0                # the printer's most recent figure
         self.snapshot_mm = 0.0                # total at the last spool switch
         self.per_spool: dict = {}             # spool id (or None) -> mm
+        self.densities: dict = {}             # spool key -> g/cm³ pinned for this print
         self.resets = 0
         # Deductions booked while the print runs (#142). Saved, so a restart
         # neither repeats nor loses one.
@@ -71,12 +72,38 @@ class PrintAccounting:
     def total_mm(self) -> float:
         return self.carry_mm + self.last_raw_mm
 
-    def observe(self, raw_mm) -> bool:
+    def pin_density(self, key, density) -> None:
+        """Pin the filament density used for `key` for the whole print.
+
+        A print must not mix densities for the same spool because Spoolman
+        happened to be unreachable or the active tray changed; the pin travels
+        in the active-print file across restarts."""
+        if density is None:
+            return
+        try:
+            value = float(density)
+        except (TypeError, ValueError):
+            return
+        if key not in self.densities:
+            self.densities[key] = value
+
+    def density_for(self, key) -> float | None:
+        return self.densities.get(key)
+
+    def observe(self, raw_mm, *, estimated: bool = False) -> bool:
         """Feed the printer's latest figure. Returns True if it was read as a
-        counter reset (so the caller can log it)."""
+        counter reset (so the caller can log it).
+
+        `estimated` is for adapters whose figure is a progress estimate, not a
+        hardware counter: a revised estimate can go down after a restart and is
+        never a new extrusion segment, so only the high-water mark counts."""
         try:
             raw = float(raw_mm or 0)
         except (TypeError, ValueError):
+            return False
+        if estimated:
+            if raw > self.last_raw_mm:
+                self.last_raw_mm = raw
             return False
         reset = False
         if raw >= self.last_raw_mm:
@@ -191,6 +218,7 @@ class PrintAccounting:
             "filename": self.filename, "started_at": self.started_at, "carry_mm": self.carry_mm,
             "last_raw_mm": self.last_raw_mm, "snapshot_mm": self.snapshot_mm, "resets": self.resets,
             "per_spool": [[k, v] for k, v in self.per_spool.items()],   # JSON keys can't be None/int
+            "densities": [[k, v] for k, v in self.densities.items()],
             "parts": [list(p) for p in self.parts],
             "corrected": [[k, v] for k, v in self.corrected.items()],
         }
@@ -205,6 +233,7 @@ class PrintAccounting:
         a.snapshot_mm = float(d.get("snapshot_mm") or 0)
         a.resets = int(d.get("resets") or 0)
         a.per_spool = {k: float(v) for k, v in (d.get("per_spool") or [])}
+        a.densities = {k: float(v) for k, v in (d.get("densities") or [])}
         a.parts = [Part(*p) for p in (d.get("parts") or [])]
         a.corrected = {k: v for k, v in (d.get("corrected") or [])}
         return a
@@ -225,14 +254,15 @@ def _load_all() -> dict:
 
 
 def save_active(printer_id: str, acct: PrintAccounting) -> None:
-    with _lock:
+    with _lock, persistence.file_lock(_file()):
         data = _load_all()
         data[printer_id] = acct.to_dict()
         persistence._atomic_write(_file(), json.dumps(data))
 
 
 def load_active(printer_id: str) -> PrintAccounting | None:
-    d = _load_all().get(printer_id)
+    with _lock, persistence.file_lock(_file()):
+        d = _load_all().get(printer_id)
     if not isinstance(d, dict):
         return None
     try:
@@ -242,7 +272,7 @@ def load_active(printer_id: str) -> PrintAccounting | None:
 
 
 def clear_active(printer_id: str) -> None:
-    with _lock:
+    with _lock, persistence.file_lock(_file()):
         data = _load_all()
         if data.pop(printer_id, None) is not None:
             persistence._atomic_write(_file(), json.dumps(data))
