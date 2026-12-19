@@ -29,7 +29,7 @@
 		{ title: 'Picture collection', prefix: 'dataset.', test: null,
 			help: "Saves camera pictures during prints to a folder you choose. Spooler's developer is considering building a print-failure (spaghetti) detector made specifically for Elegoo Centauri printers, and these pictures could help train it. Nothing is ever sent automatically: the pictures stay on your own machine, and you decide whether to share some. If you would like to, open an issue on Spooler's GitHub page and we will work out how. Turn it on under Features. While a print runs, each printer card gets two buttons (Looks OK / Failing now) to mark what you see; marked pictures are the most useful. In Docker, choose a folder that is mounted from the host (for example add - /home/you/print-dataset:/dataset under volumes and enter /dataset here), otherwise the pictures are lost when the container is rebuilt." }
 	];
-	const SOURCE: Record<string, string> = { env: 'from environment variable', ui: 'custom', default: 'default' };
+	const SOURCE: Record<string, string> = { env: 'From environment variable', ui: 'Custom', default: 'Default' };
 
 	let fields = $state<Field[]>([]);
 	let tests = $state<Record<string, Test>>({});
@@ -147,7 +147,7 @@
 										</div>
 									{/if}
 									<div class="flex flex-wrap items-center gap-2">
-										<Badge variant="outline" class="text-3xs">{SOURCE[f.source ?? 'default'] ?? 'default'}</Badge>
+										<Badge variant="outline" class="text-3xs">{SOURCE[f.source ?? 'default'] ?? 'Default'}</Badge>
 										{#if f.locked}<span class="text-xs text-warning">Locked by server configuration</span>{/if}
 									</div>
 								</div>

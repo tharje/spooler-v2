@@ -129,14 +129,14 @@
 				<Badge variant="secondary" class="gap-1 bg-danger/15 text-danger" role="status" title="A forensics capture is recording this printer. Stop it in Settings → Forensics."><Bug class="size-3" />Capturing</Badge>
 			{/if}
 			{#if live.enabled('service_log') && service.duePrinters.has(p.id)}
-				<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="inline-flex h-5 items-center gap-1 rounded-4xl bg-warning/15 px-2 text-xs font-medium whitespace-nowrap text-warning hover:bg-warning/25" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />service due</a>
+				<a href="{resolve('/service/printer')}?id={encodeURIComponent(p.id)}" class="inline-flex h-5 items-center gap-1 rounded-4xl bg-warning/15 px-2 text-xs font-medium whitespace-nowrap text-warning hover:bg-warning/25" title="A service reminder is due. Open this printer's service book."><Wrench class="size-3" />Service due</a>
 			{/if}
 			{#if p.firmware_tested === false && p.firmware_version}
 				<a href={ISSUES_URL} target="_blank" rel="noopener"
 					class="inline-flex h-5 items-center gap-1 rounded-4xl bg-warning/15 px-2 text-xs font-medium whitespace-nowrap text-warning hover:bg-warning/25"
 					aria-label="Firmware {p.firmware_version} has not been tested with this version of Spooler. Report it on GitHub."
 					title="Firmware {p.firmware_version} has not been tested with this version of Spooler. If something doesn't work as expected, it may be the firmware. Please report it on GitHub.">
-					<TriangleAlert class="size-3" /><span class="hidden sm:inline">fw {p.firmware_version} </span>untested
+					<TriangleAlert class="size-3" /><span class="hidden sm:inline">fw {p.firmware_version} untested</span><span class="sm:hidden">Untested</span>
 				</a>
 			{/if}
 			<Badge variant="secondary" class={st.tone}>{badgeText(p)}</Badge>
