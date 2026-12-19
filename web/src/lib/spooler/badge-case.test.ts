@@ -8,9 +8,10 @@ describe('pills and badges use sentence case', () => {
 	it('capitalises the printer header pills', () => {
 		const card = read('./PrinterCard.svelte');
 		expect(card).toContain('Service due');
-		expect(card).toContain('Untested');
+		expect(card).toContain('<span class="sm:hidden">Untested</span>');
+		expect(card).toContain('fw {p.firmware_version} untested</span>');
 		expect(card).not.toMatch(/>service due</);
-		expect(card).not.toMatch(/>untested/);
+		expect(card).not.toContain('</span>Untested');
 	});
 
 	it('has no lowercase static badge labels in settings', () => {
