@@ -151,6 +151,7 @@ export type QueueJob = {
 	filename?: string;
 	added_at?: string;
 	owner?: string | null;
+	via?: string | null;
 	printer_type?: string | null;
 	printer_id?: string | null;
 	assigned_printer_id?: string | null;

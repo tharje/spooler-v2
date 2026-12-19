@@ -125,7 +125,8 @@ async def list_files(printer) -> str | None:
 async def start_print(printer, filename, print_opts=None, *,
                       source: str = "direct", job_id: str | None = None,
                       print_id: str | None = None,
-                      permissions: set[str] | frozenset[str]) -> str | None:
+                      permissions: set[str] | frozenset[str],
+                      owner: str | None = None, via: str | None = None) -> str | None:
     filename = (filename or "").strip()
     if not filename:
         return ERR_NO_FILENAME
@@ -140,9 +141,13 @@ async def start_print(printer, filename, print_opts=None, *,
         raise plugin_checks.PrintStartBlocked(reason)
     # who started it, for the history ("Me" page); a direct print is not a queue
     # job; the levelling it asked for times its warm-up (#315)
-    printer.set_pending_print(
-        owner=ACTOR.get() or None,
-        leveling=bool(print_opts.get("leveling")) if print_opts else None)
+    pending = {
+        "owner": owner if owner is not None else (ACTOR.get() or None),
+        "leveling": bool(print_opts.get("leveling")) if print_opts else None,
+    }
+    if via is not None:
+        pending["via"] = via
+    printer.set_pending_print(**pending)
     forensics.record(f"printer.{printer.printer_type}", "intent", "start_print",
                      {"filename": filename, "print_opts": print_opts or {}},
                      printer_id=printer.id)

@@ -19,6 +19,8 @@ export type HistoryEntry = {
 	project?: string;
 	note?: string;
 	owner?: string;
+	/** The API key's name a print came through, when one sent it (#185). */
+	via?: string | null;
 	/** Who pressed start on a queued job, when that was kept (owner is who queued it). */
 	started_by?: string | null;
 	queue_job_id?: string | null;
@@ -203,14 +205,15 @@ export function applyHistoryMessage(list: HistoryEntry[], msg: HistoryMessage): 
  *  One "Started by" row when it was the same person or a direct print. */
 export function people(e: HistoryEntry): [string, string][] {
 	const starter = e.started_by || null;
+	const via = e.via ? ` via ${e.via}` : '';
 	if (e.queue_job_id) {
 		const rows: [string, string][] = [];
-		if (e.owner && e.owner !== starter) rows.push(['Added by', e.owner]);
-		if (starter) rows.push(['Started by', starter]);
+		if (e.owner && e.owner !== starter) rows.push(['Added by', `${e.owner}${via}`]);
+		if (starter) rows.push(['Started by', `${starter}${e.owner === starter ? via : ''}`]);
 		return rows;
 	}
 	const who = starter || e.owner;
-	return who ? [['Started by', who]] : [];
+	return who ? [['Started by', `${who}${via}`]] : [];
 }
 
 /** A difference from the slicer's estimate: "+5 %", "−12 %", or "on the estimate". */

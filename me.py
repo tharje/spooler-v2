@@ -134,6 +134,7 @@ def profile(user: str, *, role: dict | None, permission_labels: dict, permission
         "printers": printers,
         "all_printers": all_printers,
         "jobs": [{"id": j.get("id"), "filename": j.get("filename"), "status": j.get("status"),
+                  "via": j.get("via"),
                   "printer": j.get("printer_name") or j.get("printer_id") or "", "added_at": j.get("added_at")}
                  for j in jobs if j.get("owner") == user and j.get("status") not in ("done", "cancelled", "failed")],
         "commands": [c for c in commands if c.get("user") == user][:15],

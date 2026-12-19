@@ -261,7 +261,10 @@ export function infoText(j: QueueJob): string {
 export function addedText(j: QueueJob): string {
 	const d = new Date(j.added_at ?? '');
 	const when = isNaN(d.getTime()) ? '' : d.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
-	if (j.owner) return when ? `Added by ${j.owner} · ${when}` : `Added by ${j.owner}`;
+	if (j.owner) {
+		const by = j.via ? `${j.owner} via ${j.via}` : j.owner;
+		return when ? `Added by ${by} · ${when}` : `Added by ${by}`;
+	}
 	return when ? `Added ${when}` : '';
 }
 

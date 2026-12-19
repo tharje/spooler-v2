@@ -77,7 +77,7 @@ def _record(**fields) -> dict:
     """A print record with every key present; callers fill the ones they know."""
     record: dict = {
         "print_id": None, "job_id": None, "printer_id": None, "printer_name": None,
-        "filename": "", "owner": None, "state": None, "end_state": None,
+        "filename": "", "owner": None, "via": None, "state": None, "end_state": None,
         "started_at": None, "ended_at": None, "current_layer": None, "total_layers": None,
         "filament_mm": 0, "filament_g": 0, "pauses": [], "reason": None, "spools": [],
         "reference": "", "project": None, "note": None, "verdict": None,
@@ -103,6 +103,7 @@ def _running(printer) -> dict | None:
         printer_name=printer.name,
         filename=d.get("filename") or "",
         owner=ctx["owner"],
+        via=ctx.get("via"),
         state=d.get("state"),
         started_at=_iso(ctx["started_at"]),
         current_layer=ctx["current_layer"],
@@ -135,6 +136,7 @@ def _stored_running(printer_id: str, acct) -> dict:
         printer_name=printer.name if printer is not None else None,
         filename=acct.filename or "",
         owner=acct.owner,
+        via=acct.via,
         started_at=_iso(acct.started_at),
         filament_mm=mm,
         filament_g=persistence.filament_mm_to_grams(mm, density),
@@ -160,6 +162,7 @@ def _finished(entry: dict) -> dict:
         printer_name=entry.get("printer_name"),
         filename=entry.get("filename") or "",
         owner=entry.get("owner"),
+        via=entry.get("via"),
         state="finished",
         end_state=entry.get("end_state"),
         started_at=entry.get("started_at"),

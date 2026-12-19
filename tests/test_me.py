@@ -33,7 +33,7 @@ def test_no_owner_means_no_stats():
 def test_profile_keeps_to_own_data():
     subs = [{"endpoint": "https://fcm.googleapis.com/x", "owner": "kari", "device": "Chrome on Android", "added": 1},
             {"endpoint": "https://web.push.apple.com/y", "owner": "boss"}]
-    jobs = [{"id": "1", "owner": "kari", "status": "queued", "filename": "a"},
+    jobs = [{"id": "1", "owner": "kari", "status": "queued", "filename": "a", "via": "Home dashboard"},
             {"id": "2", "owner": "boss", "status": "queued", "filename": "b"},
             {"id": "3", "owner": "kari", "status": "done", "filename": "c"}]
     cmds = [{"user": "kari", "action": "home"}, {"user": "boss", "action": "home"}]
@@ -41,6 +41,7 @@ def test_profile_keeps_to_own_data():
                    permissions={"view"}, printers=[], all_printers=True, jobs=jobs, commands=cmds, subs=subs,
                    history=[], events_own=False, events_on=3, channels_on=0, sessions=2)
     assert [j["id"] for j in p["jobs"]] == ["1"]
+    assert p["jobs"][0]["via"] == "Home dashboard"
     assert p["commands"] == [{"user": "kari", "action": "home"}]
     assert [d["name"] for d in p["devices"]] == ["Chrome on Android"]
     assert p["devices"][0]["id"] == me.device_id("https://fcm.googleapis.com/x")

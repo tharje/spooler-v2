@@ -216,6 +216,18 @@ def test_an_admin_key_records_every_printer(two_printers):
     assert status == 200 and data["token"]["printers"] == "*"
 
 
+def test_creating_a_key_records_its_creator_and_rotation_keeps_it(two_printers):
+    worker = _restricted_worker()
+
+    status, data = _call("POST", "/api/api-tokens", cookie=worker,
+                         body={"name": "shop crm", "scope": "read"})
+    assert status == 200 and data["token"]["owner"] == "worker"
+    assert api_tokens.list_tokens()[0]["owner"] == "worker"
+
+    rotated, data = _call("POST", f"/api/api-tokens/{data['token']['id']}/rotate", cookie=worker)
+    assert rotated == 200 and data["token"]["owner"] == "worker"
+
+
 def test_a_key_created_with_login_off_is_unrestricted(two_printers, history, monkeypatch):
     monkeypatch.setattr(auth, "AUTH_ENABLED", False)
     monkeypatch.setattr(http_handler, "AUTH_ENABLED", False, raising=False)
@@ -223,6 +235,7 @@ def test_a_key_created_with_login_off_is_unrestricted(two_printers, history, mon
     status, data = _call("POST", "/api/api-tokens", body={"name": "local", "scope": "read"})
 
     assert status == 200 and data["token"]["printers"] == "*"
+    assert data["token"]["owner"] is None
     key = data["key"]
     assert _call("GET", "/api/external/v1/history", key)[1]["total"] == 2
     assert _call("GET", "/api/external/v1/stats", key)[1]["prints"] == 2

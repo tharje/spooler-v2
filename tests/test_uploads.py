@@ -331,13 +331,14 @@ class _Printer:
         self._pending_owner, self._pending_job_id = None, "stale"
         self._behaviour = behaviour
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None, leveling=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None,
+                          leveling=None, via=None):
         self._pending_started_by = started_by
-        self._pending_owner, self._pending_job_id = owner, job_id
+        self._pending_owner, self._pending_job_id, self._pending_via = owner, job_id, via
 
     def clear_pending_print(self):
         self._pending_started_by = None
-        self._pending_owner = self._pending_job_id = None
+        self._pending_owner = self._pending_job_id = self._pending_via = None
 
     async def upload_file(self, local_path, remote_name, start_after=False):
         return self._behaviour()
@@ -390,6 +391,16 @@ def test_a_started_send_keeps_its_owner_for_the_history(tmp_path, running_loop):
 
     assert uploads.send(p, f, "a.gcode", True, "emma", running_loop, permissions=PERMS) is True
     assert p._pending_owner == "emma" and p._pending_job_id is None
+
+
+def test_a_started_send_keeps_its_via_for_the_history(tmp_path, running_loop):
+    f = tmp_path / "a.gcode"
+    f.write_bytes(b"G28\n")
+    p = _Printer(lambda: True)
+
+    assert uploads.send(p, f, "a.gcode", True, "sam", running_loop, permissions=PERMS,
+                        via="Home dashboard") is True
+    assert p._pending_owner == "sam" and p._pending_via == "Home dashboard"
 
 
 def test_one_upload_per_printer_at_a_time():

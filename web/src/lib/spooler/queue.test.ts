@@ -135,6 +135,8 @@ describe('the job texts', () => {
 
 	it('says who added it', () => {
 		expect(addedText(job({ id: 'a', owner: 'anna', added_at: 'not a date' }))).toBe('Added by anna');
+		expect(addedText(job({ id: 'a', owner: 'anna', via: 'Home dashboard', added_at: 'not a date' })))
+			.toBe('Added by anna via Home dashboard');
 		expect(addedText(job({ id: 'a', added_at: '' }))).toBe('');
 	});
 });

@@ -28,7 +28,7 @@
 		permissions: { key: string; label: string }[];
 		notifications: { events_on: number; own_events: boolean; channels_on: number };
 		devices: { id: string; name: string; added?: number | string }[];
-		jobs: { filename?: string; status?: string; printer?: string }[];
+		jobs: { filename?: string; status?: string; printer?: string; via?: string | null }[];
 		commands: { action: string; params?: Record<string, string | number>; printer: string; time: number; result: string }[];
 		sessions: number;
 	};
@@ -195,7 +195,7 @@
 				<Card.Header><Card.Title>My jobs in the queue</Card.Title></Card.Header>
 				<Card.Content class="divide-y rounded-lg text-sm">
 					{#each me.jobs as j, i (i)}
-						<div class="py-2"><div class="font-medium">{j.filename || '?'}</div><div class="text-muted-foreground text-xs">{[j.status, j.printer].filter(Boolean).join(' · ')}</div></div>
+						<div class="py-2"><div class="font-medium">{j.filename || '?'}</div><div class="text-muted-foreground text-xs">{[j.status, j.printer, j.via ? `via ${j.via}` : null].filter(Boolean).join(' · ')}</div></div>
 					{/each}
 				</Card.Content>
 			</Card.Root>

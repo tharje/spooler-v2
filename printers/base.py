@@ -441,7 +441,9 @@ class PrinterConnection:
         self._pending_labels: dict | None = None  # that job's reference/project/note, carried at start
         self._pending_started_by: str | None = None  # who pressed start on that queue job
         self._pending_leveling: bool | None = None   # the levelling a Spooler start asked for (#315)
+        self._pending_via: str | None = None          # the API key name it came through, when one sent it
         self._current_print_owner: str | None = None
+        self._current_print_via: str | None = None
         # Epoch seconds (not an ISO string) deliberately — the frontend does
         # "how long ago was this" math against it, which an ISO string without
         # a timezone suffix (as time.strftime("%Y-%m-%dT%H:%M:%S") produces
@@ -663,6 +665,7 @@ class PrinterConnection:
             "print_id": acct.print_id if acct is not None else None,
             "job_id": acct.job_id if acct is not None else None,
             "owner": self._current_print_owner,
+            "via": self._current_print_via,
             "started_at": started,
             "current_layer": current if isinstance(current, (int, float)) and not isinstance(current, bool) else None,
             "total_layers": total if isinstance(total, (int, float)) and not isinstance(total, bool) else None,
@@ -1200,7 +1203,7 @@ class PrinterConnection:
 
     def set_pending_print(self, owner: str | None = None, job_id: str | None = None,
                           labels: dict | None = None, started_by: str | None = None,
-                          leveling: bool | None = None) -> None:
+                          leveling: bool | None = None, via: str | None = None) -> None:
         """The start handoff: who starts the next print here and, for a queue
         job, its id, planned labels and who pressed start on its card (#311),
         and whether the start asked for levelling (#315; None: not chosen).
@@ -1211,6 +1214,7 @@ class PrinterConnection:
         self._pending_labels = dict(labels) if labels else None
         self._pending_started_by = started_by
         self._pending_leveling = leveling
+        self._pending_via = via
 
     def clear_pending_print(self) -> None:
         """The handoff did not become a print: nothing of it may reach the next one."""
@@ -1219,6 +1223,7 @@ class PrinterConnection:
         self._pending_labels = None
         self._pending_started_by = None
         self._pending_leveling = None
+        self._pending_via = None
 
     # How long an edit waits for the printer's loop to take the labels before
     # giving up: bounded so a stalled loop cannot hold the print-fields actor.
@@ -1332,6 +1337,8 @@ class PrinterConnection:
                 return False, None
             if not saved.filename or not filename or saved.filename == filename:
                 self._acct = saved
+                self._current_print_owner = saved.owner
+                self._current_print_via = saved.via
                 self._print_start_time = saved.started_at
                 return True, saved
             return False, saved
@@ -1408,6 +1415,7 @@ class PrinterConnection:
         self._pending_finish = None
         self._acct = None
         self._current_print_owner = None
+        self._current_print_via = None
         self._max_total_layer = 0
         self._max_current_layer = 0
         await asyncio.to_thread(state.clear_print_finishing, entry["id"])
@@ -1462,6 +1470,7 @@ class PrinterConnection:
                     "error_message": reason["message"] if reason and reason["kind"] == "error" and reason.get("message") else None,
                     "initiated_by": reason["initiated_by"] if reason else None,
                     "owner":        saved.owner,
+                    "via":          saved.via,
                     "started_by":   saved.started_by,
                     "queue_job_id": saved.job_id,
                     "pauses":       [],
@@ -2129,6 +2138,8 @@ class PrinterConnection:
             self._current_print_pauses = []
             self._current_print_owner = self._pending_owner
             self._pending_owner = None
+            self._current_print_via = self._pending_via
+            self._pending_via = None
             job_id = self._pending_job_id
             self._pending_job_id = None
             # Labels belong to the job: a direct print (no job) must never pick
@@ -2152,7 +2163,7 @@ class PrinterConnection:
             acct = PrintAccounting(current_spool=self._tray_spool(), filename=pi.get("Filename", ""),
                                    started_at=self._print_start_time, job_id=job_id,
                                    owner=self._current_print_owner, labels=labels,
-                                   started_by=started_by)
+                                   started_by=started_by, via=self._current_print_via)
             self._acct = acct
             state.publish("print_started", printer_id=self.id, printer=self.to_dict(),
                           data={"filename": pi.get("Filename") or "",
@@ -2243,6 +2254,7 @@ class PrinterConnection:
                         "error_message": reason["message"] if reason and reason["kind"] == "error" and reason["message"] else None,
                         "initiated_by":  reason["initiated_by"] if reason else None,
                         "owner":         self._current_print_owner,
+                        "via":           self._current_print_via,
                         "started_by":    acct.started_by,
                         "queue_job_id":  acct.job_id,
                         "pauses":        list(self._current_print_pauses),
@@ -2284,6 +2296,7 @@ class PrinterConnection:
                     await self._complete_finished_write(pending_finish)
                 self._acct = None
                 self._current_print_owner = None
+                self._current_print_via = None
                 self._max_total_layer = 0
                 self._max_current_layer = 0
                 if not extras_started:

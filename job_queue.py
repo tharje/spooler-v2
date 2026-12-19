@@ -790,6 +790,7 @@ def add_job(local_path: Path, filename: str, requirements: dict) -> dict:
         "print_info": info,
         "thumbnail": thumb,
         "owner": (requirements.get("owner") or "").strip() or None,
+        "via": (requirements.get("via") or "").strip() or None,
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
@@ -835,6 +836,7 @@ def add_existing_job(printer_id: str, filename: str, requirements: dict) -> dict
         "gcode_printer_model": None,   # already on this exact printer -- nothing to validate
         "gcode_filament_type": None,
         "owner": (requirements.get("owner") or "").strip() or None,
+        "via": (requirements.get("via") or "").strip() or None,
         "note": clean_note(requirements.get("note")),
         "project": clean_project(requirements.get("project")),
         "reference": clean_reference(requirements.get("reference")),
@@ -1285,9 +1287,13 @@ async def confirm_plate_cleared(printer_id: str, print_opts: dict | None = None,
     # its planned labels into the print as one handoff: the record has them
     # from its start, so the entry it becomes needs nothing copied onto it (#240).
     # The levelling the start dialog chose times the warm-up (#315); None when the file starts itself.
-    printer.set_pending_print(
-        job.get("owner"), run_id, labels, started_by=started_by or None,
-        leveling=bool(print_opts.get("leveling")) if isinstance(print_opts, dict) else None)
+    pending = {
+        "started_by": started_by or None,
+        "leveling": bool(print_opts.get("leveling")) if isinstance(print_opts, dict) else None,
+    }
+    if job.get("via") is not None:
+        pending["via"] = job["via"]
+    printer.set_pending_print(job.get("owner"), run_id, labels, **pending)
     ok = False
     fail_msg = "Could not start the print."
     try:

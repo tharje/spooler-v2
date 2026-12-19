@@ -130,11 +130,12 @@ def _check_limit(tokens: list) -> None:
         raise ValueError(f"At most {MAX_TOKENS} keys; revoke one you no longer use.")
 
 
-def _new_record(name: str, scopes, printers=None) -> tuple[str, dict]:
+def _new_record(name: str, scopes, printers=None, owner=None) -> tuple[str, dict]:
     key = KEY_PREFIX + secrets.token_urlsafe(32)
     record = {
         "id": secrets.token_hex(4),
         "name": name,
+        "owner": (str(owner).strip() or None) if owner is not None else None,
         "scopes": list(scopes),
         "hash": _hash(key),
         "hint": key[:len(KEY_PREFIX) + 4] + "…",
@@ -147,12 +148,14 @@ def _new_record(name: str, scopes, printers=None) -> tuple[str, dict]:
     return key, record
 
 
-def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
+def create(name: str, scope: str, printers=None, owner=None) -> tuple[str, dict]:
     """Make a key. Returns (the key, shown once, and its public record).
 
-    `printers` is the set of printers the key may see: "*" for all of them, a
-    list of ids for a restricted creator, or None to leave the key
-    unrestricted (the behaviour of keys made before the field existed)."""
+    `owner` is the user who created the key; prints queued through it are
+    attributed to that user and labelled via the key's name. `printers` is the
+    set of printers the key may see: "*" for all of them, a list of ids for a
+    restricted creator, or None to leave the key unrestricted (the behaviour
+    of keys made before the field existed)."""
     name = _clean_name(name)
     if not name:
         raise ValueError("Give the key a name, e.g. the program that will use it.")
@@ -161,17 +164,20 @@ def create(name: str, scope: str, printers=None) -> tuple[str, dict]:
     with _lock:
         tokens = _load_active()
         _check_limit(tokens)
-        key, record = _new_record(name, ALIASES[scope], printers=printers)
+        key, record = _new_record(name, ALIASES[scope], printers=printers, owner=owner)
         tokens.append(record)
         _save(tokens)
     return key, _public(record)
 
 
-def rotate(token_id: str, grace_s: int = ROTATION_GRACE_S) -> tuple[str, dict, dict] | None:
+def rotate(token_id: str, grace_s: int = ROTATION_GRACE_S, *,
+           owner: str | None = None) -> tuple[str, dict, dict] | None:
     """Replace one key. Returns (new key, new public record, old public record)
     or None when the key is not there. The old key keeps working until its
     `expires_at` (now + `grace_s`, 24 h by default), so a client can swap.
-    A key that is already expiring is refused rather than given a fresh day."""
+    A key that is already expiring is refused rather than given a fresh day.
+    The replacement keeps the key's creator; `owner` fills it in only for an
+    old key that has none recorded."""
     with _lock:
         tokens = _load_active()
         old = next((t for t in tokens if t.get("id") == token_id), None)
@@ -182,7 +188,8 @@ def rotate(token_id: str, grace_s: int = ROTATION_GRACE_S) -> tuple[str, dict, d
         _check_limit(tokens)
         old["expires_at"] = _utc(_now() + grace_s)
         name = _clean_name(old.get("name")) or "key"
-        key, record = _new_record(name, scopes_of(old), printers=old.get("printers"))
+        key, record = _new_record(name, scopes_of(old), printers=old.get("printers"),
+                                  owner=old.get("owner") or owner)
         tokens.append(record)
         _save(tokens)
     return key, _public(record), _public(old)
@@ -223,11 +230,22 @@ def _scope_name(scopes: tuple[str, ...]) -> str:
     return ", ".join(scopes)
 
 
+def attribution(record: dict) -> tuple[str | None, str | None]:
+    """(owner, via) for a print or job sent through this key. Keys made before
+    keys recorded their creator keep the old '<name> (slicer)' owner and no via."""
+    owner = record.get("owner")
+    name = str(record.get("name") or "").strip()
+    if owner:
+        return str(owner), (name or None)
+    return (f"{name} (slicer)" if name else None), None
+
+
 def _public(record: dict) -> dict:
     scopes = scopes_of(record)
     expiry = record.get("expires_at")
     out = {k: record.get(k) for k in
-           ("id", "name", "printers", "hint", "created", "last_used")}
+           ("id", "name", "owner", "printers", "hint", "created", "last_used")}
+    out["owner"] = out.get("owner") or None
     out["scope"] = _scope_name(scopes)
     out["scopes"] = list(scopes)
     out["expires_at"] = expiry or None

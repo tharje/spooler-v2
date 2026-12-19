@@ -25,7 +25,7 @@ import urllib.error
 import visibility
 import urllib.parse
 import urllib.request
-from auth import has_permission
+from auth import current_user, has_permission
 from features import is_enabled, requires_feature
 from persistence import (
     get_history_entry, load_history, query_history, query_history_page, snapshot_path,
@@ -110,7 +110,7 @@ class ExternalRoutesMixin(HandlerBase):
             self._json({"error": "You can't make a key that does more than you may do"}, 403)
             return
         try:
-            result = api_tokens.rotate(token_id)
+            result = api_tokens.rotate(token_id, owner=current_user(self) or None)
         except ValueError as e:
             self._json({"error": str(e)}, 400)
             return
@@ -142,7 +142,8 @@ class ExternalRoutesMixin(HandlerBase):
                     raise ValueError("A key that sends to a printer needs a printer.")
                 if "upload" not in (state.printers[printer].to_dict().get("capabilities") or []):
                     raise ValueError("This printer can't receive files from Spooler.")
-            key, record = api_tokens.create(str(body.get("name", "")), scope, printers=printers)
+            key, record = api_tokens.create(str(body.get("name", "")), scope, printers=printers,
+                                            owner=current_user(self) or None)
         except ValueError as e:
             self._json({"error": str(e)}, 400)
             return
@@ -280,9 +281,10 @@ class ExternalRoutesMixin(HandlerBase):
             project, name = slicer_upload.project_and_name(filename, fields.get("path", ""))
             name = uploads.sanitize_filename(name)
             to_queue = slicer_upload.is_true(fields.get("print"))
+            print_owner, via = api_tokens.attribution(owner)
             job = job_queue.add_job(part, name, {
                 "printer_type": "auto", "project": project, "inbox": not to_queue,
-                "owner": f"{owner['name']} (slicer)",       # shows as "Added by OrcaSlicer (slicer)"
+                "owner": print_owner, "via": via,
             })
             part = None                     # add_job moved it into the queue folder
             log.info(f"[Queue] {name} sent from a slicer ({owner['name']})"

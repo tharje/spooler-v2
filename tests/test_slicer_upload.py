@@ -102,6 +102,17 @@ def test_upload_and_print_goes_straight_into_the_queue():
     assert status == 201 and job_queue.list_jobs()[0]["inbox"] is False
 
 
+def test_an_owned_key_queues_as_its_user_and_records_via():
+    key, _token = api_tokens.create("Home dashboard", "upload", owner="sam")
+    body, ctype = _multipart({"print": "false"}, "Garmin/stand.gcode", GCODE)
+
+    status, _ = call("POST", "/octoprint/api/files/local", key, body, ctype)
+
+    assert status == 201
+    job = job_queue.list_jobs()[0]
+    assert job["owner"] == "sam" and job["via"] == "Home dashboard"
+
+
 @pytest.mark.parametrize("scope", ["read", "write"])
 def test_only_an_upload_key_may_upload(scope):
     body, ctype = _multipart({}, "cube.gcode", GCODE)
