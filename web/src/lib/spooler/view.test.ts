@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Printer, Spool } from './types';
-import { ago, cameraSrc, doneAt, readyText, duration, timeLeft, paceText, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, swatchInk, type LastPrintEntry } from './view';
+import { ago, cameraSrc, doneAt, readyText, duration, timeLeft, paceText, effectiveSpeed, filament, fullName, isActive, isPaused, isPrinting, isStale, lastPrint, model, needsMidPrintChoice, offlineText, pauses, powerButtonHint, reasonText, shortName, singleSpool, slots, speed, speedPicked, stateOf, swatchInk, type LastPrintEntry } from './view';
 
 // A printer as Spooler's to_dict() sends it, with only what a test changes given.
 const printer = (over: Partial<Printer> = {}): Printer => ({
@@ -81,6 +81,17 @@ describe('state', () => {
 		expect(needsMidPrintChoice(p, 1, 1, 2)).toBe(false);
 		expect(needsMidPrintChoice(p, 0, null, 2)).toBe(false);
 		expect(needsMidPrintChoice(printer({ state: 'idle', canvas: { active_tray: 0, trays: [] } }), 0, 1, 2)).toBe(false);
+	});
+});
+
+describe('the power button', () => {
+	it('explains auto-off when enabled, pending, or locked during a print', () => {
+		expect(powerButtonHint('on', null, false, null, false)).toBe('on');
+		expect(powerButtonHint('on', null, true, 5, false)).toBe('on · switches off 5 min after the nozzle cools');
+		expect(powerButtonHint('unknown', 'armed', true, 8, false)).toBe('state unknown · will switch off once the nozzle has cooled');
+		expect(powerButtonHint('on', 'cooling', true, 8, false)).toBe('on · switching off after the cooldown');
+		expect(powerButtonHint('on', 'switching_off', true, 8, false)).toBe('on · switching off now');
+		expect(powerButtonHint('printing', null, true, 5, true)).toBe('printing · stop the print before switching the power off');
 	});
 });
 

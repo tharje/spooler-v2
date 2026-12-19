@@ -119,6 +119,30 @@ class TestFiring:
         res = buttons.fire_button(b, off, user="ralf")
         assert res["ok"] is True
 
+    @pytest.mark.parametrize("status_code", [1, 2, 5, 6, 7])
+    def test_a_power_button_refuses_to_cut_power_while_the_printer_is_busy(self, loopback, status_code):
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        res = buttons.fire_button(b, _StatePrinter(status_code=status_code), user="ralf")
+        assert res["ok"] is False and "stop the print" in res["error"].lower()
+        assert _Recorder.last is None
+
+    def test_a_power_button_refuses_while_a_vendor_switch_is_busy(self, monkeypatch):
+        called = []
+        monkeypatch.setattr(buttons.power_vendors, "toggle",
+                            lambda *a, **k: called.append(1) or {"state": "off", "status": 200})
+        b = buttons.add_button("Plug", None, kind="power", placement="p1",
+                               vendor="home_assistant", base_url="http://ha.example.com:8123",
+                               target="switch.plug", token="tok")
+        res = buttons.fire_button(b, _StatePrinter(status_code=2), user="ralf")
+        assert res["ok"] is False and "stop the print" in res["error"].lower()
+        assert called == []
+
+    def test_a_power_button_still_works_while_the_printer_is_offline(self, loopback):
+        # Switching the plug on after Spooler or the printer went offline is the point.
+        b = buttons.add_button("Power", loopback, kind="power", placement="p1")
+        res = buttons.fire_button(b, _StatePrinter(connected=False), user="ralf")
+        assert res["ok"] is True
+
     # ── power-button state ──────────────────────────────────────────────────
 
     @pytest.mark.parametrize("body, expected", [
@@ -341,6 +365,17 @@ class TestWsPermissions:
         listing = next(m for m in ws.sent if m.get("type") == "buttons")["buttons"]
         entry = next(x for x in listing if x["id"] == b["id"])
         assert entry["state"] == "on" and "url" not in entry
+
+    async def test_list_buttons_gives_viewers_the_auto_off_setting(self, ws_env):
+        b = buttons.add_button("Plug", None, kind="power", placement="a",
+                               vendor="home_assistant", base_url="http://ha.example.com:8123",
+                               target="switch.plug", token="tok", auto_off=True,
+                               auto_off_delay_min=8)
+        ws = await _do("watcher", action="list_buttons")
+        entry = next(x for x in next(m for m in ws.sent if m.get("type") == "buttons")["buttons"]
+                     if x["id"] == b["id"])
+        assert entry["auto_off"] is True and entry["auto_off_delay_min"] == 8
+        assert "base_url" not in entry and "token" not in entry
 
     async def test_token_is_hidden_from_viewers_and_kept_for_admins(self, ws_env, loopback):
         b = buttons.add_button("X", loopback, placement="a", token="tok_123")
