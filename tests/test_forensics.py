@@ -2,13 +2,17 @@
 
 import io
 import json
+import re
 import time
 import zipfile
+from datetime import UTC, datetime
 
 import pytest
 
 import forensics
 import state
+
+FIXED_NOW = datetime(2026, 12, 18, 20, 30, 0, tzinfo=UTC).timestamp()
 
 
 def _bundle(bundle_bytes):
@@ -117,6 +121,46 @@ def test_exporting_the_recent_timeline_without_a_session():
     assert manifest["session"]["id"] == "recent"
     timeline = [json.loads(line) for line in bundle["timeline.ndjson"].decode().splitlines()]
     assert timeline[-1]["payload"]["active_tray"] == 2
+
+
+def test_bundle_download_names_carry_mode_timestamp_and_capture_name():
+    forensics.reset()
+    session = forensics.start_session(note="Slot map probe #1!", printer_id="p1")
+    forensics.stop_session(session["id"])
+    sid = session["id"]
+
+    share_name, share_data = forensics.export_bundle_with_name(
+        sid, include_raw=False, now=FIXED_NOW)
+    assert share_name == f"spooler-forensics-share-20261218-203000-slot-map-probe-1-{sid}.zip"
+    assert _bundle(share_data)["manifest.json"]
+
+    full_name, full_data = forensics.export_bundle_with_name(
+        sid, include_raw=True, now=FIXED_NOW)
+    assert full_name == f"spooler-forensics-full-20261218-203000-slot-map-probe-1-{sid}.zip"
+    assert _bundle(full_data)["manifest.json"]
+
+    recent_name, _ = forensics.export_bundle_with_name(None, now=FIXED_NOW)
+    assert recent_name == "spooler-forensics-timeline-20261218-203000.zip"
+
+
+def test_bundle_download_name_omits_a_blank_note_and_keeps_the_id():
+    forensics.reset()
+    session = forensics.start_session(note="   ", printer_id="p1")
+    forensics.stop_session(session["id"])
+    name, _ = forensics.export_bundle_with_name(session["id"], now=FIXED_NOW)
+    assert name == f"spooler-forensics-share-20261218-203000-{session['id']}.zip"
+
+
+def test_bundle_download_name_sanitizes_and_truncates_the_note():
+    forensics.reset()
+    note = '../Evil\r\nX-Test: "quoted" — Höhe ' + "very-long-note-" * 8
+    session = forensics.start_session(note=note, printer_id="p1")
+    forensics.stop_session(session["id"])
+    name, _ = forensics.export_bundle_with_name(session["id"], now=FIXED_NOW)
+    assert re.fullmatch(
+        rf"spooler-forensics-share-20261218-203000-[a-z0-9-]{{1,48}}-{session['id']}\.zip",
+        name)
+    assert "../" not in name and "Evil" not in name and "Höhe" not in name
 
 
 async def test_forensics_receives_bus_lifecycle_events():
@@ -378,6 +422,59 @@ def test_share_bundle_redacts_printer_names_in_manifest_session_note(monkeypatch
     full = _bundle(forensics.export_bundle(session["id"], include_raw=True))
     manifest = json.loads(full["manifest.json"])
     assert manifest["session"]["note"] == "Check CC2 slot map"
+
+    share_name, _ = forensics.export_bundle_with_name(session["id"], include_raw=False, now=FIXED_NOW)
+    assert "cc2" not in share_name and "check-redacted-slot-map" in share_name
+    full_name, _ = forensics.export_bundle_with_name(session["id"], include_raw=True, now=FIXED_NOW)
+    assert "check-cc2-slot-map" in full_name
+
+
+def _call_headers(monkeypatch, method, path, body=None, *, allowed=True, visible=None):
+    import http_handler
+    import http_forensics
+
+    monkeypatch.setattr(http_handler.SPHandler, "_check_auth", lambda self: True)
+    monkeypatch.setattr(http_handler.SPHandler, "_visible_printer_ids", lambda self: set(visible or set()))
+    monkeypatch.setattr(http_forensics, "has_permission", lambda self, perm: allowed and perm == "maintenance")
+    h = object.__new__(http_handler.SPHandler)
+    h.command, h.path = method, path
+    raw = json.dumps(body).encode() if body is not None else b""
+    h.headers = {"Content-Length": str(len(raw))}
+    h.rfile, h.wfile = io.BytesIO(raw), io.BytesIO()
+    headers = {}
+    h.send_response = lambda code: setattr(h, "status", code)
+    h.send_header = lambda name, value: headers.__setitem__(name.lower(), value)
+    h.end_headers = lambda: None
+    getattr(h, f"do_{method}")()
+    return getattr(h, "status", 200), headers, h.wfile.getvalue()
+
+
+def test_http_forensics_download_names_carry_the_label(monkeypatch):
+    forensics.reset()
+    status, body = _call(monkeypatch, "POST", "/api/forensics/start",
+                         {"printer_id": "p1", "note": "Slot map probe", "raw": True}, visible={"p1"})
+    assert status == 200
+    sid = json.loads(body)["session"]["id"]
+
+    status, headers, data = _call_headers(
+        monkeypatch, "GET", f"/api/forensics/export?id={sid}", visible={"p1"})
+    assert status == 200 and _bundle(data)["manifest.json"]
+    assert re.fullmatch(
+        rf'attachment; filename="spooler-forensics-share-\d{{8}}-\d{{6}}-slot-map-probe-{sid}\.zip"',
+        headers["content-disposition"])
+
+    status, headers, _ = _call_headers(
+        monkeypatch, "GET", f"/api/forensics/export?id={sid}&raw=1", visible={"p1"})
+    assert status == 200
+    assert re.fullmatch(
+        rf'attachment; filename="spooler-forensics-full-\d{{8}}-\d{{6}}-slot-map-probe-{sid}\.zip"',
+        headers["content-disposition"])
+
+    status, headers, _ = _call_headers(monkeypatch, "GET", "/api/forensics/export", visible={"p1"})
+    assert status == 200
+    assert re.fullmatch(
+        r'attachment; filename="spooler-forensics-timeline-\d{8}-\d{6}\.zip"',
+        headers["content-disposition"])
 
 
 def test_http_start_defaults_to_no_raw_frames(monkeypatch):
