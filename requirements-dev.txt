@@ -5,3 +5,4 @@ pytest-xdist==3.8.0
 pytest-testmon==2.4.1
 ruff==0.17.6
 mypy==2.4.1
+httpx==0.29.0

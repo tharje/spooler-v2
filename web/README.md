@@ -18,7 +18,7 @@ npm run build      # static files in web/build, which Spooler serves at /
 npm run e2e        # browser tests against the mock Spooler (needs the build; once: npx playwright install chromium)
 ```
 
-Sign in on Spooler (http://localhost:8080) first. The session cookie belongs to the host, not the port, so the dev page uses it too. Use `localhost` for both, not `127.0.0.1`. To use another Spooler, set `SPOOLER_URL=http://host:8080` for the API and `VITE_SPOOLER_WS=ws://host:8080/` for the WebSocket.
+Sign in on Spooler (http://localhost:8080) first. The session cookie belongs to the host, not the port, so the dev page uses it too. Use `localhost` for both, not `127.0.0.1`. To use another Spooler, set `SPOOLER_URL=http://host:8080` for the API and `VITE_SPOOLER_WS=ws://host:8080/ws` for the WebSocket.
 
 ## Layout
 
@@ -44,4 +44,4 @@ the mock profiles are in [`docs/frontend-compatibility.md`](../docs/frontend-com
 
 ## Testing without a printer
 
-The buttons send real commands. To try them safely, start the mock Spooler (`python scripts/mock_spooler.py`, made-up printers and data) and point the dev server at it: `SPOOLER_URL=http://localhost:8090 VITE_SPOOLER_WS=ws://localhost:8091/ npm run dev`.
+The buttons send real commands. To try them safely, start the mock Spooler (`python scripts/mock_spooler.py`, made-up printers and data) and point the dev server at it: `SPOOLER_URL=http://localhost:8090 VITE_SPOOLER_WS=ws://localhost:8090/ws npm run dev`.

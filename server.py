@@ -8,11 +8,11 @@ import asyncio
 import contextlib
 import logging
 import os
-import ssl as _ssl
 import signal
 import sys
-import threading
 from pathlib import Path
+
+import uvicorn
 
 
 def _load_dotenv() -> None:
@@ -42,17 +42,11 @@ _load_dotenv()
 
 try:
     from websockets.asyncio.server import serve as ws_serve
-    from websockets.asyncio.server import Server as _WSServer
-    from websockets.asyncio.server import ServerConnection as _WSServerConnection
-    from websockets.server import ServerProtocol as _WSServerProtocol
-    from websockets.protocol import OPEN as _WS_OPEN
-    from websockets.frames import CloseCode as _WSCloseCode
 except ImportError:
     try:
         from websockets.server import serve as ws_serve  # type: ignore[attr-defined,no-redef]
     except ImportError:
         ws_serve = None  # type: ignore
-    _WSServer = None  # type: ignore
 
 import auth
 import state
@@ -60,6 +54,7 @@ from auth import AUTH_ENABLED, BCRYPT_AVAILABLE, session_cleanup_loop
 
 from notify import channels
 import diagnostics
+import http_common
 import spaghetti
 import dataset
 import job_queue
@@ -73,14 +68,13 @@ import logs
 import uploads
 from plugins import host as plugin_host
 from backup import check_startup_backup, daily_backup_loop
-from http_handler import run_http, run_https, set_ws_adopter
 from persistence import (DATA_DIR, cleanup_orphan_snapshots, current_version, load_printers,
                          load_tray_map, migrate_history_ids, open_store, version_channel)
 import printaccount
 import prints
+import transport
 from printers import PRINTER_TYPES, make_printer
 from notify.push import init_vapid
-from ws_handler import browser_handler
 
 # Suppress the noisy-but-harmless "did not receive a valid HTTP request"
 # error that websockets logs whenever a TCP connection drops before the
@@ -221,6 +215,7 @@ async def main() -> None:
     # subscribe the channels. Before any printer task starts, so the very
     # first events have their subscribers.
     state.remember_loop()
+    http_common.set_ws_loop(asyncio.get_running_loop())
     channels.wire()
     try:
         await plugin_host.host.load_all()
@@ -246,98 +241,56 @@ async def main() -> None:
     state.publish("startup_complete")
     asyncio.create_task(_service_daily())
 
-    # Let the plain HTTP server (port HTTP_PORT) also adopt WebSocket upgrade
-    # requests it sees — combo mode, so single-port tunnels/proxies work.
-    # Must be registered before the HTTP thread starts accepting connections.
-    #
-    # This drives websockets' Server/ServerConnection/ServerProtocol directly
-    # (the same pieces serve() itself uses internally) since there's no public
-    # API for handing it a socket that was accepted outside the library. That
-    # internal wiring has changed shape between websockets releases before —
-    # requirements.txt pins the version this was written against — so the
-    # whole thing is wrapped in a try/except: if it ever breaks again, combo
-    # mode is disabled but the app (and printer monitoring) keeps running.
-    if _WSServer is not None:
-        try:
-            async def _combo_create_server():
-                raise RuntimeError("combo WS server has no listening socket of its own")
+    # One FastAPI app serves HTTP (8080) and HTTPS (8443), including the
+    # same-origin browser WebSocket at /ws (and / for cached 2.5 PWAs). Two
+    # uvicorn servers share this loop; the old standalone WS ports stay for
+    # the compatibility window (#186).
+    app = transport.create_app()
 
-            async def _combo_protocol_handler(connection) -> None:
-                try:
-                    async with asyncio.timeout(10):
-                        await connection.handshake()
-                    if connection.protocol.state is not _WS_OPEN:
-                        connection.transport.abort()
-                        return
-                    combo_ws_server.all_connections.add(connection)
-                    connection.start_keepalive()
-                    try:
-                        await browser_handler(connection)
-                    except Exception:
-                        await connection.close(_WSCloseCode.INTERNAL_ERROR)
-                    else:
-                        await connection.close()
-                    finally:
-                        combo_ws_server.all_connections.discard(connection)
-                except Exception:
-                    connection.transport.abort()
-                finally:
-                    combo_ws_server.handler_tasks.discard(asyncio.current_task())
+    def _server(port: int, *, cert: str | None = None, key: str | None = None) -> uvicorn.Server:
+        server = uvicorn.Server(uvicorn.Config(
+            app, host="0.0.0.0", port=port, log_level="warning", access_log=False,
+            proxy_headers=False, ws_ping_interval=20, ws_ping_timeout=10,
+            ws_max_size=1024 * 1024, ssl_certfile=cert, ssl_keyfile=key,
+        ))
+        # Our own SIGTERM/SIGINT handler sets the stop event and saves the
+        # running accounting before uvicorn shuts down.
+        server.capture_signals = contextlib.nullcontext  # type: ignore[assignment]
+        return server
 
-            combo_ws_server = _WSServer(_combo_create_server, _combo_protocol_handler)
-
-            # Server.is_serving() delegates to the real asyncio.Server that
-            # serve() normally creates via create_server() — we never call
-            # that (sockets are adopted individually), so stub in a
-            # always-serving stand-in.
-            class _AlwaysServing:
-                def is_serving(self) -> bool:
-                    return True
-            combo_ws_server.server = _AlwaysServing()  # type: ignore[assignment]
-
-            def _combo_connection_factory():
-                protocol = _WSServerProtocol(max_size=2**20)
-                return _WSServerConnection(
-                    protocol, combo_ws_server,
-                    ping_interval=20, ping_timeout=10, close_timeout=10,
-                )
-
-            set_ws_adopter(asyncio.get_running_loop(), _combo_connection_factory)
-        except Exception as e:
-            log.warning(f"[WS] Combo (same-port) WebSocket support failed to initialize: {e}")
-    else:
-        log.warning("[WS] Combo (same-port) WebSocket support unavailable — needs a newer 'websockets' package.")
-
-    http_thread = threading.Thread(target=run_http, args=(HTTP_PORT,), daemon=True)
-    http_thread.start()
-
-    # Build WSS SSL context — required for WebSocket when accessed via HTTPS
+    http_server = _server(HTTP_PORT)
+    https_server = None
     ssl_ctx = None
     if HTTPS_ENABLED:
         from http_handler import CERT_FILE, KEY_FILE, ensure_ssl_cert
         ensure_ssl_cert()
         if CERT_FILE.exists() and KEY_FILE.exists():
             try:
-                ssl_ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
-                ssl_ctx.load_cert_chain(str(CERT_FILE), str(KEY_FILE))
+                ssl_ctx = transport.ssl_context(CERT_FILE, KEY_FILE)
+                https_server = _server(HTTPS_PORT, cert=str(CERT_FILE), key=str(KEY_FILE))
             except Exception as e:
-                log.warning(f"[WSS] SSL context error: {e}")
+                log.warning(f"[HTTPS] SSL context error: {e}")
 
-        https_thread = threading.Thread(target=run_https, args=(HTTPS_PORT,), daemon=True)
-        https_thread.start()
-
-    log.info(f"[WS]   Browser WebSocket on ws://0.0.0.0:{WS_PORT}")
+    log.info(f"[HTTP]  Serving on http://0.0.0.0:{HTTP_PORT}")
+    if https_server:
+        log.info(f"[HTTPS] Serving on https://0.0.0.0:{HTTPS_PORT}")
+    log.info(f"[WS]    Browser WebSocket on ws://0.0.0.0:{HTTP_PORT}/ws")
     if ssl_ctx:
-        log.info(f"[WSS]  Browser WebSocket on wss://0.0.0.0:{WSS_PORT}")
+        log.info(f"[WSS]   Browser WebSocket on wss://0.0.0.0:{HTTPS_PORT}/ws")
+    log.info(f"[WS]    Old WebSocket ports {WS_PORT}/{WSS_PORT} kept for compatibility (removed in 3.1)")
 
     async with contextlib.AsyncExitStack() as stack:
         await stack.enter_async_context(
-            ws_serve(browser_handler, "0.0.0.0", WS_PORT, ping_interval=20, ping_timeout=10)
+            ws_serve(transport.legacy_browser_handler, "0.0.0.0", WS_PORT,
+                     ping_interval=20, ping_timeout=10)
         )
         if ssl_ctx:
             await stack.enter_async_context(
-                ws_serve(browser_handler, "0.0.0.0", WSS_PORT, ssl=ssl_ctx, ping_interval=20, ping_timeout=10)
+                ws_serve(transport.legacy_browser_handler, "0.0.0.0", WSS_PORT, ssl=ssl_ctx,
+                         ping_interval=20, ping_timeout=10)
             )
+        servers = [http_server] + ([https_server] if https_server else [])
+        server_tasks = [asyncio.create_task(s.serve()) for s in servers]
         print("\n" + "─" * 50)
         print(f"  Spooler {version} is running!")
         if channel:
@@ -355,13 +308,32 @@ async def main() -> None:
                 loop.add_signal_handler(sig, stop.set)
             except (NotImplementedError, RuntimeError):
                 pass
-        await stop.wait()   # run until docker stop / Ctrl-C
+        stop_task = asyncio.create_task(stop.wait())
+        done, _ = await asyncio.wait([stop_task, *server_tasks],
+                                     return_when=asyncio.FIRST_COMPLETED)
+        for task in server_tasks:
+            if task in done:
+                exc = task.exception() if not task.cancelled() else None
+                if exc is not None:
+                    log.error("[HTTP] Server stopped unexpectedly: %s: %s",
+                              type(exc).__name__, exc)
+        if not stop_task.done():
+            stop_task.cancel()
+            await asyncio.gather(stop_task, return_exceptions=True)
         # Save the running prints' filament figures so the next start carries on from here.
         for p in list(state.printers.values()):
             try:
                 await p.save_accounting_now()
             except Exception as e:
                 log.warning(f"[Shutdown] Could not save accounting for {p.name}: {e}")
+        for server in servers:
+            server.should_exit = True
+        try:
+            await asyncio.wait_for(asyncio.gather(*server_tasks, return_exceptions=True), timeout=15)
+        except TimeoutError:
+            for task in server_tasks:
+                task.cancel()
+            await asyncio.gather(*server_tasks, return_exceptions=True)
         log.info("Shutting down.")
 
 

@@ -277,7 +277,18 @@ def test_an_admin_password_reset_ends_the_users_sessions(accounts):
 
 
 def test_changing_your_own_password_keeps_this_session_and_ends_the_others(accounts):
+    import asyncio
+    import httpx
+    import transport
     here, elsewhere = auth._create_session("grandma"), auth._create_session("grandma")
-    assert _call_as("POST", "/api/change-password", here, {"password": "newsecret1"})[0] == 200
-    assert _call_as("GET", "/api/printers", here)[0] == 200
-    assert _call_as("GET", "/api/printers", elsewhere)[0] == 401
+    async def go():
+        app = transport.create_app()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test") as c:
+            r = await c.post("/api/change-password", json={"password": "newsecret1"},
+                             headers={"Cookie": f"{auth.SESSION_COOKIE}={here}"})
+            same = await c.get("/api/printers", headers={"Cookie": f"{auth.SESSION_COOKIE}={here}"})
+            other = await c.get("/api/printers", headers={"Cookie": f"{auth.SESSION_COOKIE}={elsewhere}"})
+            return r, same, other
+    r, same, other = asyncio.run(go())
+    assert r.status_code == 200 and same.status_code == 200 and other.status_code == 401

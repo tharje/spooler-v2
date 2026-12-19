@@ -60,9 +60,17 @@ def test_backups_read_the_marker_as_its_release_number():
 
 
 def test_health_reports_the_marker(changelog, monkeypatch):
-    import http_handler
+    import asyncio
+    import httpx
+    import transport
     monkeypatch.setenv("SPOOLER_VERSION", MARKER)
-    assert http_handler._current_version() == MARKER
+    async def go():
+        app = transport.create_app()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test") as c:
+            return await c.get("/api/health")
+    r = asyncio.run(go())
+    assert r.json()["version"] == MARKER
 
 
 def test_the_dockerfile_takes_the_marker_as_a_build_arg():

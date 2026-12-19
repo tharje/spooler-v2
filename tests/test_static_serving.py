@@ -2,28 +2,29 @@
 names which ?v= of each script to load; a stale cached copy of it keeps a
 browser/PWA stuck on old JS even after every asset underneath has updated)."""
 
-import io
+import asyncio
 
+import httpx
 import pytest
 
-import http_handler
+import transport
 
 
 @pytest.fixture(autouse=True)
 def _bypass_auth(monkeypatch):
-    monkeypatch.setattr(http_handler, "_auth_ok", lambda handler: True)
+    monkeypatch.setattr(transport, "_auth_ok", lambda handler: True)
 
 
 def _get(path):
-    h = object.__new__(http_handler.SPHandler)
-    h.command, h.path, h.request_version, h.requestline = "GET", path, "HTTP/1.1", f"GET {path} HTTP/1.1"
-    h.headers = type("H", (dict,), {"get": lambda self, k, d=None: dict.get(self, k, d)})({})
-    h.client_address = ("10.0.0.9", 1234)
-    h.rfile, h.wfile = io.BytesIO(b""), io.BytesIO()
-    h.server = type("S", (), {})()
-    h.do_GET()
-    head, _, body = h.wfile.getvalue().partition(b"\r\n\r\n")
-    return head.decode(), body
+    async def go():
+        app = transport.create_app()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test") as c:
+            return await c.get(path, follow_redirects=False)
+    r = asyncio.run(go())
+    head = f"HTTP/1.1 {r.status_code}\r\n" + "\r\n".join(
+        f"{k.title()}: {v}" for k, v in r.headers.items())
+    return head, r.content
 
 
 def test_root_path_serves_index_html_with_no_cache_header():

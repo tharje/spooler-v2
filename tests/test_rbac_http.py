@@ -76,8 +76,18 @@ def test_no_cookie_is_unauthorized():
 
 
 def test_auth_status_reports_role_and_permissions(people):
-    status, data = _call("GET", "/api/auth-status", people["kid"])
-    assert status == 200
+    import asyncio
+    import httpx
+    import transport
+    async def go():
+        app = transport.create_app()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://test") as c:
+            return await c.get("/api/auth-status",
+                               headers={"Cookie": f"{auth.SESSION_COOKIE}={people['kid']}"})
+    r = asyncio.run(go())
+    data = r.json()
+    assert r.status_code == 200
     assert data["user"] == "kid" and data["role"] == "operator"
     assert "print.start" in data["permissions"] and "users.manage" not in data["permissions"]
 
