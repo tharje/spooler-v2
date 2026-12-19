@@ -2,6 +2,7 @@
 export type ApiKey = {
 	id: string;
 	name: string;
+	owner?: string | null;
 	scope: string;
 	printers?: string[] | '*' | null;
 	hint: string;

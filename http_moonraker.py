@@ -92,9 +92,10 @@ class MoonrakerMixin(HandlerBase):
             if api_tokens.has_scope(owner, "print.start"):
                 self._moonraker_send(owner, printer, part, name, to_queue, fields.get("root"))
                 return
+            print_owner, via = api_tokens.attribution(owner)
             job_queue.add_job(part, name, {
                 "printer_type": "auto", "printer_id": printer.id, "project": project,
-                "inbox": not to_queue, "owner": f"{owner['name']} (slicer)",
+                "inbox": not to_queue, "owner": print_owner, "via": via,
             })
             part = None                     # add_job moved it into the queue folder
             log.info(f"[Queue] {name} sent from a slicer as Moonraker ({owner['name']}, {printer.id})"
@@ -128,9 +129,10 @@ class MoonrakerMixin(HandlerBase):
                 self._json({"error": "Server not ready"}, 503)
                 return
             uploads.on_file_uploaded(printer.id, local_path, name)
+            print_owner, via = api_tokens.attribution(owner)
             try:
                 sent = uploads.send(
-                    printer, local_path, name, start, f"{owner['name']} (slicer)", loop,
+                    printer, local_path, name, start, print_owner, loop, via=via,
                     source="upload", permissions=set(api_tokens.scopes_of(owner)))
             except plugin_checks.PrintStartBlocked as e:
                 self._json({"error": str(e)}, 409)
@@ -178,9 +180,10 @@ class MoonrakerMixin(HandlerBase):
         async def start():
             # the same start as the printer page, attributed to the key in the history
             printer_actions.ACTOR.set(f"{owner['name']} (slicer)")
+            print_owner, via = api_tokens.attribution(owner)
             return await printer_actions.start_print(
                 printer, str(body.get("filename") or ""), source="direct",
-                permissions=set(api_tokens.scopes_of(owner)))
+                permissions=set(api_tokens.scopes_of(owner)), owner=print_owner, via=via)
         try:
             error = asyncio.run_coroutine_threadsafe(start(), loop).result(timeout=30)
         except plugin_checks.PrintStartBlocked as e:

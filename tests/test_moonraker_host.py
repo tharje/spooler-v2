@@ -27,13 +27,14 @@ class Printer:
         self.upload_unsupported_reason = "This printer can't receive files from Spooler"
         self.sent, self.started = [], []
 
-    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None, leveling=None):
+    def set_pending_print(self, owner=None, job_id=None, labels=None, started_by=None,
+                          leveling=None, via=None):
         self._pending_started_by = started_by
-        self._pending_owner, self._pending_job_id = owner, job_id
+        self._pending_owner, self._pending_job_id, self._pending_via = owner, job_id, via
 
     def clear_pending_print(self):
         self._pending_started_by = None
-        self._pending_owner = self._pending_job_id = None
+        self._pending_owner = self._pending_job_id = self._pending_via = None
 
     async def upload_file(self, local_path, remote_name, start_after=False):
         self.sent.append((remote_name, start_after, local_path.read_bytes()[:20]))
@@ -173,6 +174,18 @@ def test_upload_and_print_queues_the_file_ready_for_the_keys_printer():
     assert job["printer_id"] == "p1" and job["inbox"] is False
 
 
+def _owned_key(scope="upload", name="Home dashboard", owner="sam"):
+    return api_tokens.create(name, scope, printers=["p1"], owner=owner)[0]
+
+
+def test_an_owned_key_queues_as_its_user_and_records_via():
+    status, _ = _upload(_owned_key(), print_=True)
+
+    assert status == 201
+    [job] = job_queue.list_jobs()
+    assert job["owner"] == "sam" and job["via"] == "Home dashboard"
+
+
 # ── direct: a print.start key sends to the printer ──────────────────────────
 
 import asyncio
@@ -209,6 +222,14 @@ def test_a_direct_upload_and_print_starts_it_on_the_printer(loop):
 
     assert status == 201 and body["print_started"] is True      # Orca then does not call print/start
     assert state.printers["p1"].sent == [("stand.gcode", True, GCODE[:20])]
+
+
+def test_a_direct_upload_and_print_keeps_the_keys_owner_and_via(loop):
+    status, _ = _upload(_owned_key("print.start"), print_=True)
+
+    assert status == 201
+    assert state.printers["p1"]._pending_owner == "sam"
+    assert state.printers["p1"]._pending_via == "Home dashboard"
 
 
 def test_a_direct_upload_and_print_to_a_busy_printer_is_refused(loop, monkeypatch):
@@ -307,6 +328,14 @@ def test_a_direct_key_starts_a_file_on_its_printer(loop):
 
     assert status == 200 and body == {"result": "ok"}
     assert state.printers["p1"].started == ["stand.gcode"]
+
+
+def test_a_direct_start_keeps_the_keys_owner_and_via(loop):
+    status, body = _start(_owned_key("print.start"))
+
+    assert status == 200 and body == {"result": "ok"}
+    assert state.printers["p1"]._pending_owner == "sam"
+    assert state.printers["p1"]._pending_via == "Home dashboard"
 
 
 @pytest.mark.parametrize("scope", ["upload", "print.start"])

@@ -30,7 +30,7 @@ Open a print to see:
 - the **picture** taken when it ended (tap it to see it larger);
 - its result and, for a stopped print, the **cause**;
 - the printer, when it started and ended, print time, the slicer's **estimate**, filament in metres and grams, and layers;
-- who started it, and from a queue job its **project** and **queue note**;
+- who started it (and, when sent through an API key, **via** that key's name), and from a queue job its **project** and **queue note**;
 - the material and the **spools used**, with the grams taken from each;
 - whether someone checked it: **Came out fine** or **Didn't come out right**.
 

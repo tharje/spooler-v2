@@ -93,7 +93,7 @@ Give the key a name (the program that will use it) and a scope:
 | **Upload to the queue** | A [slicer](slicers.md) sending files into the queue. |
 | **Send to a printer and start it** | A slicer sending straight to one printer. |
 
-A key sees only the printers of the user who created it. You can also make it for **one printer**; a key for a slicer's Moonraker connection must be.
+A key sees only the printers of the user who created it. You can also make it for **one printer**; a key for a slicer's Moonraker connection must be. Prints queued or started with the key count for its creator on **Me**, and History labels them **via** the key's name.
 
 The key starts with `spl_` and is shown **once**. Spooler stores only a hash of it. Lost it? **Revoke** it and create a new one; revoking takes effect at once. Spooler holds up to 20 keys.
 

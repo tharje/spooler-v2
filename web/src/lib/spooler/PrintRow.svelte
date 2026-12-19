@@ -15,6 +15,7 @@
 			(e.timestamp || '').replace('T', ' ').slice(0, 16),
 			e.printer_name || 'Printer',
 			e.owner,
+			e.via ? `via ${e.via}` : null,
 			duration(e.print_time_s),
 			`${num(e.filament_g, 1)} g`,
 			layerText(e) && `${layerText(e)} layers`

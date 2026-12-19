@@ -168,6 +168,19 @@ describe('people: who added a print and who started it', () => {
 		expect(people(entry({ started_by: 'polly', queue_job_id: 'j1' }))).toEqual([['Started by', 'polly']]);
 	});
 
+	it('labels the API key a print came through with via <key name>', () => {
+		expect(people(entry({ owner: 'claude', started_by: 'polly', queue_job_id: 'j1', via: 'Home dashboard' }))).toEqual([
+			['Added by', 'claude via Home dashboard'],
+			['Started by', 'polly']
+		]);
+		expect(people(entry({ owner: 'sam', queue_job_id: 'j1', via: 'Home dashboard' }))).toEqual([
+			['Added by', 'sam via Home dashboard']
+		]);
+		expect(people(entry({ owner: 'sam', via: 'Home dashboard' }))).toEqual([
+			['Started by', 'sam via Home dashboard']
+		]);
+	});
+
 	it('has nothing to say with login off', () => {
 		expect(people(entry({}))).toEqual([]);
 	});

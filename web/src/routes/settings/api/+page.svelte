@@ -160,7 +160,7 @@
 					<KeyRound class="text-muted-foreground size-4 shrink-0" />
 					<div class="min-w-0 flex-1">
 						<div class="text-sm font-medium">{t.name}</div>
-						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? t.scope} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}{#if t.expires_at}<span class="text-warning">{' · '}expires {when(t.expires_at)}</span>{/if}</div>
+						<div class="text-muted-foreground text-xs">{SCOPE_SHORT[t.scope] ?? t.scope} · {printerLabel(t)} · {t.hint} · created {when(t.created).slice(0, 10)}{#if t.owner} by {t.owner}{/if} · {t.last_used ? `last used ${when(t.last_used)}` : 'never used'}{#if t.expires_at}<span class="text-warning">{' · '}expires {when(t.expires_at)}</span>{/if}</div>
 					</div>
 					<div class="flex shrink-0 gap-2">
 						{#if canRotate(t)}<Button size="sm" variant="secondary" onclick={() => rotate(t)}><RotateCw />Rotate</Button>{/if}

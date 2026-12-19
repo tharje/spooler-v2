@@ -86,10 +86,12 @@ class Part(NamedTuple):
 class PrintAccounting:
     def __init__(self, print_id: str | None = None, current_spool=None, start_spool=None,
                  filename: str = "", started_at: float | None = None, job_id: str | None = None,
-                 owner: str | None = None, labels: dict | None = None, started_by: str | None = None):
+                 owner: str | None = None, labels: dict | None = None, started_by: str | None = None,
+                 via: str | None = None):
         self.print_id = print_id or uuid.uuid4().hex
         self.job_id = job_id                  # the queue job that started this print, when there is one
         self.owner = owner                    # who queued it (a queue job), else who started it
+        self.via = via                        # the API key name it came through, when one sent it
         self.labels = dict(labels or {})      # the queue's reference/project/note, carried from the start
         self.started_by = started_by          # who pressed start on a queued job, when known
         self.current_spool = current_spool    # spool feeding the extruder now (None = none linked)
@@ -228,6 +230,7 @@ class PrintAccounting:
     def to_dict(self) -> dict:
         return {
             "print_id": self.print_id, "job_id": self.job_id, "owner": self.owner,
+            "via": self.via,
             "labels": dict(self.labels),
             "started_by": self.started_by,
             "current_spool": self.current_spool, "start_spool": self.start_spool,
@@ -243,7 +246,8 @@ class PrintAccounting:
         labels = d.get("labels")
         a = cls(d.get("print_id"), d.get("current_spool"), d.get("start_spool"),
                 d.get("filename", ""), d.get("started_at"), d.get("job_id"), d.get("owner"),
-                labels if isinstance(labels, dict) else None, d.get("started_by"))
+                labels if isinstance(labels, dict) else None, d.get("started_by"),
+                via=d.get("via"))
         a.carry_mm = float(d.get("carry_mm") or 0)
         a.last_raw_mm = float(d.get("last_raw_mm") or 0)
         a.snapshot_mm = float(d.get("snapshot_mm") or 0)

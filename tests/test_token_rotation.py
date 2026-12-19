@@ -207,7 +207,7 @@ def test_rotating_at_the_key_limit_returns_400(monkeypatch):
 def test_a_key_removed_while_rotating_returns_404(monkeypatch):
     _login_off(monkeypatch)
     _, rec = api_tokens.create("Home dashboard", "read")
-    monkeypatch.setattr(api_tokens, "rotate", lambda token_id: None)
+    monkeypatch.setattr(api_tokens, "rotate", lambda token_id, **kwargs: None)
 
     status, data = _call("POST", f"/api/api-tokens/{rec['id']}/rotate")
 

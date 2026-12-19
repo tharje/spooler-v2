@@ -47,6 +47,20 @@ def test_a_direct_print_has_no_job_id():
     assert prints.current("p1")["job_id"] is None
 
 
+def test_the_print_record_carries_the_key_via():
+    p = _running_printer(job_id="job-1")
+    p._current_print_via = "Home dashboard"
+    assert prints.current("p1")["via"] == "Home dashboard"
+
+    acct = PrintAccounting(filename="box.gcode", started_at=time.time() - 60,
+                           owner="sam", via="Home dashboard")
+    printaccount.save_active("p9", acct)
+    assert prints.current("p9")["via"] == "Home dashboard"
+
+    persistence.append_history({"id": "via-h1", "filename": "a.gcode", "via": "Home dashboard"})
+    assert prints.get("via-h1")["via"] == "Home dashboard"
+
+
 def test_a_running_record_carries_its_planned_labels():
     p = _running_printer(job_id="job-1")
     p._acct.labels = {"reference": "ORD-1", "project": "Lego", "note": "blue"}
