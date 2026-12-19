@@ -53,9 +53,9 @@
 				<summary class="hover:bg-accent flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3">
 					<div class="min-w-0 flex-1">
 						<div class="font-medium">{b.label || 'New button'}</div>
-						<div class="text-muted-foreground text-xs">{b.kind === 'power' ? 'power · ' : ''}{b.method || 'POST'} · {b.when === 'idle' ? 'idle only' : 'any time'} · {name(b.placement)}</div>
+						<div class="text-muted-foreground text-xs">{b.kind === 'power' ? 'Power · ' : ''}{b.method || 'POST'} · {b.when === 'idle' ? 'idle only' : 'any time'} · {name(b.placement)}</div>
 					</div>
-					<Badge variant="secondary">{b.kind === 'power' ? 'power' : name(b.placement)}</Badge>
+					<Badge variant="secondary">{b.kind === 'power' ? 'Power' : name(b.placement)}</Badge>
 					<ChevronRight class="text-muted-foreground size-4 transition-transform group-open:rotate-90" />
 				</summary>
 				<div class="border-t px-4 py-4">{#key b.id + (b.vendor ?? '') + (b.label ?? '')}<ButtonEditor {b} {targets} />{/key}</div>

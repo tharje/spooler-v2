@@ -193,7 +193,7 @@
 					<Card.Content class="space-y-3">
 						<div class="flex flex-wrap items-center gap-2">
 							<span class="font-medium">{r.label || r.name}</span>
-							{#if r.protected}<Badge variant="secondary">full access</Badge>{:else if r.builtin}<Badge variant="secondary">built-in</Badge>{/if}
+							{#if r.protected}<Badge variant="secondary">Full access</Badge>{:else if r.builtin}<Badge variant="secondary">Built-in</Badge>{/if}
 							{#if r.in_use}<span class="text-muted-foreground text-xs">{r.in_use} user(s)</span>{/if}
 						</div>
 						<div class="grid gap-x-4 gap-y-2 sm:grid-cols-2">

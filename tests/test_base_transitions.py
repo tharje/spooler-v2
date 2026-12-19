@@ -823,6 +823,18 @@ async def test_pause_with_unknown_source_has_no_reason_info(printer):
     assert printer.state_reason["kind"] == "pause"
     assert printer.state_reason["initiated_by"] == "unknown"
     assert printer.state_reason["category"] == "unknown"
+    assert printer.state_reason["action"] == "Check the printer's display for the reason."
+
+
+@pytest.mark.asyncio
+async def test_pause_from_spooler_does_not_tell_to_check_the_display(printer):
+    _set_status(printer, 2, TotalExtrusion=0)
+    await printer._check_print_transition()
+    printer.mark_spooler_command()
+    _set_status(printer, 6, TotalExtrusion=0)
+    await printer._check_print_transition()
+
+    assert printer.state_reason["action"] == ""
 
 
 @pytest.mark.asyncio
