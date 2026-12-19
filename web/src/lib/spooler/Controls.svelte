@@ -5,7 +5,7 @@
 	import { Pause, Play, Square, Lightbulb, Power, Timer, SlidersHorizontal } from '@lucide/svelte';
 	import { live } from './live.svelte';
 	import type { Printer } from './types';
-	import { SPEED_MODES, effectiveSpeed, isPaused, isPrinting, speed, speedPicked } from './view';
+	import { SPEED_MODES, effectiveSpeed, isActive, isPaused, isPrinting, powerButtonHint, speed, speedPicked } from './view';
 
 	let { p }: { p: Printer } = $props();
 
@@ -55,16 +55,14 @@
 		live.enabled('webhook_buttons') ? live.buttons.filter((b) => (b.kind ?? 'webhook') !== 'power' && b.placement === p.id) : []
 	);
 	// The power button stays usable while the printer is offline: switching it on is the point.
+	// It is muted during a print: Stop is the explicit action, not cutting the plug.
 	const power = $derived(live.enabled('webhook_buttons') ? live.buttons.find((b) => b.kind === 'power' && b.placement === p.id) : undefined);
 	const powerState = $derived(power ? (live.buttonStates[power.id] ?? 'unknown') : 'unknown');
 	const autoOff = $derived(power ? live.autoOffStates[power.id] : undefined);
+	const autoOffEnabled = $derived(!!power?.auto_off);
+	const powerLocked = $derived(isActive(p));
 	const powerHint = $derived(
-		[
-			powerState === 'unknown' ? 'state unknown' : powerState,
-			autoOff === 'armed' ? 'will switch off once the nozzle has cooled'
-				: autoOff === 'cooling' ? 'switching off after the cooldown'
-				: autoOff === 'switching_off' ? 'switching off now' : ''
-		].filter(Boolean).join(' · ')
+		powerButtonHint(powerState, autoOff, autoOffEnabled, power?.auto_off_delay_min, powerLocked)
 	);
 	// bits-ui's Action button doesn't close the dialog by itself.
 	let confirmStop = $state(false);
@@ -76,13 +74,14 @@
 			variant="outline"
 			size="icon"
 			class="relative size-8 rounded-sm {powerState === 'on' ? 'border-success/60 bg-success/10' : ''} {autoOff ? 'animate-pulse border-warning/70' : ''}"
-			aria-label={power.label || 'Power'}
+			disabled={powerLocked}
+			aria-label="{power.label || 'Power'}: {powerHint}"
 			aria-pressed={powerState === 'on' ? true : powerState === 'off' ? false : 'mixed'}
 			title="{power.label || 'Power'}: {powerHint}"
 			onclick={() => live.runButton(power.id, p.id)}
 		>
 			<Power class="size-4 {powerState === 'on' ? 'text-success' : powerState === 'off' ? 'text-muted-foreground' : ''}" />
-			{#if autoOff}<Timer class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full bg-warning p-0.5 text-background" />{/if}
+			{#if autoOffEnabled || autoOff}<Timer aria-hidden="true" class="absolute -right-1.5 -top-1.5 size-3.5 rounded-full p-0.5 {autoOff ? 'bg-warning text-background' : 'bg-muted text-muted-foreground'}" />{/if}
 		</Button>
 	{/if}
 

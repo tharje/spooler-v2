@@ -66,6 +66,29 @@ export function speedPicked(start: number | null, value: number): boolean {
 
 export const isActive = (p: Printer) => ['printing', 'preparing', 'pausing', 'paused', 'stopping'].includes(p.state);
 
+/** What the power button's tooltip says: switch state, auto-off, or why it is disabled. */
+export function powerButtonHint(
+	state: string,
+	autoOff: string | null | undefined,
+	autoOffEnabled: boolean,
+	delayMin: number | null | undefined,
+	locked: boolean
+): string {
+	const shown = state === 'unknown' ? 'state unknown' : state;
+	if (locked) return `${shown} · stop the print before switching the power off`;
+	const pending =
+		autoOff === 'armed'
+			? 'will switch off once the nozzle has cooled'
+			: autoOff === 'cooling'
+				? 'switching off after the cooldown'
+				: autoOff === 'switching_off'
+					? 'switching off now'
+					: autoOffEnabled
+						? `switches off ${delayMin ?? 5} min after the nozzle cools`
+						: '';
+	return [shown, pending].filter(Boolean).join(' · ');
+}
+
 /** Linking a *different* spool to the active tray during a print is ambiguous:
  *  the old link was probably wrong (charge the whole print to the new spool),
  *  but the spool may also have been swapped (split at this moment). Ask. */

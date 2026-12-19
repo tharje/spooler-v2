@@ -396,12 +396,20 @@ def fire_button(button: dict, printer, user: str = "") -> dict:
     Blocking (urllib) — callers on the event loop wrap this in an executor,
     the same way prusa.py and spaghetti.py do their HTTP.
     """
-    # idle guard first: a power button must not cut a running print
-    if button.get("when") == "idle":
+    # A power button must not cut a running print (busy covers preparing,
+    # printing, pausing, paused and stopping). Switching the plug on while the
+    # printer is offline stays allowed.
+    is_power = button.get("kind") == "power"
+    if printer is not None and (is_power or button.get("when") == "idle"):
         state = control.display_state(printer)
         if state in control.BUSY_STATES:
-            res = {"ok": False, "error": f"The printer is busy ({state}) — "
-                    f"\"{button.get('label')}\" only runs while idle."}
+            if is_power:
+                res = {"ok": False,
+                       "error": f"The printer is busy ({state}) — stop the print "
+                                f"before switching the power off."}
+            else:
+                res = {"ok": False, "error": f"The printer is busy ({state}) — "
+                        f"\"{button.get('label')}\" only runs while idle."}
             _audit(user, printer, button, res)
             return res
 
@@ -420,7 +428,6 @@ def fire_button(button: dict, printer, user: str = "") -> dict:
         headers["Content-Type"] = "application/json"
     if button.get("token"):
         headers["Authorization"] = f"Bearer {button['token']}"
-    is_power = button.get("kind") == "power"
     target = None
     if body:
         try:
