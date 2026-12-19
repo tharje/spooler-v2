@@ -90,10 +90,13 @@ def test_new_redirects_to_the_same_page_at_root(build):
 
 def test_new_never_redirects_to_another_site(build):
     """/new//example.com must not become "//example.com", which a browser opens as another site."""
-    for path in ("/new//example.com", "/new//example.com/x?y=1", "/new///example.com"):
+    # A browser reads a backslash as "/" in a URL, so "/\\example.com" is another site too.
+    for path in ("/new//example.com", "/new//example.com/x?y=1", "/new///example.com",
+                 "/new/\\evil.example", "/new/\\\\example.com", "/new//\\example.com?y=1",
+                 "/old//example.com", "/old/\\evil.example?y=1"):
         head, _ = _get(path)
         location = head.split("Location: ", 1)[1].split("\r", 1)[0]
-        assert location.startswith("/") and not location.startswith("//"), (path, location)
+        assert location.startswith("/") and location[1:2] not in ("/", "\\"), (path, location)
 
 
 def test_the_old_frontends_addresses_go_to_the_same_page_at_root(build):
